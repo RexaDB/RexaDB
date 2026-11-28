@@ -161,6 +161,12 @@ impl Registry {
     pub fn tab(cx: &mut App, owner: &'static str, f: TabFactory) {
         cx.default_global::<Registry>().tabs.push((owner, f));
     }
+    /// Like [`Registry::tab`], but tried before every factory registered so far
+    /// (for engine-specific bodies of generic specs, e.g. a Redis key's
+    /// `TabSpec::Table`). The factory must return `None` for anything it doesn't own.
+    pub fn tab_first(cx: &mut App, owner: &'static str, f: TabFactory) {
+        cx.default_global::<Registry>().tabs.insert(0, (owner, f));
+    }
     pub fn build_screen(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyView> {
         let factories = cx.default_global::<Registry>().screens.clone();
         factories.into_iter().find_map(|(_, f)| f(route, window, cx))

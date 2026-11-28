@@ -395,6 +395,10 @@ pub struct EdgeFunctionsView {
     load_error: Option<String>,
     search: Entity<InputState>,
     table: Entity<TableState>,
+    /// Neon management connection: functions come from the Neon API (`listFunctions`).
+    neon: Option<rexa_drivers::neon_oauth::NeonPointer>,
+    /// `invocation_url` of Neon functions, by slug.
+    invocation_urls: std::collections::HashMap<String, String>,
 }
 
 impl EdgeFunctionsView {
@@ -405,7 +409,8 @@ impl EdgeFunctionsView {
         on_refresh("edge-functions", cx, Self::load);
         let vault = rexa_core::credential_vault(cx);
         let info = supabase::connection_info(&session, vault.as_deref());
-        let mut this = Self { info, functions: vec![], project_ref: None, loading: false, load_error: None, search, table };
+        let neon = crate::neon::pointer(&session);
+        let mut this = Self { info, functions: vec![], project_ref: None, loading: false, load_error: None, search, table, neon, invocation_urls: Default::default() };
         this.load(cx);
         this
     }
@@ -413,6 +418,27 @@ impl EdgeFunctionsView {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         cx.notify();
+        if let Some(p) = self.neon.clone() {
+            ui::run(cx, async move { crate::neon::list_functions(&p).await }, |this, r, _| {
+                this.loading = false;
+                this.project_ref = None;
+                match r {
+                    Ok(list) => {
+                        this.invocation_urls = list.iter().filter_map(|f| Some((f.slug.clone(), f.invocation_url.clone()?))).collect();
+                        this.functions = list
+                            .into_iter()
+                            .map(|f| EdgeFunction { name: f.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| f.slug.clone()), status: f.status.unwrap_or_else(|| "UNKNOWN".into()), version: None, verify_jwt: None, updated_at: f.updated_at, slug: f.slug })
+                            .collect();
+                        this.load_error = None;
+                    }
+                    Err(e) => {
+                        this.functions.clear();
+                        this.load_error = Some(ui::err_text(&e));
+                    }
+                }
+            });
+            return;
+        }
         let info = self.info.clone();
         ui::run(
             cx,
@@ -473,11 +499,12 @@ impl Render for EdgeFunctionsView {
             load_error_box("ef-retry", "Failed to load functions", err, move |_, cx| { w.update(cx, |v, cx| v.load(cx)).ok(); }, true, cx)
         } else if visible.is_empty() {
             let searching = !q.is_empty();
-            ui::empty_state(IconName::SquareFunction, if searching { "No matching functions" } else { "No functions yet" }, Some(if searching { "Try a different search term." } else { "Deploy an Edge Function with the Supabase CLI to see it here." }.into()), None, cx)
+            ui::empty_state(IconName::SquareFunction, if searching { "No matching functions" } else { "No functions yet" }, Some(if searching { "Try a different search term." } else if self.neon.is_some() { "Deploy a Neon Function to the selected branch to see it here." } else { "Deploy an Edge Function with the Supabase CLI to see it here." }.into()), None, cx)
         } else {
             let pref = self.project_ref.clone();
             let rows = visible.iter().map(|f| {
-                let url = pref.as_deref().map(|p| function_url(p, &f.slug)).unwrap_or_default();
+                let url = self.invocation_urls.get(&f.slug).cloned().or_else(|| pref.as_deref().map(|p| function_url(p, &f.slug))).unwrap_or_default();
+                let neon = self.neon.is_some();
                 let (slug, u) = (f.slug.clone(), url.clone());
                 Row::new(f.slug.clone())
                     .sort("name", f.slug.clone())
@@ -494,7 +521,12 @@ impl Render for EdgeFunctionsView {
                             .child(div().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(Button::new(SharedString::from(format!("ef-copy-{}", f.slug))).ghost().size(ButtonSize::IconSm).icon(IconName::Copy).on_click(move |_, _, cx| ui::copy(u.clone(), "Function URL copied.", cx)))),
                     )
                     .cell(div().truncate().text_color(t.muted_foreground).child(time_ago(f.updated_at.as_deref())))
-                    .on_click(move |_, cx| open_function_tab(&slug, cx))
+                    .on_click(move |_, cx| {
+                        // Neon functions have no detail tab (`onRowClick` is undefined).
+                        if !neon {
+                            open_function_tab(&slug, cx)
+                        }
+                    })
             });
             DataTable::new("edge-functions", &self.table)
                 .columns([Column::new("name", "Name").fr(1.).sortable(), Column::new("url", "URL").fr(1.6), Column::new("updated", "Updated").fr(0.7).right().sortable()])
