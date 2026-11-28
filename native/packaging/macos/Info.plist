@@ -20,5 +20,33 @@
   <!-- Same prompt text as src-tauri/Info.plist: database connections to LAN hosts. -->
   <key>NSLocalNetworkUsageDescription</key>
   <string>RexaDB connects to databases running on devices on your local network.</string>
+  <!-- Database URLs (`open 'postgres://…'`, browser links), as src-tauri/Info.plist; handled in rexa-app open_target.rs. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>com.rexadb.database-url</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>postgres</string>
+        <string>postgresql</string>
+        <string>mysql</string>
+        <string>mariadb</string>
+        <string>mongodb</string>
+        <string>mongodb+srv</string>
+        <string>redis</string>
+        <string>rediss</string>
+        <string>mssql</string>
+        <string>sqlserver</string>
+        <string>clickhouse</string>
+        <string>clickhouses</string>
+        <string>duckdb</string>
+        <string>libsql</string>
+        <string>sqlite</string>
+        <string>oracle</string>
+        <string>trino</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

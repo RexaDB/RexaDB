@@ -1,6 +1,8 @@
 //! RexaDB native: window setup and route → screen dispatch. All screens come
 //! from feature crates via `rexa_core::Registry`.
 
+mod open_target;
+
 use gpui::{
     div, point, prelude::*, px, size, AnyView, App, AppContext, Bounds, Context, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -65,7 +67,18 @@ fn main() {
         return;
     }
     rexa_core::runtime::init();
+    // `rexadb open <database-url-or-file-path>` (src-tauri parse_open_target).
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(target) = open_target::parse_open_target(&argv, None) {
+        open_target::enqueue(&target);
+    }
     let app = gpui_platform::application().with_assets(rexa_ui::assets::Assets);
+    // Database URLs opened via the registered schemes (`open 'postgres://…'`, browser links).
+    app.on_open_urls(|urls| {
+        for u in urls {
+            open_target::enqueue(&u);
+        }
+    });
     app.run(|cx: &mut App| {
         rexa_ui::init(cx);
         let (theme_id, custom, studio) = rexa_store::Store::open()
@@ -95,6 +108,25 @@ fn main() {
                 rexa_core::navigate(Route::ConnectionScreen(screen.into()), cx);
             }
         }
+        // DesktopOpenHandler: drain open requests (launch + while running).
+        cx.spawn(async move |cx| loop {
+            for target in open_target::take_all() {
+                let vault = cx.update(|cx| rexa_core::credential_vault(cx));
+                let t2 = target.clone();
+                let result = cx.background_executor().spawn(async move { open_target::open_database_target(&t2, vault.as_deref()) }).await;
+                cx.update(|cx| match result {
+                    Ok((id, name)) => {
+                        rexa_ui::toast::success(format!("Opened {name}"), cx);
+                        rexa_core::navigate(Route::Studio(id), cx);
+                    }
+                    Err(e) => {
+                        rexa_ui::toast::error(format!("Could not open database: {e:#}"), cx);
+                    }
+                });
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+        })
+        .detach();
         // Dev aid: REXA_OPEN_VIEW=<view id> opens a studio view tab once the studio is up.
         if let Ok(view) = std::env::var("REXA_OPEN_VIEW") {
             cx.spawn(async move |cx| {

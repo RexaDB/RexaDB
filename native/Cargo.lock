@@ -6487,6 +6487,7 @@ name = "rexa-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs 6.0.0",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
@@ -6504,6 +6505,7 @@ dependencies = [
  "rexa-studio",
  "rexa-ui",
  "serde_json",
+ "url",
 ]
 
 [[package]]
