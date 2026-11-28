@@ -25,3 +25,26 @@ pub struct UpdateState {
 }
 
 impl gpui::Global for UpdateState {}
+
+/// The update actions (`handleDownload` / `handleInstall`), registered by the
+/// update owner (rexa-settings) so other screens (the connections-home pill)
+/// can trigger them without depending on it.
+#[derive(Clone, Copy)]
+pub struct UpdateActions {
+    pub download: fn(&mut gpui::App),
+    pub install: fn(&mut gpui::App),
+}
+
+impl gpui::Global for UpdateActions {}
+
+pub fn download(cx: &mut gpui::App) {
+    if let Some(a) = cx.try_global::<UpdateActions>().copied() {
+        (a.download)(cx);
+    }
+}
+
+pub fn install(cx: &mut gpui::App) {
+    if let Some(a) = cx.try_global::<UpdateActions>().copied() {
+        (a.install)(cx);
+    }
+}

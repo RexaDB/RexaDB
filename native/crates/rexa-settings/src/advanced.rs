@@ -237,11 +237,10 @@ fn render_updates(auto_checks: bool, highlight: bool, cx: &mut Context<SettingsV
     };
     let can_download = u.update_available && !u.downloading && !u.update_downloaded;
     let download = update_button("download-update", download_label, !can_download, false, cx).when(can_download, |d| {
-        // Installing through the Tauri updater is not available in the native
-        // build: open the release page instead.
-        d.on_click(|_, _, cx| cx.open_url("https://github.com/RexaDB/RexaDB/releases/latest"))
+        d.on_click(|_, _, cx| crate::update::download_update(cx))
     });
-    let install = update_button("install-update", "Install and Restart".into(), !u.update_downloaded, true, cx);
+    let install = update_button("install-update", "Install and Restart".into(), !u.update_downloaded, true, cx)
+        .when(u.update_downloaded, |d| d.on_click(|_, _, cx| crate::update::install_update(cx)));
     div()
         .flex()
         .flex_col()

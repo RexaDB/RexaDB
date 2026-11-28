@@ -3,8 +3,7 @@
 //! (`plugins.updater.endpoints` in src-tauri/tauri.conf.json) for the latest
 //! release and publish the result as the `rexa_core::update::UpdateState`
 //! global (read by the connections-home update pill and Settings → Advanced).
-//! Downloading / installing is not ported: the native build is not shipped
-//! through the Tauri updater.
+//! Downloading / installing lives in `update_install.rs`.
 
 use gpui::App;
 use rexa_core::update::UpdateState;
@@ -65,6 +64,7 @@ fn set_state(cx: &mut App, f: impl FnOnce(&mut UpdateState)) {
 /// The provider's mount: version, then an automatic check unless the user
 /// turned "Check for Updates Automatically" off.
 pub fn init(cx: &mut App) {
+    cx.set_global(rexa_core::update::UpdateActions { download: download_update, install: install_update });
     let version = app_version();
     set_state(cx, |s| s.current_version = version);
     if crate::persist::read_switch(crate::model::AUTO_UPDATE_CHECKS_STORAGE_KEY, true)
@@ -120,6 +120,74 @@ pub fn check_for_updates(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// `downloadUpdate`: download, verify and stage the update, with progress.
+pub fn download_update(cx: &mut App) {
+    let s = state(cx);
+    if s.downloading || s.update_downloaded || !s.update_available {
+        return;
+    }
+    set_state(cx, |s| {
+        s.downloading = true;
+        s.error = None;
+        s.progress_percent = Some(0);
+    });
+    let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let p2 = progress.clone();
+    let done = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
+    let d2 = done.clone();
+    rexa_core::runtime::spawn(async move {
+        let r = crate::update_install::download_and_install(p2).await.map_err(|e| format!("{e:#}"));
+        *d2.lock().unwrap() = Some(r);
+        anyhow::Ok(())
+    });
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_millis(200)).await;
+        let finished = done.lock().unwrap().take();
+        let pct = progress.load(std::sync::atomic::Ordering::Relaxed);
+        let stop = cx
+            .update(|cx| match finished {
+                None => {
+                    set_state(cx, |s| s.progress_percent = (pct != u32::MAX).then_some(pct));
+                    false
+                }
+                Some(Ok(())) => {
+                    set_state(cx, |s| {
+                        s.downloading = false;
+                        s.update_downloaded = true;
+                        s.progress_percent = Some(100);
+                    });
+                    true
+                }
+                Some(Err(e)) => {
+                    rexa_ui::toast::error(e.clone(), cx);
+                    set_state(cx, |s| {
+                        s.downloading = false;
+                        s.error = Some(e);
+                    });
+                    true
+                }
+            });
+        if stop {
+            break;
+        }
+    })
+    .detach();
+}
+
+/// `handleInstall`: download first if needed, then relaunch into the new version.
+pub fn install_update(cx: &mut App) {
+    let s = state(cx);
+    if !s.update_downloaded {
+        download_update(cx);
+        return;
+    }
+    if let Err(e) = crate::update_install::relaunch(cx) {
+        let msg = format!("{e:#}");
+        rexa_ui::toast::error(msg.clone(), cx);
+        set_state(cx, |s| s.error = Some(msg));
+    }
 }
 
 /// Dismiss the notice for the current latest version (useLocalStorage JSON string).

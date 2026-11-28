@@ -936,6 +936,21 @@ impl ConnectionsScreen {
                 .bg(with_alpha(c, 0.1))
                 .text_color(rexa_ui::tw(&format!("{tone}-400")))
                 .hover(|s| s.bg(with_alpha(c, 0.15)).border_color(with_alpha(c, 0.4)))
+                .cursor_pointer()
+                .on_click({
+                    let downloaded = u.update_downloaded;
+                    let renew = u.updates_expired && u.update_available;
+                    move |_, _, cx| {
+                        if renew {
+                            // handleRenewOtl calls the account backend's `subscribe`
+                            // function, which the native build has no client for yet.
+                        } else if downloaded {
+                            rexa_core::update::install(cx);
+                        } else {
+                            rexa_core::update::download(cx);
+                        }
+                    }
+                })
                 .child(Icon::new(icon).size(px(14.)))
                 .child(text)
                 .into_any_element(),

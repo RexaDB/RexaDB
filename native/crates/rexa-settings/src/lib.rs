@@ -28,6 +28,7 @@ pub mod theme_util;
 pub mod themes;
 pub mod tint;
 pub mod update;
+pub mod update_install;
 pub mod view;
 pub mod workspace;
 
