@@ -206,6 +206,20 @@ async fn fetch_objects(driver: Arc<dyn Driver>, bucket: &str) -> anyhow::Result<
         .collect())
 }
 
+/// `fetchStorageBuckets` for Neon management connections (`listBuckets`).
+async fn fetch_neon_buckets(p: rexa_drivers::neon_oauth::NeonPointer) -> anyhow::Result<Vec<Bucket>> {
+    Ok(crate::neon::list_buckets(&p)
+        .await?
+        .into_iter()
+        .map(|b| Bucket { id: b.name.clone(), public: b.access_level.as_deref() == Some("public_read"), name: b.name, file_size_limit: None, allowed_mime_types: None, created_at: b.created_at })
+        .collect())
+}
+
+/// `fetchStorageObjects` for Neon management connections (`listBucketObjects`).
+async fn fetch_neon_objects(p: rexa_drivers::neon_oauth::NeonPointer, bucket: &str) -> anyhow::Result<Vec<Object>> {
+    Ok(crate::neon::list_objects(&p, bucket).await?.into_iter().map(|name| Object { id: name.clone(), name, ..Default::default() }).collect())
+}
+
 async fn exec(driver: &Arc<dyn Driver>, sql: String) -> anyhow::Result<crate::common::Grid> {
     Ok(crate::common::Grid::from_result(driver.execute(&sql, 1000).await?))
 }
@@ -386,7 +400,14 @@ impl StorageFilesView {
         self.loading = true;
         cx.notify();
         let driver = self.session.driver.clone();
-        ui::run(cx, fetch_buckets(driver), |this, r, cx| {
+        let neon = crate::neon::pointer(&self.session);
+        let fut = async move {
+            match neon {
+                Some(p) => fetch_neon_buckets(p).await,
+                None => fetch_buckets(driver).await,
+            }
+        };
+        ui::run(cx, fut, |this, r, cx| {
             this.loading = false;
             match r {
                 Ok(b) => {
@@ -452,7 +473,10 @@ impl StorageFilesView {
             return;
         }
         let name = self.new_name.read(cx).value().trim().to_string();
-        if let Some(e) = validate_bucket_name(&name) {
+        let neon = crate::neon::pointer(&self.session);
+        // `createStorageBucket`: Neon names follow `validateNeonBucketName`.
+        let invalid = if neon.is_some() { crate::neon::validate_bucket_name(&name) } else { validate_bucket_name(&name) };
+        if let Some(e) = invalid {
             Toast::error(e).show(cx);
             return;
         }
@@ -460,7 +484,17 @@ impl StorageFilesView {
         cx.notify();
         let driver = self.session.driver.clone();
         let sql = build_create_bucket_sql(&name, self.new_public);
-        ui::run(cx, async move { exec(&driver, sql).await }, move |this, r, cx| {
+        let public = self.new_public;
+        let fut = {
+            let name = name.clone();
+            async move {
+                match neon {
+                    Some(p) => crate::neon::create_bucket(&p, &name, public).await,
+                    None => exec(&driver, sql).await.map(|_| ()),
+                }
+            }
+        };
+        ui::run(cx, fut, move |this, r, cx| {
             this.creating = false;
             match r {
                 Ok(_) => {
@@ -488,7 +522,7 @@ impl Render for StorageFilesView {
         let filtered: Vec<Bucket> = self.buckets.iter().filter(|b| b.name.to_lowercase().contains(&q)).cloned().collect();
         let header = ui::page_header(
             "Files",
-            "Browse buckets and manage objects in Supabase Storage.",
+            if crate::neon::pointer(&self.session).is_some() { "Browse buckets and manage objects in Neon Object Storage." } else { "Browse buckets and manage objects in Supabase Storage." },
             vec![
                 ui::refresh_button("sf-refresh", self.loading, { let w = cx.entity().downgrade(); move |_, cx| { w.update(cx, |s, cx| s.load(cx)).ok(); } }).into_any_element(),
                 Button::new("sf-new").size(ButtonSize::Sm).icon(IconName::Plus).label("New bucket").on_click(cx.listener(|this, _, w, cx| this.open_create(w, cx))).into_any_element(),
@@ -513,7 +547,7 @@ impl Render for StorageFilesView {
                 .text_center()
                 .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("Failed to load buckets"))
                 .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child(err))
-                .child(div().mt_2().tw_text_xs().text_color(t.muted_foreground).child(ui::inline(vec![div().child("Try running").into_any_element(), ui::code("SELECT * FROM storage.buckets;", cx), div().child("in the SQL editor to check access.").into_any_element()])))
+                .when(crate::neon::pointer(&self.session).is_none(), |d| d.child(div().mt_2().tw_text_xs().text_color(t.muted_foreground).child(ui::inline(vec![div().child("Try running").into_any_element(), ui::code("SELECT * FROM storage.buckets;", cx), div().child("in the SQL editor to check access.").into_any_element()]))))
                 .child(div().mt_3().child(Button::new("sf-retry").size(ButtonSize::Sm).icon(IconName::RefreshCw).label("Retry").on_click(cx.listener(|this, _, _, cx| this.load(cx)))))
                 .into_any_element()
         } else if filtered.is_empty() {
@@ -689,7 +723,15 @@ impl StorageBucketView {
         self.loading = true;
         cx.notify();
         let (d1, d2, name) = (self.session.driver.clone(), self.session.driver.clone(), self.bucket_name.clone());
-        ui::run(cx, async move { Ok((fetch_bucket(d1, &name).await, fetch_objects(d2, &name).await)) }, |this, r, cx| {
+        let neon = crate::neon::pointer(&self.session);
+        let fut = async move {
+            Ok(match neon {
+                // `fetchStorageBucket` / `fetchStorageObjects` Neon branches.
+                Some(p) => (fetch_neon_buckets(p.clone()).await.map(|b| b.into_iter().find(|b| b.name == name)), fetch_neon_objects(p, &name).await),
+                None => (fetch_bucket(d1, &name).await, fetch_objects(d2, &name).await),
+            })
+        };
+        ui::run(cx, fut, |this, r, cx| {
             this.loading = false;
             let Ok((b, o)) = r else { return };
             if let Some(e) = b.as_ref().err().or(o.as_ref().err()) {
@@ -717,6 +759,9 @@ impl StorageBucketView {
     }
 
     fn load_policy_count(&mut self, cx: &mut Context<Self>) {
+        if crate::neon::pointer(&self.session).is_some() {
+            return;
+        }
         let driver = self.session.driver.clone();
         let sql = "SELECT count(*) AS count\n         FROM pg_policy p\n         JOIN pg_class c ON c.oid = p.polrelid\n         JOIN pg_namespace n ON n.oid = c.relnamespace\n         WHERE n.nspname = 'storage' AND c.relname = 'objects'".to_string();
         ui::run(cx, async move { exec(&driver, sql).await }, |this, r, _| {
@@ -1448,6 +1493,8 @@ impl Render for StorageBucketView {
         let w = cx.entity().downgrade();
         let (w1, w2, w3) = (w.clone(), w.clone(), w.clone());
         let deleting = self.deleting;
+        // `neonStorage`: Neon buckets are browse-only here (no policies, settings, folders or uploads).
+        let neon_storage = crate::neon::pointer(&self.session).is_some();
         let policies_btn = Button::new("sb-policies")
             .outline()
             .size(ButtonSize::Sm)
@@ -1477,7 +1524,7 @@ impl Render for StorageBucketView {
             .px_6()
             .py_3()
             .child(trail)
-            .child(div().flex().flex_shrink_0().items_center().gap_2().child(policies_btn).child(edit));
+            .child(div().flex().flex_shrink_0().items_center().gap_2().when(!neon_storage, |d| d.child(policies_btn).child(edit)));
 
         // ---- toolbar
         let toolbar = div()
@@ -1498,8 +1545,8 @@ impl Render for StorageBucketView {
                     .items_center()
                     .gap_2()
                     .child(Button::new("sb-refresh").outline().size(ButtonSize::IconSm).icon(IconName::RefreshCw).on_click(cx.listener(|this, _, _, cx| this.reload(cx))))
-                    .child(Button::new("sb-folder").outline().size(ButtonSize::Sm).icon(IconName::FolderPlus).label("Create folder").on_click(cx.listener(|this, _, w, cx| this.open_prompt(DialogKind::Folder, None, String::new(), w, cx))))
-                    .child(Button::new("sb-upload").size(ButtonSize::Sm).icon(IconName::Upload).label(if self.uploading { "Uploading…" } else { "Upload files" }).disabled(self.uploading).on_click(cx.listener(|this, _, _, cx| this.upload(cx)))),
+                    .when(!neon_storage, |d| d.child(Button::new("sb-folder").outline().size(ButtonSize::Sm).icon(IconName::FolderPlus).label("Create folder").on_click(cx.listener(|this, _, w, cx| this.open_prompt(DialogKind::Folder, None, String::new(), w, cx))))
+                    .child(Button::new("sb-upload").size(ButtonSize::Sm).icon(IconName::Upload).label(if self.uploading { "Uploading…" } else { "Upload files" }).disabled(self.uploading).on_click(cx.listener(|this, _, _, cx| this.upload(cx))))),
             );
 
         // ---- columns
@@ -1548,7 +1595,13 @@ impl Render for StorageBucketView {
             placeholder_msg("Loading…")
         } else if entries.is_empty() {
             let title = if !q.is_empty() { "No matching files" } else if !self.path.is_empty() { "This folder is empty" } else { "No files in this bucket" };
-            let desc = if !q.is_empty() { "Try a different search term." } else { "This bucket is empty. Upload a file or create a folder to get started." };
+            let desc = if !q.is_empty() {
+                "Try a different search term."
+            } else if crate::neon::pointer(&self.session).is_some() {
+                "This bucket is empty. Add objects in Neon Object Storage, then refresh."
+            } else {
+                "This bucket is empty. Upload a file or create a folder to get started."
+            };
             div()
                 .p_6()
                 .child(
@@ -1565,7 +1618,7 @@ impl Render for StorageBucketView {
                         .child(Icon::new(IconName::Folder).size(px(32.)).text_color(with_alpha(t.muted_foreground, 0.5)))
                         .child(div().mt_3().tw_text_sm().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(title))
                         .child(div().mt_1().max_w(px(384.)).tw_text_sm().text_color(t.muted_foreground).child(desc))
-                        .when(q.is_empty(), |d| {
+                        .when(q.is_empty() && crate::neon::pointer(&self.session).is_none(), |d| {
                             d.child(
                                 div()
                                     .mt_4()
