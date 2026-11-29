@@ -66,6 +66,8 @@ fn main() {
         }
         return;
     }
+    // `rexadb --agent-mcp`: per-turn MCP server for Agents CLI harnesses (lib/agents/mcp/stdio.ts).
+    if std::env::args().any(|a| a == "--agent-mcp") { return rexa_ai::agent_mcp::run_stdio().unwrap_or_else(|e| { eprintln!("[rexadb-mcp] fatal: {e:#}"); std::process::exit(1) }); }
     rexa_core::runtime::init();
     // `rexadb open <database-url-or-file-path>` (src-tauri parse_open_target).
     let argv: Vec<String> = std::env::args().collect();

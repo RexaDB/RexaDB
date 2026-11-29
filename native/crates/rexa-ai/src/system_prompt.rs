@@ -113,6 +113,53 @@ pub fn build_system_prompt(db_type: &str, namespace: Option<&str>, schema: &[Cat
     .join("\n")
 }
 
+/// `buildAgentDatabaseContext` (lib/ai/system-prompt.ts): the live-connection
+/// preamble the Agents window prepends to CLI harness prompts.
+pub fn build_agent_database_context(
+    db_type: &str,
+    connection_name: Option<&str>,
+    connection_id: Option<i64>,
+    selected_namespace: Option<&str>,
+    schema: &[CatalogTable],
+    schema_file_path: Option<&str>,
+) -> String {
+    let has_schema = !schema.is_empty();
+    let mut lines: Vec<String> = vec![
+        "CRITICAL CONTEXT — read this before doing anything else:".into(),
+        "You are inside RexaDB Agents, talking about a LIVE database connection the user selected in RexaDB.".into(),
+        "You are NOT reviewing a local coding project. The working directory is only a temporary sandbox.".into(),
+        "SCHEMA.md (if present) is a catalog dump of that LIVE connection — treat it as the database, not as app source.".into(),
+        "When the user says \"this database\", \"this schema\", or \"what do you think about this\", they mean the LIVE RexaDB connection below.".into(),
+        "Do not invent a demo schema. Do not talk as if this is a greenfield Postgres project unless the live catalog truly is empty.".into(),
+        String::new(),
+        format!("Database type: {db_type}."),
+    ];
+    if let Some(n) = connection_name.filter(|n| !n.is_empty()) {
+        lines.push(format!("RexaDB connection name: {n}."));
+    }
+    if let Some(id) = connection_id {
+        lines.push(format!("RexaDB connection id: {id}."));
+    }
+    if let Some(ns) = selected_namespace.filter(|n| !n.is_empty()) {
+        lines.push(format!("Current namespace/schema: {ns}."));
+    }
+    lines.push(format!("Tables in catalog: {}.", schema.len()));
+    lines.push(match schema_file_path {
+        Some(p) => format!("Sandbox schema snapshot file: {p}"),
+        None => "Sandbox schema snapshot file: SCHEMA.md".into(),
+    });
+    lines.push(String::new());
+    if has_schema {
+        lines.push("LIVE database catalog (tables with columns and types) — authoritative:".into());
+        lines.push(render_schema_context(schema));
+    } else {
+        lines.push("LIVE database catalog was not loaded for this turn. Say you cannot see tables yet and ask the user to reconnect.".into());
+    }
+    lines.push(String::new());
+    lines.push("Respond as a database assistant for this connection. Prefer concrete observations about the catalog above.".into());
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
