@@ -7,9 +7,35 @@
 //!   (Anthropic / OpenAI-compatible / Gemini streaming with tool use).
 //! - [`sql_ai`]: the SQL editor's "/ prompt" generator (installed into rexa-sql)
 //!   and the grid's AI filter ([`generate_ai_filter`]).
-//! - [`mcp`]: the RexaDB MCP stdio server (`rexadb --mcp`).
+//! - [`mcp`]: the RexaDB MCP stdio server (`rexadb --mcp`); [`agent_mcp`]: the
+//!   per-turn server CLI harnesses spawn (`rexadb --agent-mcp`).
+//! - Agents (`TabSpec::View { view: "agents" }`, [`agents_panel::AgentsPanel`]):
+//!   threads + chat over the built-in agent or a local CLI harness (Claude Code,
+//!   Codex, OpenCode, Grok, Cursor, fx, pi) — [`agents_harness`], [`agents_chat`],
+//!   [`run_harness`], [`harness_clients`], [`agents_api`].
 
 pub mod agent;
+pub mod agent_markdown;
+pub mod agents_chat_input;
+pub mod agents_chat_messages;
+pub mod agents_panel;
+pub mod agents_harness;
+pub mod chat_timestamp;
+pub mod provider_icons;
+pub mod agent_mcp;
+pub mod agents_api;
+pub mod agents_chat;
+pub mod app_modes;
+pub mod cli_path;
+pub mod detect_providers;
+pub mod harness_clients;
+pub mod list_provider_models;
+pub mod list_provider_modes;
+pub mod provider_cache;
+pub mod provider_types;
+pub mod run_harness;
+pub mod sandbox_cwd;
+pub mod work_log;
 pub mod chat_store;
 pub mod chat_view;
 pub mod claude;
@@ -44,6 +70,8 @@ pub fn init(cx: &mut App) {
                 let hub = hub::hub_for(session, cx);
                 Some(Into::<AnyView>::into(cx.new(|cx| chat_view::AiChat::new(hub, window, cx))))
             }
+            // Status bar "Agents": the Agents chat (AgentsClient) as a studio view.
+            "agents" => Some(Into::<AnyView>::into(cx.new(|cx| agents_panel::AgentsPanel::new(session, window, cx)))),
             "ai-threads" => {
                 let hub = hub::hub_for(session, cx);
                 Some(Into::<AnyView>::into(cx.new(|cx| threads_view::AiThreads::new(hub, cx))))

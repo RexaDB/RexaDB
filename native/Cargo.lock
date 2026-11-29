@@ -6458,6 +6458,7 @@ name = "rexa-ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures",
  "gpui-component",
  "gpui-pre",

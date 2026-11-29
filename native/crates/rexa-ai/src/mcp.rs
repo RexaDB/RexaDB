@@ -6,7 +6,8 @@
 //! Config is read on every call from `mcp_server_config` (Settings → MCP Server,
 //! through `rexa_settings::mcp::load`), so changes apply without a restart.
 //! Env overrides: REXADB_MCP_MODE, REXADB_MCP_EXPOSED_IDS. stdout carries only
-//! JSON-RPC; logs go to stderr. Edge Function tools are not exposed yet.
+//! JSON-RPC; logs go to stderr. Of the Edge Function tools only the read-only
+//! `list_edge_functions` / `list_edge_secrets` are exposed (management connections).
 
 use crate::db_tools::{self, DbCtx};
 use crate::sql_guards::is_write_sql_for_audit;
@@ -71,6 +72,8 @@ pub fn mask_connection_string(cs: &str) -> String {
     }
 }
 
+const EDGE_READ_DENIED: &str = "This MCP permission mode does not allow reading data.";
+
 fn connection_field() -> Value {
     json!({"anyOf": [{"type": "string"}, {"type": "number"}], "description": "Exposed connection id or name. Omit to use the first exposed connection."})
 }
@@ -94,6 +97,8 @@ pub fn tool_list() -> Vec<Value> {
         json!({"name": "sample_rows", "description": "Fetch a small sample of rows from a table (requires read permission in the active MCP mode).", "inputSchema": obj(json!({"connection": connection_field(), "table": table, "namespace": ns, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max rows (default 20)"}}), &["table"]), "annotations": ro()}),
         json!({"name": "run_sql", "description": "Run SQL (or Mongo/Redis query) against the selected exposed connection. Writes are blocked unless the active MCP mode allows them (autopilot).", "inputSchema": obj(json!({"connection": connection_field(), "query": {"type": "string", "description": "SQL / Mongo JSON / Redis command"}}), &["query"]), "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}}),
         json!({"name": "search_schema", "description": "Fuzzy-search tables and columns by keyword on the selected exposed connection.", "inputSchema": obj(json!({"connection": connection_field(), "query": {"type": "string", "description": "Search keyword"}}), &["query"]), "annotations": ro()}),
+        json!({"name": "list_edge_functions", "description": "List all Edge Functions for the selected Supabase project connection.", "inputSchema": obj(json!({"connection": connection_field()}), &[]), "annotations": ro()}),
+        json!({"name": "list_edge_secrets", "description": "List all Edge Function secrets for the project.", "inputSchema": obj(json!({"connection": connection_field()}), &[]), "annotations": ro()}),
     ]
 }
 
@@ -203,6 +208,35 @@ impl Server {
             d["selectedConnection"] = json!({"id": r.id, "name": r.name, "dbType": r.ctx.db_type});
             d["activeMode"] = json!({"id": r.mode.id, "label": r.mode.label});
             return Ok(d);
+        }
+        // Edge Function read tools (handlers.ts): Supabase management connections
+        // only, gated by the mode's read permission, secret values never returned.
+        if name == "list_edge_functions" || name == "list_edge_secrets" {
+            if r.ctx.db_type != "supabase-mgmt" {
+                bail!("Edge Functions are not available for this connection type.");
+            }
+            if !r.mode.allow_read {
+                let row = rexa_store::McpAuditRow {
+                    transport: Some("stdio".into()),
+                    mode_id: Some(r.mode.id.clone()),
+                    connection_id: Some(r.id),
+                    connection_name: Some(r.name.clone()),
+                    tool: name.to_string(),
+                    is_write: false,
+                    success: false,
+                    error: Some(EDGE_READ_DENIED.into()),
+                    duration_ms: Some(0),
+                    ..Default::default()
+                };
+                rexa_store::Store::open().and_then(|s| s.append_mcp_audit(&row)).ok();
+                bail!("{EDGE_READ_DENIED}");
+            }
+            return if name == "list_edge_functions" {
+                Ok(json!({"ok": true, "data": r.ctx.driver.supabase_edge_functions().await?}))
+            } else {
+                let secrets = r.ctx.driver.supabase_edge_secrets().await?;
+                Ok(json!({"ok": true, "data": secrets.iter().map(|s| json!({"name": s["name"], "updated_at": s.get("updated_at").cloned().unwrap_or(Value::Null)})).collect::<Vec<_>>()}))
+            };
         }
         let mut tool_args = args.clone();
         if let Some(o) = tool_args.as_object_mut() {
@@ -338,7 +372,7 @@ mod tests {
         assert!(!c.allow_read && !c.allow_write);
         assert_eq!(mask_connection_string("postgres://u:p@db.host:5432/app"), "postgres://db.host:5432/app");
         assert_eq!(hash_query("select 1").len(), 32);
-        assert_eq!(tool_list().len(), 9);
+        assert_eq!(tool_list().len(), 11);
     }
 
     #[test]
