@@ -160,6 +160,8 @@ pub fn config(kind: &str) -> Option<TabConfig> {
         "storage-bucket" => c("Bucket", "storage", "storage"),
         "settings" => c("Settings", "settings", "settings"),
         "agent-settings" => c("Agent Settings", "settings", "settings"),
+        // The Agents view (the original opened it in its own window; here it is a studio tab).
+        "agents" => c("Agents", "terminal", "special"),
         "profile-settings" => c("Profile Settings", "user", "settings"),
         "keybindings" => c("Keybindings", "key", "settings"),
         "extensions" => c("Extensions", "extensions", "settings"),
