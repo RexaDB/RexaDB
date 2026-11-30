@@ -323,6 +323,11 @@ impl TableEditor {
         Button::new(id).outline().size(ButtonSize::Sm).icon(icon).label(label)
     }
 
+    /// Toolbar button with a Solar icon (toolbar-*.tsx import from `@/lib/icon-theme/solar-icons`).
+    fn toolbar_btn_solar(id: impl Into<gpui::ElementId>, solar: &'static str, label: impl Into<SharedString>) -> Button {
+        Button::new(id).outline().size(ButtonSize::Sm).solar(solar).label(label)
+    }
+
     /// shadcn SelectTrigger `h-8 w-full text-xs bg-background border-border` + its listbox.
     fn mini_select(
         &mut self,
@@ -491,7 +496,7 @@ impl TableEditor {
                         Button::new(("rule-x", id as usize))
                             .ghost()
                             .size(ButtonSize::Icon)
-                            .icon(IconName::X)
+                            .solar("close-circle")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let next_id = this.next_rule();
                                 let input = this.draft_value_input("", window, cx);
@@ -594,7 +599,7 @@ impl TableEditor {
                             .gap_1()
                             .child(dir_btn("ASC", SortDirection::Asc, s.direction == SortDirection::Asc, col.clone()))
                             .child(dir_btn("DESC", SortDirection::Desc, s.direction == SortDirection::Desc, col.clone()))
-                            .child(Button::new(("sort-x", i)).ghost().size(ButtonSize::IconXs).icon(IconName::X).on_click(cx.listener(move |this, _, _, cx| {
+                            .child(Button::new(("sort-x", i)).ghost().size(ButtonSize::IconXs).solar("close-circle").on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(p) = this.toolbar.sort_panel.as_mut() {
                                     p.local.retain(|r| r.column != col);
                                 }
@@ -693,7 +698,7 @@ impl TableEditor {
             .relative()
             .child(popup::bounds_tracker(ft))
             .child(
-                Self::toolbar_btn("filter-btn", IconName::Funnel, if filtered { "Filtered" } else { "Filter" })
+                Self::toolbar_btn_solar("filter-btn", "filter", if filtered { "Filtered" } else { "Filter" })
                     .when(count > 0, |b| {
                         b.child(
                             div()
@@ -729,14 +734,14 @@ impl TableEditor {
                             Button::new("clear-filters")
                                 .outline()
                                 .size(ButtonSize::IconSm)
-                                .icon(IconName::X)
+                                .solar("close-circle")
                                 .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
                         )
                     }),
             )
             .child(
                 div().relative().child(popup::bounds_tracker(st)).child(
-                    Self::toolbar_btn("sort-btn", IconName::ArrowUpDown, sort_label)
+                    Self::toolbar_btn_solar("sort-btn", "tuning-2", sort_label)
                         .when(sorted, |b| b.colors(with_alpha(tw("blue-500"), 0.1), with_alpha(tw("blue-500"), 0.15), tw("blue-500")))
                         .on_click(cx.listener(|this, _, _, cx| this.open_sort_panel(cx))),
                 ),
@@ -909,25 +914,10 @@ impl TableEditor {
             .flex()
             .items_center()
             .gap_2()
+            // toolbar-global-actions.tsx: Insert (not SpacetimeDB), RLS / permission (Postgres),
+            // realtime, then Refresh + auto-refresh. No import/export here.
             .when(self.kind != rexa_drivers::Kind::SpacetimeDb, |d| {
                 d.child(Self::toolbar_btn("insert-btn", IconName::Plus, "Insert").disabled(preview).on_click(cx.listener(|this, _, window, cx| this.open_insert_sheet(window, cx))))
-                    .child(Self::toolbar_btn("import-csv-btn", IconName::Upload, "Import CSV").on_click(cx.listener(|this, _, window, cx| this.open_import_csv(window, cx))))
-            })
-            .child({
-                let this = cx.entity().downgrade();
-                DropdownMenu::new("export-all-menu")
-                    .align(Align::End)
-                    .trigger(Button::new("export-all-trigger").outline().size(ButtonSize::Sm).icon(IconName::Download).label(if self.exporting_all { "Exporting…" } else { "Export all" }))
-                    .menu(move |m, _, _| {
-                        let mut m = m.w(216.).label("All filtered rows").separator();
-                        for (format, label, icon) in [("csv", "CSV", IconName::FileText), ("json", "JSON", IconName::FileBraces), ("sql", "SQL inserts", IconName::Database)] {
-                            let this = this.clone();
-                            m = m.item(MenuItem::new(label).leading(gpui_component::Icon::new(icon).size_4()).on_select(move |_, cx| {
-                                this.update(cx, |this, cx| this.export_all_data(format, cx)).ok();
-                            }));
-                        }
-                        m
-                    })
             })
             .children(rls)
             .children(permission)
@@ -937,7 +927,7 @@ impl TableEditor {
                     .flex()
                     .items_center()
                     .child(
-                        Self::toolbar_btn("refresh-btn", IconName::RefreshCw, "Refresh")
+                        Button::new("refresh-btn").outline().size(ButtonSize::Sm).solar("restart").label("Refresh")
                             .join(rexa_ui::Join::Right)
                             .selected(loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_current_tab(cx))),
@@ -945,7 +935,7 @@ impl TableEditor {
                     .child(
                         DropdownMenu::new("auto-refresh")
                             .align(Align::End)
-                            .trigger(Button::new("auto-refresh-btn").outline().size(ButtonSize::Sm).icon(IconName::ChevronDown).join(rexa_ui::Join::Left))
+                            .trigger(Button::new("auto-refresh-btn").outline().size(ButtonSize::Sm).solar("alt-arrow-down").join(rexa_ui::Join::Left))
                             .menu(move |m, _, _| {
                                 let mut m = m.w(192.).label("Auto-refresh").separator();
                                 for (label, ms) in [("Off", 0u64), ("5 seconds", 5000), ("10 seconds", 10000), ("30 seconds", 30000), ("1 minute", 60000), ("5 minutes", 300000)] {
@@ -969,17 +959,17 @@ impl TableEditor {
         let t = cx.tokens().clone();
         let n = self.selected_rows.len();
         let this = cx.entity().downgrade();
-        let fmt_menu = |id: &'static str, icon: IconName, label: &'static str, title: &'static str, copy: bool| {
+        let fmt_menu = |id: &'static str, icon: &'static str, label: &'static str, title: &'static str, copy: bool| {
             let this = this.clone();
-            DropdownMenu::new(id).align(Align::Start).trigger(Self::toolbar_btn(SharedString::from(format!("{id}-btn")), icon, label)).menu(move |m, _, _| {
+            DropdownMenu::new(id).align(Align::Start).trigger(Self::toolbar_btn_solar(SharedString::from(format!("{id}-btn")), icon, label)).menu(move |m, _, _| {
                 let mut m = m.w(192.).label(title);
                 for (fmt, text, color, ic) in [
-                    ("json", "JSON", "orange-500", IconName::FileBraces),
-                    ("csv", if copy { "CSV (TSV)" } else { "CSV" }, "green-500", IconName::FileText),
-                    ("sql", "SQL (Inserts)", "blue-500", IconName::Database),
+                    ("json", "JSON", "orange-500", "code-file"),
+                    ("csv", if copy { "CSV (TSV)" } else { "CSV" }, "green-500", "file"),
+                    ("sql", "SQL (Inserts)", "blue-500", "database"),
                 ] {
                     let this = this.clone();
-                    m = m.item(MenuItem::new(text).leading(gpui_component::Icon::new(ic).size_4().text_color(tw(color))).on_select(move |_, cx| {
+                    m = m.item(MenuItem::new(text).leading(rexa_ui::solar(ic, 16.).text_color(tw(color))).on_select(move |_, cx| {
                         this.update(cx, |this, cx| if copy { this.copy_data(fmt, cx) } else { this.export_data(fmt, cx) }).ok();
                     }));
                 }
@@ -1001,16 +991,20 @@ impl TableEditor {
                     .mr_2()
                     .border_r_1()
                     .border_color(t.border)
-                    .child(Button::new("clear-sel").outline().size(ButtonSize::IconSm).icon(IconName::X).on_click(cx.listener(|this, _, _, cx| {
+                    .child(Button::new("clear-sel").outline().size(ButtonSize::IconSm).solar("close-circle").on_click(cx.listener(|this, _, _, cx| {
                         this.selected_rows.clear();
                         cx.notify();
                     })))
                     .child(div().tw_text_xs().text_color(tw("blue-500")).child(format!("{n} selected"))),
             )
-            .child(fmt_menu("export-menu", IconName::Download, "Export", "Download format", false))
-            .child(fmt_menu("copy-menu", IconName::Copy, "Copy", "Copy to clipboard", true))
+            .child(fmt_menu("export-menu", "download-minimalistic", "Export", "Download format", false))
+            .child(fmt_menu("copy-menu", "copy", "Copy", "Copy to clipboard", true))
             .child(
-                Self::toolbar_btn("delete-rows", if deleting { IconName::LoaderCircle } else { IconName::Trash }, "Delete")
+                Button::new("delete-rows")
+                    .outline()
+                    .size(ButtonSize::Sm)
+                    .map(|b| if deleting { b.icon(IconName::LoaderCircle) } else { b.solar("trash-bin-minimalistic-2") })
+                    .label("Delete")
                     .colors(gpui::transparent_black(), with_alpha(tw("red-500"), 0.1), tw("red-500"))
                     .disabled(deleting || self.preview_only())
                     .on_click(cx.listener(move |this, _, _, cx| {

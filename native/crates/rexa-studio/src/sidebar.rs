@@ -14,26 +14,43 @@ use rexa_ui::{white, ActiveTokens, Tw};
 use rusqlite::{params, Connection, OpenFlags};
 
 /// Logo for a connection type (components/shared/provider-logo.tsx).
+/// `ProviderLogo` (components/shared/provider-logo.tsx): SpacetimeDB / Supabase / Neon
+/// as their SVG marks (Supabase at 78%, Neon at 72% of the box), unknown types as a muted
+/// lucide Server, everything else as the LOGO_MAP image, `object-contain rounded-sm`.
 pub fn provider_logo(kind: &str, size: f32) -> AnyElement {
-    let file = match kind {
+    let key = if kind.is_empty() { "postgres".to_string() } else { kind.to_lowercase() };
+    let boxed = |inner: AnyElement| div().size(px(size)).flex_shrink_0().flex().items_center().justify_center().child(inner).into_any_element();
+    match key.as_str() {
+        // fill="currentColor": inherits the row's text color.
+        "spacetimedb" => return gpui::svg().path("brand/spacetimedb.svg").size(px(size)).flex_shrink_0().into_any_element(),
+        "supabase" | "supabase-mgmt" => return boxed(img("brand/supabase.svg").size(px(size * 0.78)).into_any_element()),
+        "neon" => return boxed(img("brand/neon.svg").size(px(size * 0.72)).into_any_element()),
+        _ => {}
+    }
+    let file = match key.as_str() {
+        "postgres" | "postgresql" => "providers/postgres.png",
         "mysql" => "providers/mysql.png",
         "mariadb" => "providers/mariadb.png",
         "mongo" | "mongodb" => "providers/MongoDB.png",
         "redis" => "providers/redis.png",
         "sqlite" | "rqlite" | "valtown" => "providers/sqlite.png",
         "turso" => "providers/Turso.png",
+        "d1" | "cloudflare-d1" | "starbase" | "starbasedb" => "providers/cloudflare.svg",
         "clickhouse" => "providers/clickhouse.png",
         "sqlserver" | "mssql" => "providers/sqlserver.png",
-        "supabase" | "supabase-mgmt" => "providers/supabase.png",
-        "neon" => "providers/neon.png",
+        "redshift" => "providers/redshift.png",
         "timescale" => "providers/timescale.png",
         "planetscale" => "providers/planetscale.png",
         "cockroachdb" => "providers/cockroachdb.png",
+        "yugabytedb" => "providers/yogabyte.png",
+        "federated" => "providers/federated.svg",
         "jdbc" => "providers/jdbc.svg",
         "oracle" => "providers/Oracle.svg",
-        _ => "providers/postgres.png",
+        // Unknown type: lucide Server in text-muted-foreground.
+        _ => return crate::icons::lucide("server").el(size, gpui::Hsla::default()).opacity(0.6).into_any_element(),
     };
-    img(file).size(px(size)).flex_shrink_0().into_any_element()
+    // rounded-sm = calc(var(--radius) - 4px) = 6px.
+    img(file).size(px(size)).flex_shrink_0().rounded(px(6.)).object_fit(gpui::ObjectFit::Contain).into_any_element()
 }
 
 #[derive(Clone)]

@@ -602,7 +602,8 @@ impl SettingsView {
                     .disabled(zoom <= MIN_ZOOM)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(zoom - ZOOM_STEP, cx))),
             )
-            .child(div().w_16().child(TextInput::new(&self.zoom).h(28.)))
+            // `h-7 w-16 text-center text-xs`.
+            .child(div().w_16().child(TextInput::new(&self.zoom).h(28.).xs().center()))
             .child(
                 Button::new("zoom-plus")
                     .outline()

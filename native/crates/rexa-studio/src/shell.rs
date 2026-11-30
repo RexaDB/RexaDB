@@ -381,6 +381,7 @@ impl Render for Studio {
             Phase::Ready => self.render_shell(window, cx),
         };
         let menu = self.render_menu(cx);
+        let layout_popover = self.render_layout_popover(cx);
         let command = self.render_command_menu(cx);
         let dialog = self.render_dialog(cx);
         let settings = self.render_settings_modal(window, cx);
@@ -403,5 +404,6 @@ impl Render for Studio {
             .children(dialog)
             .children(command)
             .children(menu)
+            .children(layout_popover)
     }
 }

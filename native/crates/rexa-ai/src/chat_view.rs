@@ -1391,7 +1391,7 @@ impl AiChat {
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 .child(Icon::new(IconName::ArrowUp).size(px(16.)))
         };
-        let input = div().flex_1().min_w_0().min_h_7().px_1().py(px(5.)).text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(Textarea::new(&self.draft).appearance(false).disabled(disabled));
+        let input = div().flex_1().min_w_0().min_h_7().px_1().py(px(5.)).text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(Textarea::new(&self.draft).appearance(false).disabled(disabled).text_size(px(13.)).line_height(px(18.)));
         let attachments = (!self.attachments.is_empty()).then(|| {
             div().flex().flex_wrap().gap(px(6.)).pt(px(2.)).px_1().children(self.attachments.iter().enumerate().map(|(i, f)| {
                 div()

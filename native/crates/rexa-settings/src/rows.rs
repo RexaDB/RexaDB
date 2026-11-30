@@ -82,8 +82,10 @@ pub fn toggle_button(
         .child(
             div()
                 .absolute()
-                .top(px(1.))
-                .left(px(if value { 21. } else { 1. }))
+                // Absolute insets resolve against the padding box (inside the 1px border),
+                // as in CSS: top-0.5 = 2px, translate-x-0.5 / 5.5 = 2px / 22px.
+                .top(px(2.))
+                .left(px(if value { 22. } else { 2. }))
                 .size(px(14.))
                 .tw_rounded_lg()
                 .bg(knob),

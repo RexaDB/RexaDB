@@ -1215,12 +1215,13 @@ struct Frame {
     dark: bool,
 }
 
-fn font(weight: FontWeight, italic: bool, mono: bool) -> gpui::Font {
-    let mut f = gpui::font(if mono { rexa_ui::MONO } else { rexa_ui::SANS });
+/// The canvas grid's font: @rexadbapp/data-table reads `--font-sans` into `ctx.font`;
+/// WebKit's canvas skips "SF Pro" / -apple-system there and lands on the bundled
+/// Outfit. Outfit has no italic face and canvas doesn't synthesize one, so NULL
+/// (drawn with `italic: true`) renders upright — match that.
+fn font(weight: FontWeight, _italic: bool, mono: bool) -> gpui::Font {
+    let mut f = gpui::font(if mono { rexa_ui::MONO } else { rexa_ui::GRID_SANS });
     f.weight = weight;
-    if italic {
-        f.style = FontStyle::Italic;
-    }
     f
 }
 

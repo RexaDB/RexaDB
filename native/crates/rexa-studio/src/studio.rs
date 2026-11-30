@@ -126,6 +126,11 @@ pub struct Studio {
 
     // overlays
     pub menu: Option<OpenMenu>,
+    /// CustomizeLayoutPopover open state.
+    pub layout_popover_open: bool,
+    /// Last painted bounds of header triggers (menus anchor to them, not the mouse).
+    pub conn_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub layout_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub command_menu: Option<crate::command_menu::CommandMenuState>,
     pub dialog: Option<Dialog>,
 
@@ -237,6 +242,9 @@ impl Studio {
             expanded_tags: HashMap::new(),
             tag_input,
             menu: None,
+            layout_popover_open: false,
+            conn_trigger: Default::default(),
+            layout_trigger: Default::default(),
             command_menu: None,
             dialog: None,
             keybindings: keybindings::load(),

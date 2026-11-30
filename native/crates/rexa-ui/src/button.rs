@@ -69,6 +69,9 @@ pub struct Button {
     label: Option<SharedString>,
     icon: Option<IconName>,
     icon_end: Option<IconName>,
+    /// Solar icon file stem (assets/brand/solar-<name>.svg), lib/icon-theme/solar-icons.tsx.
+    solar: Option<&'static str>,
+    solar_end: Option<&'static str>,
     disabled: bool,
     selected: bool,
     full_width: bool,
@@ -87,6 +90,8 @@ impl Button {
             label: None,
             icon: None,
             icon_end: None,
+            solar: None,
+            solar_end: None,
             disabled: false,
             selected: false,
             full_width: false,
@@ -125,6 +130,15 @@ impl Button {
     }
     pub fn icon(mut self, i: IconName) -> Self {
         self.icon = Some(i);
+        self
+    }
+    /// Leading Solar icon (components that import from `@/lib/icon-theme/solar-icons`).
+    pub fn solar(mut self, name: &'static str) -> Self {
+        self.solar = Some(name);
+        self
+    }
+    pub fn solar_end(mut self, name: &'static str) -> Self {
+        self.solar_end = Some(name);
         self
     }
     pub fn icon_end(mut self, i: IconName) -> Self {
@@ -343,18 +357,23 @@ impl RenderOnce for Button {
             }
         }
         el.children(self.icon.map(|i| Icon::new(i).size(px(icon_size))))
+            .children(self.solar.map(|n| crate::solar(n, icon_size).text_color(look.fg)))
             .children(self.label)
             .children(self.children)
             .children(self.icon_end.map(|i| Icon::new(i).size(px(icon_size))))
+            .children(self.solar_end.map(|n| crate::solar(n, icon_size).text_color(look.fg)))
     }
 }
 
 /// Composite a translucent white sheen over `base` (the raised gradient, averaged).
 pub(crate) fn overlay(base: Hsla, alpha: f32) -> Hsla {
+    // CSS "source-over": a white layer at `alpha` painted over `base` (which may itself
+    // be translucent, e.g. `bg-white/[0.03]`). out_a = a + b_a·(1−a); rgb weighted by alpha.
     let b: gpui::Rgba = base.into();
-    let mix = |c: f32| c + (1. - c) * alpha;
-    if b.a == 0. {
-        return white(alpha);
+    let out_a = alpha + b.a * (1. - alpha);
+    if out_a <= 0. {
+        return white(0.);
     }
-    gpui::Rgba { r: mix(b.r), g: mix(b.g), b: mix(b.b), a: b.a.max(alpha) }.into()
+    let mix = |c: f32| (alpha * 1. + c * b.a * (1. - alpha)) / out_a;
+    gpui::Rgba { r: mix(b.r), g: mix(b.g), b: mix(b.b), a: out_a }.into()
 }

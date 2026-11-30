@@ -1339,21 +1339,25 @@ impl ConnectionsScreen {
         let groups = self.row(id).map(|r| r.groups.clone()).unwrap_or_default();
         let folders = self.folders.clone();
         let weak = self.weak(cx);
-        let trigger = div()
-            .id(SharedString::from(format!("more-{id}")))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(list, |d| d.size_7().tw_rounded_lg())
-            .when(!list, |d| d.size_8().rounded(px(t.radius)))
-            .cursor_pointer()
-            .text_color(t.muted_foreground)
-            .hover(|s| s.text_color(t.foreground).bg(with_alpha(t.muted, 0.6)))
-            .child(Icon::new(IconName::EllipsisVertical).size(px(if list { 14. } else { 16. })))
-            .on_click(|_, _, cx| cx.stop_propagation());
+        let trigger = move |open: bool| {
+            div()
+                .id(SharedString::from(format!("more-{id}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(list, |d| d.size_7().tw_rounded_lg())
+                .when(!list, |d| d.size_8().rounded(px(t.radius)))
+                .cursor_pointer()
+                .text_color(t.muted_foreground)
+                // aria-expanded: stays highlighted while its menu is open.
+                .when(open, |d| d.text_color(t.foreground).bg(with_alpha(t.muted, 0.6)))
+                .hover(|s| s.text_color(t.foreground).bg(with_alpha(t.muted, 0.6)))
+                .child(Icon::new(IconName::EllipsisVertical).size(px(if list { 14. } else { 16. })))
+                .on_click(|_, _, cx| cx.stop_propagation())
+        };
         DropdownMenu::new(SharedString::from(format!("conn-menu-{id}")))
             .align(Align::End)
-            .trigger(trigger)
+            .trigger_with(trigger)
             .menu(move |menu, _, _| {
                 let w = weak.clone();
                 let act = move |f: Box<dyn Fn(&mut ConnectionsScreen, &mut Window, &mut Context<ConnectionsScreen>)>| {
@@ -1486,6 +1490,8 @@ impl ConnectionsScreen {
             .border_color(with_alpha(t.studio_border, 0.6))
             .bg(t.card)
             .hover(|s| s.bg(t.studio_row_hover).border_color(t.studio_border))
+            // Keep the hover look while this card's ⋮ menu is open (pointer is on the menu).
+            .when(rexa_ui::dropdown_open(&format!("conn-menu-{id}"), cx), |d| d.bg(t.studio_row_hover).border_color(t.studio_border))
             .p_4()
             .cursor_pointer()
             .when(opening, |d| d.opacity(0.5))

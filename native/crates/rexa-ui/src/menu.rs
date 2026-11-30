@@ -744,6 +744,17 @@ impl RenderOnce for DropdownMenu {
             state.update(cx, |s, cx| s.show(window, cx));
         }
         let open = state.read(cx).open;
+        // Publish open/closed so the menu's container can style itself (Radix
+        // `data-state=open` on the trigger keeps the card's hover look while open).
+        {
+            let key = format!("{}", self.id);
+            let set = cx.default_global::<OpenDropdowns>();
+            if open {
+                set.0.insert(key);
+            } else {
+                set.0.remove(&key);
+            }
+        }
         let trigger_bounds = state.read(cx).trigger.clone();
         let st = state.clone();
         let mut el = div()
@@ -864,4 +875,14 @@ pub fn preview(
     let ctx = Rc::new(Ctx { close: Rc::new(|_, _| {}), nav: Rc::new(RefCell::new(Vec::new())), id: id.clone() });
     let menu = f(Menu::new(style), window, cx);
     render_panel(menu, &level, false, &ctx, popup::sub_id(&id, "anim"), window, cx).into_any_element()
+}
+
+/// Ids (`format!("{id}")`) of the `DropdownMenu`s currently open.
+#[derive(Default)]
+pub struct OpenDropdowns(pub std::collections::HashSet<String>);
+impl gpui::Global for OpenDropdowns {}
+
+/// Whether the `DropdownMenu` with this id was open on the last frame.
+pub fn dropdown_open(id: &str, cx: &App) -> bool {
+    cx.try_global::<OpenDropdowns>().is_some_and(|s| s.0.contains(id))
 }

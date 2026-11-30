@@ -104,7 +104,18 @@ pub mod widgets {
 }
 
 /// Call once at startup (after `gpui_component::init`).
+/// Outfit (app/fonts/Outfit-latin.woff2, instanced to static weights): the canvas
+/// grid's effective font in the old app.
+pub const GRID_SANS: &str = "Outfit";
+
 pub fn init(cx: &mut gpui::App) {
+    cx.text_system()
+        .add_fonts(vec![
+            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Outfit-Regular.ttf").as_slice()),
+            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Outfit-Medium.ttf").as_slice()),
+            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Outfit-SemiBold.ttf").as_slice()),
+        ])
+        .ok();
     gpui_component::init(cx);
     // Registered after gpui-component so our modal layer / toaster draw above its layers.
     gpui_base::Root::register_plugin::<overlays::OverlayLayer>(cx, overlays::OverlayLayer::new);
@@ -116,3 +127,11 @@ pub fn init(cx: &mut gpui::App) {
         _ => None,
     });
 }
+
+/// A Solar "Linear" icon (assets/brand/solar-<name>.svg) in the current text color —
+/// the icons `lib/icon-theme/solar-icons.tsx` swaps in for Lucide names.
+pub fn solar(name: &str, size: f32) -> gpui::Svg {
+    use gpui::{prelude::*, px};
+    gpui::svg().path(format!("brand/solar-{name}.svg")).size(px(size)).flex_shrink_0()
+}
+pub use menu::dropdown_open;

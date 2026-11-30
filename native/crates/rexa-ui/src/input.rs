@@ -16,11 +16,12 @@ pub struct TextInput {
     suffix: Option<AnyElement>,
     disabled: bool,
     xs: bool,
+    center: bool,
 }
 
 impl TextInput {
     pub fn new(state: &Entity<InputState>) -> Self {
-        Self { state: state.clone(), height: 32., prefix: None, suffix: None, disabled: false, xs: false }
+        Self { state: state.clone(), height: 32., prefix: None, suffix: None, disabled: false, xs: false, center: false }
     }
     pub fn h(mut self, height: f32) -> Self {
         self.height = height;
@@ -36,6 +37,11 @@ impl TextInput {
     }
     pub fn disabled(mut self, d: bool) -> Self {
         self.disabled = d;
+        self
+    }
+    /// `text-center`.
+    pub fn center(mut self) -> Self {
+        self.center = true;
         self
     }
     /// `text-xs` (12px) instead of the default `text-sm`.
@@ -75,7 +81,8 @@ impl RenderOnce for TextInput {
                     Input::new(&self.state)
                         .appearance(false)
                         .disabled(self.disabled)
-                        .with_size(if self.xs { gpui_component::Size::XSmall } else { gpui_component::Size::Medium }),
+                        .with_size(if self.xs { gpui_component::Size::XSmall } else { gpui_component::Size::Medium })
+                        .when(self.center, |i| i.text_center()),
                 ),
             )
             .children(self.suffix)
