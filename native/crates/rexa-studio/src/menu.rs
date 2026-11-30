@@ -32,8 +32,22 @@ pub enum MenuStyle {
     Dropdown,
 }
 
+/// Per-item text treatment for compact (`gap-2 text-xs`) dropdowns.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Compact {
+    #[default]
+    Off,
+    Normal,
+    /// `font-medium text-foreground`.
+    Current,
+    /// `text-muted-foreground`.
+    Muted,
+}
+
 pub enum MenuEntry {
     Label(SharedString),
+    /// `DropdownMenuLabel text-[10px] font-medium tracking-wide text-muted-foreground`.
+    SmallLabel(SharedString),
     Separator,
     Item {
         label: SharedString,
@@ -42,6 +56,9 @@ pub enum MenuEntry {
         checked: bool,
         swatch: Option<Hsla>,
         disabled: bool,
+        /// Connection type whose provider logo leads the row (size-3.5).
+        logo: Option<String>,
+        compact: Compact,
         action: MenuAction,
     },
     Submenu {
@@ -59,6 +76,8 @@ impl MenuEntry {
             checked: false,
             swatch: None,
             disabled: false,
+            logo: None,
+            compact: Compact::Off,
             action: Rc::new(action),
         }
     }
@@ -89,6 +108,18 @@ impl MenuEntry {
     pub fn disabled(mut self, d: bool) -> Self {
         if let MenuEntry::Item { disabled, .. } = &mut self {
             *disabled = d;
+        }
+        self
+    }
+    pub fn logo(mut self, kind: impl Into<String>) -> Self {
+        if let MenuEntry::Item { logo, .. } = &mut self {
+            *logo = Some(kind.into());
+        }
+        self
+    }
+    pub fn compact(mut self, c: Compact) -> Self {
+        if let MenuEntry::Item { compact, .. } = &mut self {
+            *compact = c;
         }
         self
     }
@@ -178,8 +209,18 @@ fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, sub_open: boo
             .text_color(t.muted_foreground)
             .child(l.clone())
             .into_any_element(),
+        MenuEntry::SmallLabel(l) => div()
+            .px(px(6.))
+            .py(px(6.))
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(t.muted_foreground)
+            .child(rexa_ui::tracked_text::tracked(l.clone(), 0.025))
+            .into_any_element(),
         MenuEntry::Separator => div().mx(px(-4.)).my_1().h(px(1.)).bg(t.border).into_any_element(),
-        MenuEntry::Item { label, icon, tone, checked, swatch, disabled, action } => {
+        MenuEntry::Item { label, icon, tone, checked, swatch, disabled, logo, compact, action } => {
+            let compact = *compact;
             let color = match tone {
                 Tone::Normal => t.foreground,
                 Tone::Destructive => t.destructive,
@@ -216,9 +257,28 @@ fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, sub_open: boo
                     }
                 }))
                 .children(swatch.map(|c| div().size(px(8.)).mr_2().tw_rounded_lg().bg(c)))
-                .children(icon.map(|i| i.el(icon_size, if *tone == Tone::Normal { t.muted_foreground } else { color })))
-                .child(div().flex_1().child(label.clone()))
-                .when(*checked, |r| r.child(crate::icons::lucide("check").el(14., rexa_ui::tw("emerald-500"))))
+                .when(compact != Compact::Off, |r| {
+                    r.gap_2().tw_text_xs().when(compact == Compact::Muted, |r| r.text_color(t.muted_foreground))
+                })
+                .children(logo.as_deref().map(|k| crate::sidebar::provider_logo(k, 14.)))
+                .children(icon.map(|i| {
+                    let size = if compact != Compact::Off { 14. } else { icon_size };
+                    i.el(size, if *tone == Tone::Normal { t.muted_foreground } else { color })
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .when(compact == Compact::Current, |d| d.font_weight(gpui::FontWeight::MEDIUM).text_color(t.foreground))
+                        .child(label.clone()),
+                )
+                .when(*checked, |r| {
+                    // Compact dropdowns use a muted check (ModernConnectionDropdown); others keep emerald.
+                    let c = if compact != Compact::Off { t.muted_foreground } else { rexa_ui::tw("emerald-500") };
+                    r.child(crate::icons::lucide("check").el(14., c))
+                })
                 .into_any_element()
         }
         MenuEntry::Submenu { label, items } => {

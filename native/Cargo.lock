@@ -6488,6 +6488,7 @@ name = "rexa-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "core-foundation-sys",
  "dirs 6.0.0",
  "gpui-component",
  "gpui-pre",

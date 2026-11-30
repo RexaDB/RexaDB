@@ -957,44 +957,8 @@ impl ConnectionsScreen {
         )
     }
 
-    fn render_nav_user(&self, t: &Tokens) -> impl IntoElement {
-        // NavUser: Avatar size-7 → DropdownMenu w-60 (avatar size-10 + name/email, Profile, Sign in).
-        let avatar = self.avatar.clone();
-        let (name, email) = (self.user_name.clone(), self.user_email.clone());
-        let avatar_el = |size: f32, avatar: &Option<Arc<Image>>, name: &str| match avatar {
-            Some(image) => img(image.clone()).size(px(size)).rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
-            None => rexa_ui::FallbackAvatar::new(name.to_string(), size).into_any_element(),
-        };
-        let trigger = div().cursor_pointer().child(avatar_el(28., &avatar, &name));
-        let fg = t.foreground;
-        let muted = t.muted_foreground;
-        DropdownMenu::new("nav-user")
-            .align(Align::End)
-            .trigger(trigger)
-            .menu(move |menu, _, _| {
-                menu.w(240.)
-                    .custom(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .px(px(6.))
-                            .py_1()
-                            .child(avatar_el(40., &avatar, &name))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(name.clone()))
-                                    .child(div().tw_text_xs().text_color(muted).overflow_hidden().text_ellipsis().whitespace_nowrap().child(email.clone())),
-                            ),
-                    )
-                    .separator()
-                    .item(MenuItem::new("Profile").icon(IconName::User).on_select(|_, cx| {
-                        rexa_core::navigate(rexa_core::Route::ConnectionScreen("profile".into()), cx);
-                    }))
-                    .separator()
-                    .item(MenuItem::new("Sign in").icon(IconName::LogIn).on_select(|_, cx| rexa_core::navigate(rexa_core::Route::Auth, cx)))
-            })
+    fn render_nav_user(&self, _t: &Tokens, cx: &App) -> impl IntoElement {
+        rexa_ui::NavUser::new("nav-user", self.user_name.clone(), self.user_email.clone(), self.avatar.clone()).render(cx)
     }
 
     fn render_title_row(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1038,7 +1002,7 @@ impl ConnectionsScreen {
             )
             .on_click(|_, _, cx| rexa_core::navigate(rexa_core::Route::ConnectionScreen("settings".into()), cx)),
         );
-        right = right.child(self.render_nav_user(t));
+        right = right.child(self.render_nav_user(t, cx));
 
         div()
             .flex()

@@ -121,7 +121,10 @@ pub fn model_select(
     let value = model.read(cx).str(key);
     let m = model.clone();
     div().when(disabled, |d| d.opacity(0.6)).child(
+        // SelectSetting: `h-8 bg-secondary/50 border-border text-xs`.
         Select::new(SharedString::from(format!("select-{key}")))
+            .xs()
+            .bg(with_alpha(cx.tokens().var_or("--secondary", cx.tokens().muted), 0.5))
             .w(px(width))
             .disabled(disabled)
             .options(options.iter().map(|(v, l)| SelectOption::new(v.to_string(), l.to_string())))

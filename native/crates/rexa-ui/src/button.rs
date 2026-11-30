@@ -19,10 +19,21 @@ pub fn set_global_style(style: &str, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The global `data-button-style` ("raised" | "glass" | "off").
+pub(crate) fn button_style(cx: &App) -> &str {
+    global_style(cx)
+}
+
 fn global_style(cx: &App) -> &str {
     cx.try_global::<ButtonStyleSetting>().map_or("raised", |s| s.0.as_str())
 }
 use gpui_component::Icon;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Join {
+    Left,
+    Right,
+}
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum ButtonVariant {
@@ -61,6 +72,7 @@ pub struct Button {
     disabled: bool,
     selected: bool,
     full_width: bool,
+    join: Option<Join>,
     on_click: Option<ClickHandler>,
     children: Vec<AnyElement>,
     colors: Option<(Hsla, Hsla, Hsla)>,
@@ -78,6 +90,7 @@ impl Button {
             disabled: false,
             selected: false,
             full_width: false,
+            join: None,
             on_click: None,
             children: Vec::new(),
             colors: None,
@@ -125,6 +138,12 @@ impl Button {
     /// `aria-expanded` / pressed look (ghost & outline).
     pub fn selected(mut self, s: bool) -> Self {
         self.selected = s;
+        self
+    }
+    /// Split-button joins: `Right` = `rounded-r-none` (a button follows on the right);
+    /// `Left` = `-ml-px rounded-l-none border-l-0 px-1` (the narrow trailing half).
+    pub fn join(mut self, j: Join) -> Self {
+        self.join = Some(j);
         self
     }
     pub fn w_full(mut self) -> Self {
@@ -233,14 +252,27 @@ impl RenderOnce for Button {
         // .rexa-raised (dark): white/20 border, a ~5% white sheen and a 1px drop shadow.
         let style = global_style(cx);
         let raised = look.raised && dark && style != "off";
-        let (border, bg, hover_bg) = if raised {
+        // `.rexa-raised` (globals.css): raised = white/20 stroke + a vertical white sheen
+        // gradient (6%→4.5%, hover 9%→7%) over the variant fill + 0 1px 2px shadow.
+        // Glass = #ffffff1a hairline, near-transparent fill on non-solid variants,
+        // inset top/bottom edges + 0 1px 3px shadow.
+        let solid = matches!(self.variant, ButtonVariant::Default | ButtonVariant::Destructive);
+        let sheen = |base: Hsla, top: f32, bottom: f32| -> gpui::Background {
+            gpui::linear_gradient(180., gpui::linear_color_stop(overlay(base, top), 0.), gpui::linear_color_stop(overlay(base, bottom), 1.))
+        };
+        let (border, bg, hover_bg): (Hsla, gpui::Background, gpui::Background) = if raised {
             if style == "glass" {
-                (white(0.12), overlay(look.bg, 0.02), overlay(look.hover_bg, 0.035))
+                let (b, hb) = if solid {
+                    (look.bg, look.hover_bg)
+                } else {
+                    (gpui::rgba(0xedefee08).into(), gpui::rgba(0xedefee10).into())
+                };
+                (gpui::rgba(0xffffff1a).into(), b.into(), hb.into())
             } else {
-                (white(0.2), overlay(look.bg, 0.0525), overlay(look.hover_bg, 0.08))
+                (white(0.2), sheen(look.bg, 0.06, 0.045), sheen(look.hover_bg, 0.09, 0.07))
             }
         } else {
-            (look.border, look.bg, look.hover_bg)
+            (look.border, look.bg.into(), look.hover_bg.into())
         };
 
         let (h, pad_x, text_xs, icon_size, square) = match self.size {
@@ -277,13 +309,23 @@ impl RenderOnce for Button {
             _ => el.tw_text_13(),
         };
         if raised {
-            el = el.shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(222. / 360., 0.2, 0.08, 0.24),
-                offset: gpui::point(px(0.), px(1.)),
-                blur_radius: px(2.),
+            let sh = |color: u32, y: f32, blur: f32, inset: bool| gpui::BoxShadow {
+                color: gpui::rgba(color).into(),
+                offset: gpui::point(px(0.), px(y)),
+                blur_radius: px(blur),
                 spread_radius: px(0.),
-                inset: false,
-            }]);
+                inset,
+            };
+            el = el.shadow(if style == "glass" {
+                vec![sh(0xffffff0a, 1., 0., true), sh(0x0000000f, -1., 0., true), sh(0x00000033, 1., 3., false)]
+            } else {
+                vec![sh(0x0e121b3d, 1., 2., false)]
+            });
+        }
+        match self.join {
+            Some(Join::Right) => el = el.rounded_r(px(0.)),
+            Some(Join::Left) => el = el.rounded_l(px(0.)).border_l_0().ml(px(-1.)).px_1(),
+            None => {}
         }
         if self.full_width {
             el = el.w_full();

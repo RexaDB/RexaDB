@@ -6,6 +6,7 @@ use crate::theme::with_alpha;
 use crate::{ActiveTokens, Tw};
 use gpui::{div, prelude::*, px, AnyElement, App, Entity, Focusable, Window};
 use gpui_component::input::{Input, InputState};
+use gpui_component::Sizable;
 
 #[derive(IntoElement)]
 pub struct TextInput {
@@ -14,11 +15,12 @@ pub struct TextInput {
     prefix: Option<AnyElement>,
     suffix: Option<AnyElement>,
     disabled: bool,
+    xs: bool,
 }
 
 impl TextInput {
     pub fn new(state: &Entity<InputState>) -> Self {
-        Self { state: state.clone(), height: 32., prefix: None, suffix: None, disabled: false }
+        Self { state: state.clone(), height: 32., prefix: None, suffix: None, disabled: false, xs: false }
     }
     pub fn h(mut self, height: f32) -> Self {
         self.height = height;
@@ -34,6 +36,11 @@ impl TextInput {
     }
     pub fn disabled(mut self, d: bool) -> Self {
         self.disabled = d;
+        self
+    }
+    /// `text-xs` (12px) instead of the default `text-sm`.
+    pub fn xs(mut self) -> Self {
+        self.xs = true;
         self
     }
 }
@@ -60,12 +67,15 @@ impl RenderOnce for TextInput {
             } else {
                 gpui::transparent_black()
             })
-            .tw_text_sm()
+            .map(|d| if self.xs { d.tw_text_xs() } else { d.tw_text_sm() })
             .when(self.disabled, |s| s.opacity(0.5))
             .children(self.prefix)
             .child(
                 div().flex_1().min_w_0().mx(px(-crate::controls::INPUT_PX)).child(
-                    Input::new(&self.state).appearance(false).disabled(self.disabled),
+                    Input::new(&self.state)
+                        .appearance(false)
+                        .disabled(self.disabled)
+                        .with_size(if self.xs { gpui_component::Size::XSmall } else { gpui_component::Size::Medium }),
                 ),
             )
             .children(self.suffix)

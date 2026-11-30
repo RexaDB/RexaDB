@@ -203,6 +203,7 @@ impl SettingsView {
         let search = div().px_2().pt_3().child(
             TextInput::new(&self.search)
                 .h(28.)
+                .xs()
                 .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(t.muted_foreground))
                 .when(!self.query.is_empty(), |i| {
                     i.suffix(
@@ -414,10 +415,13 @@ impl SettingsView {
                             .when(!selected, |d| {
                                 d.border_color(t.border).group_hover("appearance-card", |s| s.border_color(with_alpha(t.muted_foreground, 0.2)))
                             })
-                            .child(preview)
+                            // GPUI clips children to a rectangle, not the rounded border:
+                            // round the fills themselves (10px radius - 2px border).
+                            .child(preview.rounded_t(px(8.)))
                             .child(
                                 div()
                                     .h_4()
+                                    .rounded_b(px(8.))
                                     .bg(with_alpha(t.muted, 0.3))
                                     .border_t_1()
                                     .border_color(t.border)
@@ -487,7 +491,13 @@ impl SettingsView {
             .flex_col()
             .items_end()
             .gap(px(6.))
-            .child(Select::new(SharedString::from(format!("{id}-select"))).w(px(192.)).entries(entries).value(Some(value)).on_change(on_change))
+            .child(
+                // ThemeSelectSection: `h-8 w-48 bg-secondary/50 border-border text-xs`.
+                Select::new(SharedString::from(format!("{id}-select")))
+                    .xs()
+                    .bg(with_alpha(cx.tokens().var_or("--secondary", cx.tokens().muted), 0.5))
+                    .w(px(192.))
+                    .entries(entries).value(Some(value)).on_change(on_change))
             .child(
                 DropdownMenu::new(SharedString::from(format!("{id}-add")))
                     .align(Align::End)
@@ -810,7 +820,7 @@ impl SettingsView {
                     .max_w(px(384.))
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(TextInput::new(state)))
+                    .child(div().flex_1().child(TextInput::new(state).xs()))
                     .child(
                         Button::new(SharedString::from(format!("{id}-clear")))
                             .outline()

@@ -57,6 +57,26 @@ impl Render for AppRoot {
     }
 }
 
+/// The old app's `<body class="antialiased">` (-webkit-font-smoothing: antialiased)
+/// turns off macOS font smoothing, which otherwise thickens glyph strokes. GPUI
+/// smooths unless this app's `AppleFontSmoothing` preference is 0, so set it before
+/// the text system first reads it (it caches the value).
+fn disable_font_smoothing() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use core_foundation_sys::base::{kCFAllocatorDefault, CFRelease};
+        use core_foundation_sys::number::{kCFNumberSInt32Type, CFNumberCreate};
+        use core_foundation_sys::preferences::{kCFPreferencesCurrentApplication, CFPreferencesSetAppValue};
+        use core_foundation_sys::string::{kCFStringEncodingUTF8, CFStringCreateWithCString};
+        let key = CFStringCreateWithCString(kCFAllocatorDefault, c"AppleFontSmoothing".as_ptr(), kCFStringEncodingUTF8);
+        let zero: i32 = 0;
+        let value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &zero as *const i32 as *const _);
+        CFPreferencesSetAppValue(key, value as _, kCFPreferencesCurrentApplication);
+        CFRelease(value as _);
+        CFRelease(key as _);
+    }
+}
+
 fn main() {
     // `rexadb --mcp`: the RexaDB MCP stdio server (lib/agents/mcp/external-stdio.ts).
     if std::env::args().any(|a| a == "--mcp") {
@@ -69,6 +89,7 @@ fn main() {
     // `rexadb --agent-mcp`: per-turn MCP server for Agents CLI harnesses (lib/agents/mcp/stdio.ts).
     if std::env::args().any(|a| a == "--agent-mcp") { return rexa_ai::agent_mcp::run_stdio().unwrap_or_else(|e| { eprintln!("[rexadb-mcp] fatal: {e:#}"); std::process::exit(1) }); }
     rexa_core::runtime::init();
+    disable_font_smoothing();
     // `rexadb open <database-url-or-file-path>` (src-tauri parse_open_target).
     let argv: Vec<String> = std::env::args().collect();
     if let Some(target) = open_target::parse_open_target(&argv, None) {

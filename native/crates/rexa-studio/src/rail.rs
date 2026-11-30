@@ -79,18 +79,25 @@ impl Studio {
         items
     }
 
-    fn rail_button(&self, key: SharedString, label: String, icon: Ico, active: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// `NavigationRailItem` inside `StudioTooltip side="right"` (120ms delay).
+    fn rail_button(
+        &self,
+        key: SharedString,
+        label: String,
+        icon: Ico,
+        active: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.tokens().clone();
         let neutral300 = tw("neutral-300");
-        let tooltip_label: SharedString = label.into();
-        div()
-            .id(key)
+        let button = div()
+            .id(key.clone())
             .relative()
-            .h_9()
-            .w_full()
+            .size_9()
             .flex_shrink_0()
             .cursor_pointer()
-            .tooltip(move |window, cx| rexa_ui::overlay::tooltip::Tooltip::new(tooltip_label.clone()).build(window, cx))
+            .on_click(on_click)
             .child(
                 div()
                     .absolute()
@@ -112,7 +119,12 @@ impl Studio {
                         }
                     })
                     .child(icon.el(20., t.muted_foreground).text_color(if active { neutral300 } else { t.muted_foreground })),
-            )
+            );
+        rexa_ui::Tooltip::studio(label)
+            .id(SharedString::from(format!("{key}-tip")))
+            .side(rexa_ui::Side::Right)
+            .child(button)
+            .into_any_element()
     }
 
     pub fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -123,11 +135,11 @@ impl Studio {
             let id = item.id;
             let active = current.as_deref() == Some(id);
             top = top.child(
-                self.rail_button(SharedString::from(format!("rail-{id}")), item.label, item.icon, active, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_view(id, cx))),
+                self.rail_button(SharedString::from(format!("rail-{id}")), item.label, item.icon, active, cx.listener(move |this, _, _, cx| this.select_view(id, cx)), cx),
             );
         }
         let settings_active = self.settings_section.is_some();
+        let user = current_user();
         let bottom = div()
             .mt_auto()
             .flex()
@@ -135,20 +147,36 @@ impl Studio {
             .flex_col()
             .gap(px(6.))
             .pt_2()
-            .child(self.rail_button("rail-home".into(), "Home".into(), icons::S_HOUSE, false, cx).on_click(cx.listener(|this, _, _, cx| this.go_home(cx))))
+            .child(self.rail_button("rail-home".into(), "Home".into(), icons::S_HOUSE, false, cx.listener(|this, _, _, cx| this.go_home(cx)), cx))
+            .child(self.rail_button("rail-workspace".into(), "Workspace".into(), icons::S_USERS, false, cx.listener(|this, _, _, cx| this.open_simple("connect-studio", cx)), cx))
+            .child(self.rail_button(
+                "rail-settings".into(),
+                "Settings".into(),
+                icons::S_SETTINGS,
+                settings_active,
+                cx.listener(|this, _, window, cx| {
+                    if this.settings_section.is_some() {
+                        this.close_settings(cx)
+                    } else {
+                        this.open_settings(None, window, cx)
+                    }
+                }),
+                cx,
+            ))
+            // `user && (<separator/> <NavUser dropdownAlign="end" dropdownSide="right"/>)`.
+            .child(div().mx_1().h_px().flex_shrink_0().bg(with_alpha(t.border, 0.5)))
             .child(
-                self.rail_button("rail-workspace".into(), "Workspace".into(), icons::S_USERS, false, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_simple("connect-studio", cx))),
-            )
-            .child(
-                self.rail_button("rail-settings".into(), "Settings".into(), icons::S_SETTINGS, settings_active, cx)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.settings_section.is_some() {
-                            this.close_settings(cx)
-                        } else {
-                            this.open_settings(None, window, cx)
-                        }
-                    })),
+                div()
+                    .size_9()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(move |s| s.border_color(with_alpha(t.border, 0.7)).bg(with_alpha(t.muted, 0.2)))
+                    .child(rexa_ui::NavUser::new("rail-nav-user", user.0, user.1, user.2).side(rexa_ui::Side::Right).render(cx)),
             );
         div()
             .flex()
@@ -161,4 +189,33 @@ impl Studio {
             .child(div().flex().flex_col().flex_1().min_h_0().pt_10().pb(px(6.)).pl_2().pr_1().overflow_hidden().child(top).child(bottom))
             .into_any_element()
     }
+}
+
+/// The signed-in profile shown by NavUser: `stored_user_profile` + the
+/// `rexa-db-user-avatar` data URL (same sources as the connections home).
+/// Cached for a few seconds: the rail re-renders often.
+fn current_user() -> (String, String, Option<std::sync::Arc<gpui::Image>>) {
+    type User = (String, String, Option<std::sync::Arc<gpui::Image>>);
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, User)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((at, u)) = c.as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(10) {
+            return u.clone();
+        }
+    }
+    let u = load_user();
+    *c = Some((std::time::Instant::now(), u.clone()));
+    u
+}
+
+fn load_user() -> (String, String, Option<std::sync::Arc<gpui::Image>>) {
+    let (name, email) = rexa_store::Store::open()
+        .ok()
+        .and_then(|s| s.stored_user_profile().ok().flatten())
+        .map(|(n, e)| (n.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "User".into()), e.unwrap_or_default()))
+        .unwrap_or_else(|| ("User".into(), String::new()));
+    let avatar = rexa_store::WebStore::open()
+        .and_then(|w| w.get("rexa-db-user-avatar").ok().flatten())
+        .and_then(|v| rexa_ui::images::from_data_url(v.trim_matches('"')));
+    (name, email, avatar)
 }

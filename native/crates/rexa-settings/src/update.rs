@@ -137,7 +137,7 @@ pub fn download_update(cx: &mut App) {
     let p2 = progress.clone();
     let done = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
     let d2 = done.clone();
-    rexa_core::runtime::spawn(async move {
+    let _ = rexa_core::runtime::spawn(async move {
         let r = crate::update_install::download_and_install(p2).await.map_err(|e| format!("{e:#}"));
         *d2.lock().unwrap() = Some(r);
         anyhow::Ok(())

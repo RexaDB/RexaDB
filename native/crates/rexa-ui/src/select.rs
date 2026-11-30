@@ -167,6 +167,8 @@ pub struct Select {
     wide_items: bool,
     content_w: Option<f32>,
     open_on_mount: bool,
+    xs: bool,
+    bg: Option<Hsla>,
 }
 
 impl Select {
@@ -178,6 +180,8 @@ impl Select {
             placeholder: "".into(),
             on_change: None,
             small: false,
+            xs: false,
+            bg: None,
             w: None,
             full_width: false,
             search_threshold: 0,
@@ -215,6 +219,16 @@ impl Select {
         self
     }
     /// `size="sm"` (h-7).
+    /// `text-xs` trigger (the common `h-8 ... text-xs` SelectTrigger className).
+    pub fn xs(mut self) -> Self {
+        self.xs = true;
+        self
+    }
+    /// Trigger fill override (e.g. `bg-secondary/50`); the raised sheen still layers on top.
+    pub fn bg(mut self, c: Hsla) -> Self {
+        self.bg = Some(c);
+        self
+    }
     pub fn small(mut self) -> Self {
         self.small = true;
         self
@@ -256,14 +270,23 @@ impl Select {
     }
 }
 
-/// `SelectTrigger` look (rexa-raised in dark themes).
-fn trigger_colors(t: &crate::Tokens, hovered: bool) -> (Hsla, Hsla) {
-    let base = if t.dark { with_alpha(t.input, if hovered { 0.5 } else { 0.3 }) } else { gpui::transparent_black() };
-    if t.dark {
-        // .rexa-raised: white/20 border + sheen
-        (white(0.2), crate::button::overlay(base, if hovered { 0.08 } else { 0.0525 }))
+/// `SelectTrigger` look: `dark:bg-input/30 dark:hover:bg-input/50`, plus `.rexa-raised`
+/// in dark themes (white/20 stroke + the same vertical sheen gradient as buttons).
+fn trigger_colors(t: &crate::Tokens, hovered: bool, fill: Option<Hsla>, cx: &App) -> (Hsla, gpui::Background) {
+    let base = fill.unwrap_or_else(|| if t.dark { with_alpha(t.input, if hovered { 0.5 } else { 0.3 }) } else { gpui::transparent_black() });
+    let style = crate::button::button_style(cx);
+    if t.dark && style == "raised" {
+        let (top, bottom) = if hovered { (0.09, 0.07) } else { (0.06, 0.045) };
+        let g = gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(crate::button::overlay(base, top), 0.),
+            gpui::linear_color_stop(crate::button::overlay(base, bottom), 1.),
+        );
+        (white(0.2), g)
+    } else if t.dark && style == "glass" {
+        (gpui::rgba(0xffffff1a).into(), base.into())
     } else {
-        (t.input, base)
+        (t.input, base.into())
     }
 }
 
@@ -288,8 +311,8 @@ impl RenderOnce for Select {
         });
 
         // Trigger.
-        let (border, bg) = trigger_colors(&t, false);
-        let (_, hover_bg) = trigger_colors(&t, true);
+        let (border, bg) = trigger_colors(&t, false, self.bg, cx);
+        let (_, hover_bg) = trigger_colors(&t, true, self.bg, cx);
         let st = state.clone();
         let pk = picker.clone();
         let mut trigger = div()
@@ -306,7 +329,7 @@ impl RenderOnce for Select {
             .border_1()
             .border_color(border)
             .bg(bg)
-            .tw_text_sm()
+            .map(|d| if self.xs { d.tw_text_xs() } else { d.tw_text_sm() })
             .whitespace_nowrap()
             .when(t.dark, |d| d.shadow(vec![gpui::BoxShadow {
                 color: gpui::hsla(222. / 360., 0.2, 0.08, 0.24),

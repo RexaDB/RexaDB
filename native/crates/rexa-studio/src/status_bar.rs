@@ -103,13 +103,6 @@ impl Studio {
                     .child("Ask AI"),
             )
             .child(
-                self.status_item("agents", cx)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.open_simple("agents", cx)))
-                    .child(Self::status_icon(icons::lucide("bot"), fg))
-                    .child("Agents"),
-            )
-            .child(
                 self.status_item("history", cx)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.open_simple("history", cx)))

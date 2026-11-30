@@ -87,6 +87,10 @@ rm -rf $stage
 
 if (( notarize )); then
   echo "==> Notarizing"
+  # Same keychain items scripts/build-release-macos.sh saves ("RexaDB Apple ID").
+  : ${APPLE_ID:=$(security find-generic-password -l "RexaDB Apple ID" -a APPLE_ID -w 2>/dev/null || true)}
+  : ${APPLE_PASSWORD:=$(security find-generic-password -l "RexaDB Apple ID" -a APPLE_PASSWORD -w 2>/dev/null || true)}
+  : ${APPLE_TEAM_ID:=B5UL5U45T7}
   if [[ -n ${NOTARY_PROFILE:-} ]]; then
     xcrun notarytool submit $dmg --keychain-profile $NOTARY_PROFILE --wait
   else
@@ -100,6 +104,10 @@ fi
 updater=$out/RexaDB_${version}_${arch}.app.tar.gz
 tar -C $out -czf $updater RexaDB.app
 signature=""
+# Local key (scripts/release-macos.sh): ~/.tauri/rexadb-updater.key + TAURI_KEY_PASSWORD.
+if [[ -z ${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-} && -f ~/.tauri/rexadb-updater.key && -n ${TAURI_KEY_PASSWORD:-} ]]; then
+  export TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/rexadb-updater.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_KEY_PASSWORD
+fi
 if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-} ]]; then
   echo "==> Signing updater bundle"
   $repo/node_modules/.bin/tauri signer sign -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" $updater

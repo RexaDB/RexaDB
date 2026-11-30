@@ -85,7 +85,8 @@ impl Store {
                       "group", COALESCE(is_favorite, 0), host, port, database, username, password,
                       auth_token, credential_ref, credential_secret, tags, icon, last_active
                FROM connections
-               ORDER BY COALESCE(sort_order, id), id"#,
+               WHERE connection_string NOT LIKE 'dev://local/%'
+               ORDER BY sort_order DESC, created_at DESC"#,
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(SavedConnection {

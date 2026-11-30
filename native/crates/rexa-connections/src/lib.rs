@@ -30,6 +30,12 @@ fn owns(route: &Route) -> bool {
 }
 
 pub fn init(cx: &mut App) {
+    cx.set_global(rexa_ui::NavUserActions {
+        navigate: |target, cx| match target {
+            "auth" => rexa_core::navigate(rexa_core::Route::Auth, cx),
+            _ => rexa_core::navigate(rexa_core::Route::ConnectionScreen("profile".into()), cx),
+        },
+    });
     Registry::screen(cx, "rexa-connections", |route, window, cx| {
         if !owns(route) {
             return None;

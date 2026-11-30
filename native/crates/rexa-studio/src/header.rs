@@ -5,7 +5,7 @@
 
 use crate::icons::{self, Ico};
 use crate::keybindings;
-use crate::menu::MenuEntry;
+use crate::menu::{Compact, MenuEntry};
 use crate::studio::Studio;
 use gpui::{div, PathBuilder, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 use rexa_ui::{with_alpha, ActiveTokens, Tw};
@@ -143,6 +143,7 @@ impl Studio {
         let tip: SharedString = tooltip.into();
         self.nav_button(id, false, cx)
             .tooltip(move |w, cx| rexa_ui::overlay::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            .tooltip_show_delay(std::time::Duration::from_millis(120))
             .child(codicon(vec![path], 14., t.muted_foreground))
     }
 
@@ -166,14 +167,18 @@ impl Studio {
             .items_center()
             .gap(px(6.))
             .h(px(22.))
-            .max_w(px(180.))
+            .max_w(px(160.))
             .px_2()
             .rounded(px(4.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.sidebar)
             .tw_text_11()
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(t.muted_foreground)
             .cursor_pointer()
-            .when(conn_open, |d| d.bg(t.sidebar).text_color(t.foreground))
-            .hover(move |s| s.bg(t.sidebar).text_color(t.foreground))
+            .when(conn_open, |d| d.text_color(t.foreground))
+            .hover(move |s| s.text_color(t.foreground))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 let items = this.connection_menu_items();
@@ -181,7 +186,7 @@ impl Studio {
             }))
             .children(self.connection.as_ref().map(|c| crate::sidebar::provider_logo(&c.kind, 14.)))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(conn_name))
-            .child(icons::lucide("chevrons-up-down").el(12., t.muted_foreground).opacity(0.7));
+            .child(icons::lucide("chevrons-up-down").el(12., t.muted_foreground).opacity(0.5));
 
         // ModernUISearchBar: h-[22px] w-64 rounded-[4px] border bg-sidebar px-2.5 text-[11px]
         let search_kbd = keybindings::shortcut_label(&kb, "TOGGLE_COMMAND_MENU", "Cmd+K");
@@ -274,6 +279,7 @@ impl Studio {
             .child(
                 self.nav_button("customize-layout", false, cx)
                     .tooltip(|w, cx| rexa_ui::overlay::tooltip::Tooltip::new("Customize Layout...").build(w, cx))
+            .tooltip_show_delay(std::time::Duration::from_millis(120))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         let items = this.customize_layout_items();
@@ -308,16 +314,23 @@ impl Studio {
     }
 
     pub fn connection_menu_items(&self) -> Vec<MenuEntry> {
-        let mut items = vec![MenuEntry::Label("Connections".into())];
+        // ModernConnectionDropdown: label text-[10px] + separator, items gap-2 text-xs.
+        let mut items = vec![MenuEntry::SmallLabel("Connections".into()), MenuEntry::Separator];
         if self.connections.is_empty() {
             items.push(MenuEntry::item("No connections", |_, _, _| {}).disabled(true));
         }
         for c in &self.connections {
             let id = c.id;
-            items.push(MenuEntry::item(c.name.clone(), move |s, _, cx| s.switch_connection(id, cx)).checked(id == self.connection_id));
+            let current = id == self.connection_id;
+            items.push(
+                MenuEntry::item(c.name.clone(), move |s, _, cx| s.switch_connection(id, cx))
+                    .checked(current)
+                    .logo(c.kind.clone())
+                    .compact(if current { Compact::Current } else { Compact::Normal }),
+            );
         }
         items.push(MenuEntry::Separator);
-        items.push(MenuEntry::item("New connection", |s, _, cx| s.go_home(cx)).icon(icons::lucide("plus")));
+        items.push(MenuEntry::item("New connection", |s, _, cx| s.go_home(cx)).icon(icons::lucide("plus")).compact(Compact::Muted));
         items
     }
 

@@ -30,9 +30,11 @@ pub mod tooltip;
 pub mod tracked_text;
 pub mod tw;
 pub mod user_avatar_dropdown;
+pub mod nav_user;
+pub use nav_user::{NavUser, NavUserActions};
 
 pub use badge::{Badge, BadgeVariant};
-pub use button::{Button, ButtonSize, ButtonVariant};
+pub use button::{Button, ButtonSize, ButtonVariant, Join};
 pub use controls::{
     input_group_button, input_group_text, square_check, AddonAlign, Checkbox, InputGroup, Label, PasswordInput, Switch,
     TextArea,

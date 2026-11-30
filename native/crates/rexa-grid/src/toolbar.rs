@@ -905,7 +905,6 @@ impl TableEditor {
         let permission = self.render_permission_filter(window, cx);
         let this = cx.entity().downgrade();
         let current = self.auto_refresh_ms;
-        let refresh_label = if current == 0 { "Auto-refresh: Off".to_string() } else { format!("Auto-refresh: {}s", current / 1000) };
         div()
             .flex()
             .items_center()
@@ -939,13 +938,14 @@ impl TableEditor {
                     .items_center()
                     .child(
                         Self::toolbar_btn("refresh-btn", IconName::RefreshCw, "Refresh")
+                            .join(rexa_ui::Join::Right)
                             .selected(loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_current_tab(cx))),
                     )
                     .child(
                         DropdownMenu::new("auto-refresh")
                             .align(Align::End)
-                            .trigger(Button::new("auto-refresh-btn").outline().size(ButtonSize::Sm).icon(IconName::ChevronDown).label(refresh_label))
+                            .trigger(Button::new("auto-refresh-btn").outline().size(ButtonSize::Sm).icon(IconName::ChevronDown).join(rexa_ui::Join::Left))
                             .menu(move |m, _, _| {
                                 let mut m = m.w(192.).label("Auto-refresh").separator();
                                 for (label, ms) in [("Off", 0u64), ("5 seconds", 5000), ("10 seconds", 10000), ("30 seconds", 30000), ("1 minute", 60000), ("5 minutes", 300000)] {

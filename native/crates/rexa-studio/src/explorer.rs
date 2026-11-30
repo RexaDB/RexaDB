@@ -741,6 +741,7 @@ impl Studio {
                             .tw_text_xs()
                             .text_color(t.muted_foreground)
                             .tooltip(move |w, cx| rexa_ui::overlay::tooltip::Tooltip::new(format!("{total} {noun}s")).build(w, cx))
+            .tooltip_show_delay(std::time::Duration::from_millis(120))
                             .child(count_text),
                     )
                 }),
