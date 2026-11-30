@@ -26,15 +26,17 @@ pub fn updater_pubkey() -> String {
     conf.pointer("/plugins/updater/pubkey").and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
-/// Tauri's `{os}-{arch}` platform key.
+/// The native build's platform key in `latest.json`: `native-{os}-{arch}`.
+/// Deliberately NOT Tauri's `{os}-{arch}`: the shared feed also lists the Tauri
+/// app's artifacts, which must never be installed over the native app.
 pub fn platform_key() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "darwin-aarch64",
-        ("macos", _) => "darwin-x86_64",
-        ("windows", "aarch64") => "windows-aarch64",
-        ("windows", _) => "windows-x86_64",
-        ("linux", "aarch64") => "linux-aarch64",
-        _ => "linux-x86_64",
+        ("macos", "aarch64") => "native-darwin-aarch64",
+        ("macos", _) => "native-darwin-x86_64",
+        ("windows", "aarch64") => "native-windows-aarch64",
+        ("windows", _) => "native-windows-x86_64",
+        ("linux", "aarch64") => "native-linux-aarch64",
+        _ => "native-linux-x86_64",
     }
 }
 
@@ -218,6 +220,6 @@ mod tests {
 
     #[test]
     fn platform() {
-        assert!(platform_key().contains('-'));
+        assert!(platform_key().starts_with("native-"));
     }
 }

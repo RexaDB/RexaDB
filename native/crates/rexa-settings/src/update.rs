@@ -79,6 +79,8 @@ struct Manifest {
     version: String,
     #[serde(default)]
     pub_date: Option<String>,
+    #[serde(default)]
+    platforms: std::collections::HashMap<String, serde_json::Value>,
 }
 
 async fn fetch_manifest() -> anyhow::Result<Manifest> {
@@ -107,7 +109,10 @@ pub fn check_for_updates(cx: &mut App) {
                 match result {
                     Ok(m) => {
                         let latest = m.version.trim_start_matches('v').to_string();
-                        s.update_available = is_newer(&latest, &s.current_version);
+                        // Only a release that ships a native artifact for this platform counts;
+                        // Tauri-only releases in the shared feed are not updates for this app.
+                        let has_native = m.platforms.contains_key(crate::update_install::platform_key());
+                        s.update_available = has_native && is_newer(&latest, &s.current_version);
                         s.update_downloaded = false;
                         if s.update_available {
                             s.latest_version = Some(latest);

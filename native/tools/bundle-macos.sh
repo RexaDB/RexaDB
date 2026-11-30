@@ -119,7 +119,7 @@ cat > $out/latest-darwin-$arch.json <<JSON
 {
   "version": "$version",
   "platforms": {
-    "darwin-$arch": {
+    "native-darwin-$arch": {
       "url": "https://github.com/RexaDB/RexaDB/releases/download/v$version/${updater:t}",
       "signature": "$signature"
     }
