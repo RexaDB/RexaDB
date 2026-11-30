@@ -1349,9 +1349,10 @@ impl ConnectionsScreen {
                 .when(!list, |d| d.size_8().rounded(px(t.radius)))
                 .cursor_pointer()
                 .text_color(t.muted_foreground)
-                // aria-expanded: stays highlighted while its menu is open.
-                .when(open, |d| d.text_color(t.foreground).bg(with_alpha(t.muted, 0.6)))
-                .hover(|s| s.text_color(t.foreground).bg(with_alpha(t.muted, 0.6)))
+                // Ghost Button: `hover:bg-muted/60` (dark: `hover:bg-white/[0.06]`) + foreground;
+                // `aria-expanded:bg-muted` keeps the button (not the card) lit while open.
+                .when(open, |d| d.text_color(t.foreground).bg(t.muted))
+                .hover(move |s| s.text_color(t.foreground).bg(if t.dark { rexa_ui::white(0.06) } else { with_alpha(t.muted, 0.6) }))
                 .child(Icon::new(IconName::EllipsisVertical).size(px(if list { 14. } else { 16. })))
                 .on_click(|_, _, cx| cx.stop_propagation())
         };
@@ -1490,8 +1491,6 @@ impl ConnectionsScreen {
             .border_color(with_alpha(t.studio_border, 0.6))
             .bg(t.card)
             .hover(|s| s.bg(t.studio_row_hover).border_color(t.studio_border))
-            // Keep the hover look while this card's ⋮ menu is open (pointer is on the menu).
-            .when(rexa_ui::dropdown_open(&format!("conn-menu-{id}"), cx), |d| d.bg(t.studio_row_hover).border_color(t.studio_border))
             .p_4()
             .cursor_pointer()
             .when(opening, |d| d.opacity(0.5))

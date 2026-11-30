@@ -248,7 +248,10 @@ impl Studio {
     pub fn render_table_row(&self, table: &TableRef, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let schema = self.selected_schema.clone().unwrap_or_default();
-        let selected = self.selected_table.as_deref() == Some(table.name.as_str());
+        // `studio.selectedTable === table`: the original tracks the active table tab, so a
+        // restored / clicked tab highlights its row too (bg-white/10 text-foreground).
+        let active_table = self.active_tab().filter(|tab| tab.kind == "table").map(|tab| tab.name.as_str());
+        let selected = active_table.or(self.selected_table.as_deref()) == Some(table.name.as_str());
         let key = format!("{}.{}", schema, table.name);
         let group = SharedString::from(format!("trow-{key}"));
         let (n1, s1, n2, s2, n3, s3) = (table.name.clone(), schema.clone(), table.name.clone(), schema.clone(), table.name.clone(), schema.clone());

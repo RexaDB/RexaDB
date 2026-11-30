@@ -1215,13 +1215,20 @@ struct Frame {
     dark: bool,
 }
 
-/// The canvas grid's font: @rexadbapp/data-table reads `--font-sans` into `ctx.font`;
-/// WebKit's canvas skips "SF Pro" / -apple-system there and lands on the bundled
-/// Outfit. Outfit has no italic face and canvas doesn't synthesize one, so NULL
-/// (drawn with `italic: true`) renders upright — match that.
+/// The canvas grid's font, as the old app actually renders it: @rexadbapp/data-table
+/// sets the theme font (resolved `--font-sans`, which WebKit's canvas resolves to the
+/// bundled Outfit), then per cell assigns `ctx.font = "600 13px var(--font-sans, …)"`.
+/// Canvas font strings can't contain `var()`, so those assignments are rejected and
+/// every cell, header and pill keeps the theme font at regular weight: no bold primary
+/// keys, no italic NULL. Mirror that (mono text keeps its requested weight).
 fn font(weight: FontWeight, _italic: bool, mono: bool) -> gpui::Font {
-    let mut f = gpui::font(if mono { rexa_ui::MONO } else { rexa_ui::GRID_SANS });
-    f.weight = weight;
+    if mono {
+        let mut f = gpui::font(rexa_ui::MONO);
+        f.weight = weight;
+        return f;
+    }
+    let mut f = gpui::font(rexa_ui::GRID_SANS);
+    f.weight = FontWeight::NORMAL;
     f
 }
 
@@ -1331,10 +1338,10 @@ fn paint_frame(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut 
                     x += f32::from(line.width) + 6.;
                     if let Some(ind) = h.indicator {
                         let (path, color) = match ind {
-                            Indicator::Pk => ("icons/key.svg", tw("amber-500")),
-                            Indicator::Fk => ("icons/link.svg", tw("blue-400")),
-                            Indicator::SortAsc => ("icons/arrow-up.svg", tw("blue-500")),
-                            Indicator::SortDesc => ("icons/arrow-down.svg", tw("blue-500")),
+                            Indicator::Pk => ("ui/grid-key.svg", tw("amber-500")),
+                            Indicator::Fk => ("ui/grid-link.svg", tw("blue-400")),
+                            Indicator::SortAsc => ("ui/grid-arrow-up.svg", tw("blue-500")),
+                            Indicator::SortDesc => ("ui/grid-arrow-down.svg", tw("blue-500")),
                         };
                         icon(window, cx, path, x, cy - 7., 14., color);
                     }
@@ -1344,7 +1351,7 @@ fn paint_frame(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut 
                 }
                 None => {
                     let x = ox + col.x + 8.;
-                    icon(window, cx, "icons/plus.svg", x, cy - 7., 14., th.text_medium);
+                    icon(window, cx, "ui/grid-plus.svg", x, cy - 7., 14., th.text_medium);
                     let line = text_line(window, "Add column".into(), 12., th.text_medium, font(FontWeight::MEDIUM, false, false));
                     line.paint(point(px(x + 20.), px(cy - 9.)), px(18.), TextAlign::Left, None, window, cx).ok();
                 }

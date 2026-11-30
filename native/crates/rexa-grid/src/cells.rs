@@ -53,15 +53,16 @@ pub enum TypeIcon {
 }
 
 impl TypeIcon {
-    /// Lucide asset path of the sprite (`TYPE_INNER`, `HASH_INNER`, …).
+    /// The grid package's own header sprite (`TYPE_INNER`, `HASH_INNER`, …), extracted
+    /// verbatim to assets/ui/grid-*.svg (older Lucide paths than the bundled set).
     pub fn path(self) -> &'static str {
         match self {
-            TypeIcon::Text => "icons/type.svg",
-            TypeIcon::Number => "icons/hash.svg",
-            TypeIcon::Date => "icons/calendar.svg",
-            TypeIcon::Boolean => "icons/square-check-big.svg",
-            TypeIcon::Uuid => "icons/database.svg",
-            TypeIcon::Json => "icons/list.svg",
+            TypeIcon::Text => "ui/grid-type.svg",
+            TypeIcon::Number => "ui/grid-hash.svg",
+            TypeIcon::Date => "ui/grid-calendar.svg",
+            TypeIcon::Boolean => "ui/grid-check-square.svg",
+            TypeIcon::Uuid => "ui/grid-database.svg",
+            TypeIcon::Json => "ui/grid-list.svg",
         }
     }
 }
