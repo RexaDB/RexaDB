@@ -95,7 +95,7 @@ impl Studio {
             }
             "TOGGLE_COMMAND_MENU" => self.toggle_command_menu(window, cx),
             "OPEN_UNIVERSAL_SEARCH" => self.open_simple("universal-search", cx),
-            "OPEN_SHORTCUT_NAVIGATOR" => self.open_simple("keybindings", cx),
+            "OPEN_SHORTCUT_NAVIGATOR" => self.toggle_shortcut_navigator(window, cx),
             "TOGGLE_BOTTOM_PANEL" => {
                 self.panel_open = !self.panel_open;
                 cx.notify();
@@ -383,6 +383,7 @@ impl Render for Studio {
         let menu = self.render_menu(cx);
         let layout_popover = self.render_layout_popover(cx);
         let command = self.render_command_menu(cx);
+        let shortcut_nav = self.render_shortcut_navigator(cx);
         let dialog = self.render_dialog(cx);
         let settings = self.render_settings_modal(window, cx);
         div()
@@ -405,5 +406,6 @@ impl Render for Studio {
             .children(command)
             .children(menu)
             .children(layout_popover)
+            .children(shortcut_nav)
     }
 }

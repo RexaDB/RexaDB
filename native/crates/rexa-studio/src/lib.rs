@@ -20,6 +20,7 @@
 
 pub mod catalog;
 mod command_menu;
+mod shortcut_navigator;
 mod dialogs;
 mod explorer;
 mod header;

@@ -135,6 +135,7 @@ pub struct Studio {
     pub conn_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub layout_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub command_menu: Option<crate::command_menu::CommandMenuState>,
+    pub shortcut_nav: Option<crate::shortcut_navigator::ShortcutNavState>,
     pub dialog: Option<Dialog>,
 
     pub keybindings: Keybindings,
@@ -252,6 +253,7 @@ impl Studio {
             conn_trigger: Default::default(),
             layout_trigger: Default::default(),
             command_menu: None,
+            shortcut_nav: None,
             dialog: None,
             keybindings: keybindings::load(),
             settings,
