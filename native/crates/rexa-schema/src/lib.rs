@@ -28,7 +28,6 @@ pub mod create;
 pub mod data_table;
 pub mod dictionary;
 pub mod erd;
-pub mod erd_project;
 pub mod fk_sheet;
 pub mod lists;
 pub mod object_view;
@@ -44,7 +43,7 @@ use std::sync::Arc;
 
 pub fn init(cx: &mut App) {
     Registry::tab(cx, "rexa-schema", build_tab);
-    erd_project::init(cx);
+    erd::designer::init(cx);
     Registry::screen(cx, "rexa-schema", |route, window, cx| match route {
         rexa_core::Route::ConnectionScreen(s) if s == "compare" => Some(compare::build(window, cx)),
         _ => None,

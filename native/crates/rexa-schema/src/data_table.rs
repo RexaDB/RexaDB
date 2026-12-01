@@ -115,11 +115,15 @@ pub struct Row {
     pub sort: Vec<(&'static str, SortKey)>,
     pub cells: Vec<AnyElement>,
     pub on_click: Option<RowClick>,
+    /// `renderRowContextMenu` (right-click menu for the whole row).
+    pub context_menu: Option<RowMenu>,
 }
+
+type RowMenu = Rc<dyn Fn(rexa_ui::Menu, &mut Window, &mut App) -> rexa_ui::Menu>;
 
 impl Row {
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Row { id: id.into(), sort: Vec::new(), cells: Vec::new(), on_click: None }
+        Row { id: id.into(), sort: Vec::new(), cells: Vec::new(), on_click: None, context_menu: None }
     }
     pub fn sort(mut self, key: &'static str, v: impl Into<SortKey>) -> Self {
         self.sort.push((key, v.into()));
@@ -131,6 +135,10 @@ impl Row {
     }
     pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
+        self
+    }
+    pub fn context_menu(mut self, f: impl Fn(rexa_ui::Menu, &mut Window, &mut App) -> rexa_ui::Menu + 'static) -> Self {
+        self.context_menu = Some(Rc::new(f));
         self
     }
 }
@@ -348,7 +356,12 @@ impl RenderOnce for DataTable {
                         .child(div().w_full().min_w_0().overflow_hidden().flex().child(justify(div().flex().w_full().min_w_0(), col.align).child(cell))),
                 );
             }
-            body = body.child(r);
+            match row.context_menu.clone() {
+                Some(menu) => {
+                    body = body.child(rexa_ui::ContextMenu::new(ElementId::Name(format!("{}-ctx-{}", self.id, row.id).into())).menu(move |m, w, cx| menu(m, w, cx)).child(r));
+                }
+                None => body = body.child(r),
+            }
         }
 
         // Footer pager.
