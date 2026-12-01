@@ -14,7 +14,7 @@ the original is `reference/connections-home.png`, so most visual items come from
 code, not from comparing pixels.
 
 **Severity:** **H** = clearly visible or broken, **M** = noticeable, **L** = minor.
-Items marked *(fixed)* were fixed on this branch.
+Items marked *(fixed)* were fixed on this branch: 71c16f4f (tab pill icon hover), 229496bd (status bar icon hover + amber pending), 92374010 (rail icon hover, EdgeFunctionsIcon, storage nav order).
 
 ---
 
