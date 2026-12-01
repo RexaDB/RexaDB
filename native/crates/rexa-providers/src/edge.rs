@@ -1945,3 +1945,104 @@ mod tests {
         assert!(csv.ends_with("\"a,b\""));
     }
 }
+
+// ---- edge-functions-panel.tsx (studio sidebar section) -----------------------------------
+
+/// Functions / Secrets (Neon: Functions only), the "Functions" header with refresh and
+/// the function list (Neon rows open the Functions tab, Supabase rows the function).
+pub struct EdgeSidebarPanel {
+    info: Option<ConnInfo>,
+    neon: Option<rexa_drivers::neon_oauth::NeonPointer>,
+    functions: Vec<String>,
+    loading: bool,
+    load_error: Option<String>,
+}
+
+impl EdgeSidebarPanel {
+    pub fn new(session: Arc<Session>, cx: &mut Context<Self>) -> Self {
+        let vault = rexa_core::credential_vault(cx);
+        let info = supabase::connection_info(&session, vault.as_deref());
+        let neon = crate::neon::pointer(&session);
+        let mut this = Self { info, neon, functions: vec![], loading: false, load_error: None };
+        this.load(cx);
+        this
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        cx.notify();
+        let (info, neon) = (self.info.clone(), self.neon.clone());
+        ui::run(
+            cx,
+            async move {
+                match neon {
+                    Some(p) => Ok(crate::neon::list_functions(&p).await?.into_iter().map(|f| f.slug).collect::<Vec<_>>()),
+                    None => {
+                        let a = access_for(info).await?;
+                        Ok(list_functions(&a).await?.into_iter().map(|f| f.slug).collect())
+                    }
+                }
+            },
+            |this, r: anyhow::Result<Vec<String>>, _| {
+                this.loading = false;
+                match r {
+                    Ok(list) => {
+                        this.functions = list;
+                        this.load_error = None;
+                    }
+                    Err(e) => {
+                        this.functions.clear();
+                        this.load_error = Some(ui::err_text(&e));
+                    }
+                }
+            },
+        );
+    }
+}
+
+impl Render for EdgeSidebarPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::storage::{sidebar_error, sidebar_icon_button, sidebar_row, sidebar_section_header};
+        let t = cx.tokens().clone();
+        let neon = self.neon.is_some();
+        let fn_icon = || gpui::svg().path("brand/solar-edge-functions.svg").size(px(16.)).flex_shrink_0().text_color(t.muted_foreground).into_any_element();
+        let mut col = div().flex().flex_col().gap(px(2.)).pt_1();
+        col = col.child(sidebar_row("ep-functions", fn_icon(), "Functions".into(), None, cx).on_click(|_, _, cx| {
+            rexa_core::open_tab(TabSpec::View { view: "edge-functions".into(), params: Value::Object(Default::default()) }, cx)
+        }));
+        if !neon {
+            col = col.child(
+                sidebar_row("ep-secrets", Icon::new(IconName::KeyRound).size(px(16.)).flex_shrink_0().text_color(t.muted_foreground).into_any_element(), "Secrets".into(), None, cx).on_click(|_, _, cx| {
+                    rexa_core::open_tab(TabSpec::View { view: "edge-secrets".into(), params: Value::Object(Default::default()) }, cx)
+                }),
+            );
+        }
+        col = col.child(sidebar_section_header(
+            "Functions",
+            vec![sidebar_icon_button(
+                "ep-refresh",
+                Icon::new(if self.loading { IconName::LoaderCircle } else { IconName::RefreshCw }).size(px(12.)).text_color(t.muted_foreground).into_any_element(),
+                cx,
+                cx.listener(|this, _, _, cx| this.load(cx)),
+            )],
+            cx,
+        ));
+        if let Some(err) = &self.load_error {
+            col = col.child(sidebar_error("Failed to load functions:", err, cx));
+        } else if self.functions.is_empty() && !self.loading {
+            col = col.child(div().px_2().py(px(6.)).tw_text_xs().text_color(t.muted_foreground).child("No functions"));
+        } else {
+            for slug in &self.functions {
+                let s = slug.clone();
+                col = col.child(sidebar_row(SharedString::from(format!("ep-fn-{slug}")), fn_icon(), slug.clone(), None, cx).on_click(move |_, _, cx| {
+                    if neon {
+                        rexa_core::open_tab(TabSpec::View { view: "edge-functions".into(), params: Value::Object(Default::default()) }, cx)
+                    } else {
+                        open_function_tab(&s, cx)
+                    }
+                }));
+            }
+        }
+        col
+    }
+}

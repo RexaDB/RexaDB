@@ -2342,3 +2342,255 @@ mod tests {
         assert_eq!(object_mime(None), "—");
     }
 }
+
+// ---- storage-panel.tsx (studio sidebar section) ------------------------------------------
+
+/// `SupabaseStoragePanel`: Files / Settings / Policies (Neon: Files only), then the
+/// "Buckets" header (refresh, new bucket) and the bucket list with its states.
+pub struct StorageSidebarPanel {
+    session: Arc<Session>,
+    buckets: Vec<Bucket>,
+    loading: bool,
+    load_error: Option<String>,
+    new_name: Entity<InputState>,
+    creating: bool,
+    dialog: Option<OverlayId>,
+}
+
+impl StorageSidebarPanel {
+    pub fn new(session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("bucket-name"));
+        cx.subscribe(&new_name, |this, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.create(cx);
+            }
+        })
+        .detach();
+        let b = bus(cx);
+        cx.subscribe(&b, |this, _, _: &BucketsChanged, cx| this.load(cx)).detach();
+        let mut this = Self { session, buckets: vec![], loading: false, load_error: None, new_name, creating: false, dialog: None };
+        this.load(cx);
+        this
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        cx.notify();
+        let driver = self.session.driver.clone();
+        let neon = crate::neon::pointer(&self.session);
+        let fut = async move {
+            match neon {
+                Some(p) => fetch_neon_buckets(p).await,
+                None => fetch_buckets(driver).await,
+            }
+        };
+        ui::run(cx, fut, |this, r, _| {
+            this.loading = false;
+            match r {
+                Ok(b) => {
+                    this.buckets = b;
+                    this.load_error = None;
+                }
+                Err(e) => {
+                    // onError: console.warn only (no toast).
+                    this.buckets.clear();
+                    this.load_error = Some(ui::err_text(&e));
+                }
+            }
+        });
+    }
+
+    fn open_create(&mut self, cx: &mut Context<Self>) {
+        let me = cx.entity();
+        let input = self.new_name.clone();
+        let id = rexa_ui::open_dialog(cx, move |_, cx| {
+            let creating = me.read(cx).creating;
+            let (m1, m2) = (me.clone(), me.clone());
+            Dialog::new()
+                .max_w(384.)
+                .title("Create bucket")
+                .child(TextInput::new(&input))
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("sb-cancel").ghost().size(ButtonSize::Sm).label("Cancel").disabled(creating).on_click(move |_, _, cx| {
+                            m1.update(cx, |s, cx| {
+                                if let Some(id) = s.dialog.take() {
+                                    rexa_ui::close_overlay(id, cx);
+                                }
+                            });
+                        }))
+                        .child(Button::new("sb-create").size(ButtonSize::Sm).label(if creating { "Creating…" } else { "Create" }).disabled(creating).on_click(move |_, _, cx| {
+                            m2.update(cx, |s, cx| s.create(cx));
+                        })),
+                )
+        });
+        self.dialog = Some(id);
+    }
+
+    /// `handleCreate`: createStorageBucket(name, false) → toast, reload, open the bucket tab.
+    fn create(&mut self, cx: &mut Context<Self>) {
+        if self.creating {
+            return;
+        }
+        let name = self.new_name.read(cx).value().trim().to_string();
+        let neon = crate::neon::pointer(&self.session);
+        let invalid = if neon.is_some() { crate::neon::validate_bucket_name(&name) } else { validate_bucket_name(&name) };
+        if let Some(e) = invalid {
+            Toast::error(e).show(cx);
+            return;
+        }
+        self.creating = true;
+        cx.notify();
+        let driver = self.session.driver.clone();
+        let sql = build_create_bucket_sql(&name, false);
+        let fut = {
+            let name = name.clone();
+            async move {
+                match neon {
+                    Some(p) => crate::neon::create_bucket(&p, &name, false).await,
+                    None => exec(&driver, sql).await.map(|_| ()),
+                }
+            }
+        };
+        ui::run(cx, fut, move |this, r, cx| {
+            this.creating = false;
+            match r {
+                Ok(_) => {
+                    Toast::success(format!("Bucket \"{name}\" created.")).show(cx);
+                    if let Some(id) = this.dialog.take() {
+                        rexa_ui::close_overlay(id, cx);
+                    }
+                    notify_buckets_changed(cx);
+                    open_bucket_tab(&name, cx);
+                }
+                Err(e) => {
+                    Toast::error(ui::err_text(&e)).show(cx);
+                }
+            }
+        });
+    }
+}
+
+/// storage-panel.tsx `ROW`: h-8 rounded-lg px-1 text-sm muted, hover white/5 + foreground.
+pub(crate) fn sidebar_row(id: impl Into<gpui::ElementId>, icon: AnyElement, label: String, trailing: Option<AnyElement>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let t = cx.tokens().clone();
+    div()
+        .id(id)
+        .flex()
+        .h_8()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .tw_rounded_lg()
+        .px_1()
+        .tw_text_sm()
+        .text_color(t.muted_foreground)
+        .cursor_pointer()
+        .hover(move |s| s.bg(rexa_ui::white(0.05)).text_color(t.foreground))
+        .child(icon)
+        .child(div().min_w_0().truncate().child(label))
+        .children(trailing)
+}
+
+/// The "Buckets" / "Functions" section header with its icon buttons.
+pub(crate) fn sidebar_section_header(title: &'static str, buttons: Vec<AnyElement>, cx: &App) -> AnyElement {
+    let t = cx.tokens().clone();
+    div()
+        .mt_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px_1()
+        .child(
+            div()
+                .text_size(px(10.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(with_alpha(t.muted_foreground, 0.7))
+                .child(rexa_ui::tracked_text::tracked(title.to_uppercase(), 0.05)),
+        )
+        .child(div().flex().items_center().gap(px(2.)).children(buttons))
+        .into_any_element()
+}
+
+pub(crate) fn sidebar_icon_button(id: &'static str, icon: AnyElement, cx: &App, on: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    let t = cx.tokens().clone();
+    div()
+        .id(id)
+        .size_6()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .text_color(t.muted_foreground)
+        .cursor_pointer()
+        .hover(move |s| s.bg(rexa_ui::white(0.1)).text_color(t.foreground))
+        .on_click(on)
+        .child(icon)
+        .into_any_element()
+}
+
+pub(crate) fn sidebar_error(prefix: &str, msg: &str, cx: &App) -> AnyElement {
+    let t = cx.tokens().clone();
+    div()
+        .mx(px(2.))
+        .mt_1()
+        .tw_rounded_lg()
+        .border_1()
+        .border_color(with_alpha(t.destructive, 0.3))
+        .bg(with_alpha(t.destructive, 0.1))
+        .px_2()
+        .py(px(6.))
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .text_color(t.destructive)
+        .child(format!("{prefix} {msg}"))
+        .into_any_element()
+}
+
+impl Render for StorageSidebarPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens().clone();
+        let neon = crate::neon::pointer(&self.session).is_some();
+        let icon = |n: IconName| Icon::new(n).size(px(16.)).flex_shrink_0().text_color(t.muted_foreground).into_any_element();
+        let mut nav: Vec<(&str, &'static str, IconName)> = vec![("Files", "storage-files", IconName::FolderOpen), ("Settings", "storage-settings", IconName::Settings), ("Policies", "storage-policies", IconName::Shield)];
+        if neon {
+            nav.truncate(1);
+        }
+        let mut col = div().flex().flex_col().gap(px(2.)).pt_1();
+        for (label, view, ic) in nav {
+            col = col.child(sidebar_row(SharedString::from(format!("sp-{view}")), icon(ic), label.to_string(), None, cx).on_click(move |_, _, cx| open_simple(view, cx)));
+        }
+        let spin = self.loading;
+        col = col.child(sidebar_section_header(
+            "Buckets",
+            vec![
+                sidebar_icon_button(
+                    "sp-refresh",
+                    Icon::new(if spin { IconName::LoaderCircle } else { IconName::RefreshCw }).size(px(12.)).text_color(t.muted_foreground).into_any_element(),
+                    cx,
+                    cx.listener(|this, _, _, cx| this.load(cx)),
+                ),
+                sidebar_icon_button("sp-new", Icon::new(IconName::Plus).size(px(14.)).text_color(t.muted_foreground).into_any_element(), cx, cx.listener(|this, _, _, cx| this.open_create(cx))),
+            ],
+            cx,
+        ));
+        if let Some(err) = &self.load_error {
+            col = col.child(sidebar_error("Failed to load buckets:", err, cx));
+        } else if self.buckets.is_empty() && !self.loading {
+            col = col.child(div().px_2().py(px(6.)).tw_text_xs().text_color(t.muted_foreground).child("No buckets"));
+        } else {
+            for b in &self.buckets {
+                let name = b.name.clone();
+                let trailing = b.public.then(|| div().ml_auto().text_size(px(10.)).text_color(with_alpha(t.muted_foreground, 0.7)).child("public").into_any_element());
+                col = col.child(
+                    sidebar_row(SharedString::from(format!("sp-bucket-{}", b.id)), icon(IconName::HardDrive), b.name.clone(), trailing, cx)
+                        .on_click(move |_, _, cx| open_bucket_tab(&name, cx)),
+                );
+            }
+        }
+        col
+    }
+}

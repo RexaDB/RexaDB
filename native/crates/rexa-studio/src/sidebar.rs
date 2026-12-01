@@ -344,6 +344,17 @@ impl Studio {
         col.into_any_element()
     }
 
+    /// A feature crate's panel for this section (built once per connection and cached).
+    fn registered_panel(&mut self, section: &str, window: &mut gpui::Window, cx: &mut Context<Self>) -> Option<gpui::AnyView> {
+        if let Some(v) = self.sidebar_panels.get(section) {
+            return Some(v.clone());
+        }
+        let session = self.session.clone()?;
+        let v = rexa_core::Registry::build_sidebar(section, session, window, cx)?;
+        self.sidebar_panels.insert(section.to_string(), v.clone());
+        Some(v)
+    }
+
     /// The sidebar card (AppSidebar inner: bg shell-content-bg, rounded-lg, border, p-1).
     pub fn render_sidebar(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
@@ -375,8 +386,12 @@ impl Studio {
                 ],
                 cx,
             ),
+            // storage-panel.tsx / edge-functions-panel.tsx (bucket / function lists) come from
+            // rexa-providers via Registry::sidebar; static rows are the fallback.
+            "storage" | "edge-functions" if self.registered_panel(&section, window, cx).is_some() => {
+                self.registered_panel(&section, window, cx).map(|v| v.into_any_element()).unwrap_or_else(|| div().into_any_element())
+            }
             "storage" => self.render_simple_panel(
-                // storage-panel.tsx navItems order: Files, Settings, Policies.
                 vec![("Files", "storage-files", l("folder-open")), ("Settings", "storage-settings", l("settings")), ("Policies", "storage-policies", l("shield"))],
                 cx,
             ),

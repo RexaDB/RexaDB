@@ -24,6 +24,16 @@ pub fn init(cx: &mut App) {
     Registry::tab(cx, "rexa-providers", build_tab);
     redis::init(cx);
     Registry::screen(cx, "rexa-providers", team::build_screen);
+    Registry::sidebar(cx, "rexa-providers", build_sidebar);
+}
+
+/// Studio sidebar sections owned here (storage-panel.tsx, edge-functions-panel.tsx).
+fn build_sidebar(section: &str, session: Arc<Session>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    match section {
+        "storage" => Some(cx.new(|cx| storage::StorageSidebarPanel::new(session, window, cx)).into()),
+        "edge-functions" => Some(cx.new(|cx| edge::EdgeSidebarPanel::new(session, cx)).into()),
+        _ => None,
+    }
 }
 
 fn build_tab(spec: &TabSpec, session: Arc<Session>, window: &mut Window, cx: &mut App) -> Option<AnyView> {

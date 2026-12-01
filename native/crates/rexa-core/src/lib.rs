@@ -149,7 +149,12 @@ pub type ScreenFactory = fn(&Route, &mut Window, &mut App) -> Option<AnyView>;
 pub struct Registry {
     screens: Vec<(&'static str, ScreenFactory)>,
     tabs: Vec<(&'static str, TabFactory)>,
+    sidebars: Vec<(&'static str, SidebarFactory)>,
 }
+
+/// Builds the studio sidebar panel for a rail section (e.g. "storage") — lets feature
+/// crates own panels that need their own data (bucket / function lists).
+pub type SidebarFactory = fn(&str, Arc<Session>, &mut Window, &mut App) -> Option<AnyView>;
 
 impl Global for Registry {}
 
@@ -166,6 +171,13 @@ impl Registry {
     /// `TabSpec::Table`). The factory must return `None` for anything it doesn't own.
     pub fn tab_first(cx: &mut App, owner: &'static str, f: TabFactory) {
         cx.default_global::<Registry>().tabs.insert(0, (owner, f));
+    }
+    pub fn sidebar(cx: &mut App, owner: &'static str, f: SidebarFactory) {
+        cx.default_global::<Registry>().sidebars.push((owner, f));
+    }
+    pub fn build_sidebar(section: &str, session: Arc<Session>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+        let factories: Vec<SidebarFactory> = cx.try_global::<Registry>().map(|r| r.sidebars.iter().map(|(_, f)| *f).collect()).unwrap_or_default();
+        factories.into_iter().find_map(|f| f(section, session.clone(), window, cx))
     }
     pub fn build_screen(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyView> {
         let factories = cx.default_global::<Registry>().screens.clone();
