@@ -10,6 +10,7 @@ pub mod extensions;
 pub mod functions;
 pub mod indexes;
 pub mod rls;
+pub mod tables;
 pub mod triggers;
 
 use crate::common;
@@ -150,6 +151,7 @@ pub fn build(
 ) -> Option<AnyView> {
     let spec = spec.clone();
     Some(match view {
+        "tables" => cx.new(|cx| tables::TablesList::new(spec, session, schema, window, cx)).into(),
         "indexes" => cx.new(|cx| indexes::IndexesList::new(spec, session, schema, window, cx)).into(),
         "extensions" => cx.new(|cx| extensions::ExtensionsList::new(spec, session, schema, window, cx)).into(),
         "packages" | "sequences" | "synonyms" | "db-links" | "materialized-views" => {
