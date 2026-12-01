@@ -155,7 +155,9 @@ fn main() {
             cx.spawn(async move |cx| {
                 let secs = std::env::var("REXA_OPEN_VIEW_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
                 cx.background_executor().timer(std::time::Duration::from_secs(secs)).await;
-                cx.update(|cx| rexa_core::open_tab(rexa_core::TabSpec::View { view, params: serde_json::Value::Null }, cx));
+                // REXA_OPEN_VIEW_PARAMS=<json> passes the tab params (e.g. {"id":"dashboard-<id>"}).
+                let params = std::env::var("REXA_OPEN_VIEW_PARAMS").ok().and_then(|p| serde_json::from_str(&p).ok()).unwrap_or(serde_json::Value::Null);
+                cx.update(|cx| rexa_core::open_tab(rexa_core::TabSpec::View { view, params }, cx));
             })
             .detach();
         }
