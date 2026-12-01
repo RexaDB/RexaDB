@@ -52,6 +52,8 @@ struct ApprovalState {
 pub struct AiChat {
     hub: Entity<AiHub>,
     draft: Entity<TextareaState>,
+    /// Last painted width of the prompt bar's controls row (recomputeExpansion's `controls.clientWidth`).
+    controls_w: std::rc::Rc<std::cell::Cell<f32>>,
     scroll: ScrollHandle,
     dismissed: bool,
     plus_open: bool,
@@ -158,6 +160,7 @@ impl AiChat {
         AiChat {
             hub,
             draft,
+            controls_w: Default::default(),
             scroll: ScrollHandle::new(),
             dismissed: false,
             plus_open: false,
@@ -1310,8 +1313,16 @@ impl AiChat {
         let disabled = models.is_empty();
         let model = hub.selected_model_key().and_then(|k| models.iter().find(|m| m.key == k).cloned());
         let can_send = (!draft.trim().is_empty() || !self.attachments.is_empty()) && !disabled;
-        // Emulates the measured "needs full width" switch of the original.
-        let wide = draft.contains('\n') || draft.chars().count() > 34;
+        // recomputeExpansion: full-width layout when the draft (or placeholder) at 13px
+        // doesn't fit beside the +, model and send controls (28·2 + model + 3·4 gaps).
+        let model_label = model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Select model".into());
+        let measured_text = if draft.is_empty() { "Write a message...".to_string() } else { draft.clone() };
+        let text_w = text_width(cx, &measured_text, 13., FontWeight::NORMAL);
+        // px-2 + logo 14 + gap 6 + label + gap 6 + chevron 11 + px-2.
+        let model_w = text_width(cx, &model_label, 12., FontWeight::MEDIUM) + 16. + 14. + 6. + 6. + 11.;
+        let controls_w = self.controls_w.get();
+        let inline_w = controls_w - (28. * 2. + model_w) - 12.;
+        let wide = draft.contains('\n') || (controls_w > 0. && text_w + 8. > inline_w);
         let round = if !self.attachments.is_empty() || wide { 24. } else { 999. };
         let plus = div()
             .id("ai-plus")
@@ -1391,7 +1402,7 @@ impl AiChat {
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 .child(Icon::new(IconName::ArrowUp).size(px(16.)))
         };
-        let input = div().flex_1().min_w_0().min_h_7().px_1().py(px(5.)).text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(Textarea::new(&self.draft).appearance(false).disabled(disabled).text_size(px(13.)).line_height(px(18.)));
+        let input = div().flex_1().min_w_0().min_h_7().px_1().py(px(5.)).text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(Textarea::new(&self.draft).appearance(false).disabled(disabled).w_full().text_size(px(13.)).line_height(px(18.)));
         let attachments = (!self.attachments.is_empty()).then(|| {
             div().flex().flex_wrap().gap(px(6.)).pt(px(2.)).px_1().children(self.attachments.iter().enumerate().map(|(i, f)| {
                 div()
@@ -1430,10 +1441,31 @@ impl AiChat {
                     )
             }))
         });
+        let cw = self.controls_w.clone();
+        // useLayoutEffect(recomputeExpansion): re-render when the measured width changes.
+        let me = cx.entity().downgrade();
+        let recorder = gpui::canvas(
+            move |b, _, cx| {
+                let w = f32::from(b.size.width);
+                if (cw.get() - w).abs() > 0.5 {
+                    cw.set(w);
+                    // Views render from cache until notified; re-run the layout switch.
+                    let me = me.clone();
+                    cx.defer(move |cx| {
+                        me.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         let controls = if wide {
-            div().flex().flex_col().gap(px(6.)).child(input).child(div().flex().items_end().gap_1().child(plus).child(model_btn).child(div().flex_1()).child(action))
+            div().relative().flex().flex_col().gap(px(6.)).child(recorder).child(input).child(div().flex().items_end().gap_1().child(plus).child(model_btn).child(div().flex_1()).child(action))
         } else {
-            div().flex().items_center().gap_1().child(plus).child(input).child(model_btn).child(action)
+            div().relative().flex().items_center().gap_1().child(recorder).child(plus).child(input).child(model_btn).child(action)
         };
         let menus = self.render_menus(&draft, cx);
         div()
@@ -1547,4 +1579,11 @@ mod tests {
         assert!(parse_token("@x.y").is_none());
         assert!(parse_token("hi").is_none());
     }
+}
+
+/// Width of `text` in the UI font (the original's hidden `measureRef` span).
+fn text_width(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
+    let ts = cx.text_system();
+    let id = ts.resolve_font(&gpui::Font { weight, ..gpui::font(rexa_ui::SANS) });
+    text.chars().map(|c| ts.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(size * 0.55)).sum()
 }

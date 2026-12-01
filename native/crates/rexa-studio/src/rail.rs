@@ -214,8 +214,10 @@ fn load_user() -> (String, String, Option<std::sync::Arc<gpui::Image>>) {
         .and_then(|s| s.stored_user_profile().ok().flatten())
         .map(|(n, e)| (n.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "User".into()), e.unwrap_or_default()))
         .unwrap_or_else(|| ("User".into(), String::new()));
-    let avatar = rexa_store::WebStore::open()
-        .and_then(|w| w.get("rexa-db-user-avatar").ok().flatten())
+    let avatar = rexa_store::Store::open()
+        .ok()
+        .and_then(|s| s.setting("rexa-db-user-avatar").ok().flatten())
+        .or_else(|| rexa_store::WebStore::open().and_then(|w| w.get("rexa-db-user-avatar").ok().flatten()))
         .and_then(|v| rexa_ui::images::from_data_url(v.trim_matches('"')));
     (name, email, avatar)
 }

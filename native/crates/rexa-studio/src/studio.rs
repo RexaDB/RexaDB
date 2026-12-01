@@ -210,7 +210,8 @@ impl Studio {
             activity_bar_open: true,
             status_bar_open: true,
             panel_open: false,
-            ai_open: false,
+            // Dev aid: REXA_AI_OPEN=1 starts with the AI sidebar open (screenshots).
+            ai_open: std::env::var("REXA_AI_OPEN").is_ok(),
             sql_sheet_open: false,
             review_committing: false,
             threads_open: false,

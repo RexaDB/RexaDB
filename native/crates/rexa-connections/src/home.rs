@@ -204,13 +204,7 @@ impl ConnectionsScreen {
             }
             Err(err) => self.error = Some(format!("{err:#}").into()),
         }
-        if let Some(web) = WebStore::open() {
-            self.avatar = web
-                .get("rexa-db-user-avatar")
-                .ok()
-                .flatten()
-                .and_then(|v| images::from_data_url(v.trim_matches('"')));
-        }
+        self.avatar = crate::profile_modal::stored_avatar().and_then(|v| images::from_data_url(&v));
         self.accounts = accounts::AccountSummary::load();
     }
 

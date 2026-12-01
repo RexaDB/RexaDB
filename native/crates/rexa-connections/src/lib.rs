@@ -1,6 +1,7 @@
 //! Port of components/connections/* (and lib/connections): the Connections
 //! home, new/edit connection flows, provider account screens.
 
+pub mod profile_modal;
 pub mod accounts;
 pub mod fields;
 pub mod form;
@@ -33,7 +34,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(rexa_ui::NavUserActions {
         navigate: |target, cx| match target {
             "auth" => rexa_core::navigate(rexa_core::Route::Auth, cx),
-            _ => rexa_core::navigate(rexa_core::Route::ConnectionScreen("profile".into()), cx),
+            // NavUser "Profile" opens EditProfileModal.
+            _ => crate::profile_modal::open(cx),
         },
     });
     Registry::screen(cx, "rexa-connections", |route, window, cx| {
