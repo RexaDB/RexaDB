@@ -54,6 +54,8 @@ pub const S_CHART: Ico = Ico::Solar("chart");
 pub const S_TABLE: Ico = Ico::Solar("huge-layout-table-02"); // Table2
 pub const S_TABLE_EDITOR: Ico = Ico::Solar("table-editor");
 pub const S_AUTH: Ico = Ico::Solar("auth");
+/// components/studio/edge-functions-icon.tsx (custom stroke icon, lucide-react EdgeFunctionsIcon).
+pub const S_EDGE_FUNCTIONS: Ico = Ico::Solar("edge-functions");
 
 pub fn lucide(name: &'static str) -> Ico {
     Ico::Lucide(name)

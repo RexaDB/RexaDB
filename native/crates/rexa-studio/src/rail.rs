@@ -63,7 +63,7 @@ impl Studio {
             items.push(RailItem { id: "storage", label: "Storage".into(), icon: icons::lucide("hard-drive") });
         }
         if supabase {
-            items.push(RailItem { id: "edge-functions", label: "Edge Functions".into(), icon: icons::lucide("square-function") });
+            items.push(RailItem { id: "edge-functions", label: "Edge Functions".into(), icon: icons::S_EDGE_FUNCTIONS });
         }
         // modern-ui-rail-order: saved order first, new items at the end.
         if !self.rail_order.is_empty() {
@@ -91,8 +91,12 @@ impl Studio {
     ) -> AnyElement {
         let t = cx.tokens().clone();
         let neutral300 = tw("neutral-300");
+        // `[&_svg]` follows the button's currentColor: the icon brightens with the hover
+        // text color, so it is styled through a group hover (GPUI svgs don't inherit color).
+        let group = SharedString::from(format!("{key}-grp"));
         let button = div()
             .id(key.clone())
+            .group(group.clone())
             .relative()
             .size_9()
             .flex_shrink_0()
@@ -118,7 +122,10 @@ impl Studio {
                                 .hover(move |s| s.border_color(with_alpha(t.border, 0.7)).bg(with_alpha(t.muted, 0.2)).text_color(t.foreground))
                         }
                     })
-                    .child(icon.el(20., t.muted_foreground).text_color(if active { neutral300 } else { t.muted_foreground })),
+                    .child(
+                        icon.el(20., if active { neutral300 } else { t.muted_foreground })
+                            .when(!active, |i| i.group_hover(group, move |s| s.text_color(t.foreground))),
+                    ),
             );
         rexa_ui::Tooltip::studio(label)
             .id(SharedString::from(format!("{key}-tip")))

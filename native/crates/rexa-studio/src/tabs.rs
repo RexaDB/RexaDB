@@ -207,7 +207,7 @@ pub fn icon_for_key(key: &str) -> Option<Ico> {
         "server" => l("server"),
         "camera" => l("camera"),
         "storage" => l("hard-drive"),
-        "edge-function" => l("square-function"),
+        "edge-function" => icons::S_EDGE_FUNCTIONS,
         "extensions" => l("puzzle"),
         _ => return None,
     })
