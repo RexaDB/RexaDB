@@ -99,7 +99,13 @@ impl Studio {
                     this.reorder_tab(&d.id, &id, cx);
                 }
             }))
-            .child(tabs::tab_icon(&tab.kind).el(16., t.muted_foreground).text_color(if active { t.foreground } else { t.muted_foreground }))
+            .child({
+                // currentColor: an inactive pill's icon brightens with its hover text color.
+                let fg = t.foreground;
+                tabs::tab_icon(&tab.kind)
+                    .el(16., if active { t.foreground } else { t.muted_foreground })
+                    .when(!active, |i| i.group_hover(group.clone(), move |s| s.text_color(fg)))
+            })
             .when(show_dirty && tab.is_dirty(), |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(with_alpha(t.foreground, 0.7))))
             .child(
                 div()
