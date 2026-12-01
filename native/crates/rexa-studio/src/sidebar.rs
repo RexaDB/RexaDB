@@ -376,10 +376,11 @@ impl Studio {
                 cx,
             ),
             "storage" => self.render_simple_panel(
-                vec![("Files", "storage-files", l("folder-open")), ("Policies", "storage-policies", l("shield")), ("Settings", "storage-settings", l("settings"))],
+                // storage-panel.tsx navItems order: Files, Settings, Policies.
+                vec![("Files", "storage-files", l("folder-open")), ("Settings", "storage-settings", l("settings")), ("Policies", "storage-policies", l("shield"))],
                 cx,
             ),
-            "edge-functions" => self.render_simple_panel(vec![("Functions", "edge-functions", l("square-function")), ("Secrets", "edge-secrets", l("key-round"))], cx),
+            "edge-functions" => self.render_simple_panel(vec![("Functions", "edge-functions", icons::S_EDGE_FUNCTIONS), ("Secrets", "edge-secrets", l("key-round"))], cx),
             "erd" => self.render_simple_panel(vec![("New ERD", "erd-designer", l("git-fork"))], cx),
             "extensions" => self.render_simple_panel(vec![("Manage Extensions", "extensions", l("puzzle"))], cx),
             _ => div().into_any_element(),
