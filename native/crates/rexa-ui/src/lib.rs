@@ -52,7 +52,7 @@ pub use popover::{Popover, PopoverCtl};
 pub use calendar::{Calendar, Date};
 pub use command::{open_command_dialog, open_command_dialog_with, open_command_dialog_with_footer, Command, CommandGroup, CommandItem, CommandSearchBar};
 pub use disclosure::{tabs_content, Accordion, Collapsible, Tabs};
-pub use scroll_area::ScrollArea;
+pub use scroll_area::{native_scrollbar, ScrollArea};
 pub use select::{Combobox, MultiSelect, Select, SelectEntry, SelectOption};
 pub use display::{
     avatar_group, skeleton, Alert, Avatar, AvatarSize, Card, FallbackAvatar, Progress, Spinner, Table,

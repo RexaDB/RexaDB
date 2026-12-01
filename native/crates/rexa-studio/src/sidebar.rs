@@ -398,14 +398,23 @@ impl Studio {
             .p_1()
             .child(
                 div()
-                    .id("sidebar-panel")
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(2.))
+                    .relative()
                     .flex()
                     .flex_col()
-                    .when(scrolls, |d| d.overflow_y_scroll().pb_2())
-                    .child(body),
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("sidebar-panel")
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(2.))
+                            .flex()
+                            .flex_col()
+                            .when(scrolls, |d| d.overflow_y_scroll().track_scroll(&self.sidebar_scroll).pb_2())
+                            .child(body),
+                    )
+                    .when(scrolls, |d| d.child(rexa_ui::native_scrollbar(self.sidebar_scroll.clone(), cx))),
             )
             .into_any_element()
     }

@@ -128,6 +128,9 @@ pub struct Studio {
     pub menu: Option<OpenMenu>,
     /// CustomizeLayoutPopover open state.
     pub layout_popover_open: bool,
+    /// Scroll handles for lists that draw the ::-webkit-scrollbar thumb.
+    pub tables_scroll: gpui::UniformListScrollHandle,
+    pub sidebar_scroll: gpui::ScrollHandle,
     /// Last painted bounds of header triggers (menus anchor to them, not the mouse).
     pub conn_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub layout_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
@@ -244,6 +247,8 @@ impl Studio {
             tag_input,
             menu: None,
             layout_popover_open: false,
+            tables_scroll: Default::default(),
+            sidebar_scroll: Default::default(),
             conn_trigger: Default::default(),
             layout_trigger: Default::default(),
             command_menu: None,

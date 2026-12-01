@@ -1156,16 +1156,13 @@ impl Render for SettingsView {
                     .min_h_0()
                     .child(self.render_sidebar(cx))
                     .child(
-                        div()
-                            .id("settings-content")
+                        // `flex-1 overflow-y-auto` with globals.css' ::-webkit-scrollbar (4px thumb).
+                        rexa_ui::ScrollArea::native("settings-content")
+                            .track_scroll(&self.content_scroll)
                             .min_w_0()
                             .flex_1()
                             .h_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.content_scroll)
-                            .px_8()
-                            .py_6()
-                            .child(body),
+                            .child(div().px_8().py_6().child(body)),
                     ),
             )
             .children(side)

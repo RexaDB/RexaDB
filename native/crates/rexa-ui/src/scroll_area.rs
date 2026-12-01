@@ -169,3 +169,36 @@ impl RenderOnce for ScrollArea {
             .children(bar)
     }
 }
+
+/// The `::-webkit-scrollbar` thumb (4px, `#27272a` dark / `#e2e8f0` light, 2px visible,
+/// radius 20px) painted over any scroll container driven by `handle` — for lists that
+/// can't be wrapped in a [`ScrollArea`] (e.g. `uniform_list`). Place it as an absolute
+/// child of a `relative()` wrapper around the scroller. It reads the handle at paint time,
+/// so it follows scrolling without extra re-renders.
+pub fn native_scrollbar(handle: ScrollHandle, cx: &App) -> AnyElement {
+    let thumb = parse_color(if cx.tokens().dark { "#27272a" } else { "#e2e8f0" }).unwrap_or(cx.tokens().border);
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let max = f32::from(handle.max_offset().y);
+            if max <= 0.5 {
+                return;
+            }
+            let view_h = f32::from(bounds.size.height);
+            let offset = -f32::from(handle.offset().y);
+            let track = view_h - 2.;
+            let thumb_h = (track * view_h / (view_h + max)).max(18.).min(track);
+            let top = 1. + (track - thumb_h) * (offset / max).clamp(0., 1.);
+            let b = gpui::Bounds::new(
+                gpui::point(bounds.right() - px(3.), bounds.top() + px(top)),
+                gpui::size(px(2.), px(thumb_h)),
+            );
+            window.paint_quad(gpui::fill(b, thumb).corner_radii(px(20.)));
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}

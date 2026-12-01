@@ -802,13 +802,18 @@ impl Studio {
         } else {
             let items = filtered.clone();
             let ent = cx.entity();
+            let bar = rexa_ui::native_scrollbar(self.tables_scroll.0.borrow().base_handle.clone(), cx);
             col = col.child(
-                uniform_list("tables-list", items.len(), move |range, _, cx| {
-                    let items = items.clone();
-                    ent.update(cx, |this, cx| range.map(|i| div().pb(px(2.)).child(this.render_table_row(&items[i], cx))).collect::<Vec<_>>())
-                })
-                .flex_1()
-                .min_h_0(),
+                div().relative().flex().flex_col().flex_1().min_h_0().child(
+                    uniform_list("tables-list", items.len(), move |range, _, cx| {
+                        let items = items.clone();
+                        ent.update(cx, |this, cx| range.map(|i| div().pb(px(2.)).child(this.render_table_row(&items[i], cx))).collect::<Vec<_>>())
+                    })
+                    .track_scroll(&self.tables_scroll)
+                    .flex_1()
+                    .min_h_0(),
+                )
+                .child(bar),
             );
         }
         if let Some(sections) = self.render_object_sections(&query, cx) {
