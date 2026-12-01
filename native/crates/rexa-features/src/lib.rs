@@ -4,6 +4,7 @@
 use gpui::App;
 
 mod notes;
+mod charts;
 mod dashboard;
 mod advisor;
 mod advisor_checks;
