@@ -393,6 +393,14 @@ impl AgentsHarness {
         cx.notify();
     }
 
+    /// The composer's model for a request: only when it is one of the
+    /// provider's models (a stale pick from another provider is not passed
+    /// to a CLI as `--model`), and never the "default" placeholder.
+    fn request_model(&self, provider: &str) -> Option<String> {
+        let m = self.selected_model.trim();
+        (!m.is_empty() && m != "default" && self.provider_models(provider).iter().any(|x| x.id == m)).then(|| m.to_string())
+    }
+
     pub fn set_selected_model(&mut self, model: &str, cx: &mut Context<Self>) {
         self.selected_model = model.to_string();
         cx.notify();
@@ -547,13 +555,14 @@ impl AgentsHarness {
             trimmed,
             history,
             Some(self.selected_mode.clone()).filter(|m| !m.is_empty()),
+            self.request_model(&provider),
             self.app_mode(),
             self.db_type.clone(),
             self.schema_context.clone(),
         );
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<AgentStreamEvent>();
         let run = rexa_core::runtime::spawn(async move {
-            let (provider, prompt, history, mode, app_mode, db_type, schema_context) = req_base;
+            let (provider, prompt, history, mode, model, app_mode, db_type, schema_context) = req_base;
             let conn = session.connection.clone();
             let connection_string = tokio::task::spawn_blocking(move || rexa_store::resolve_credentials(&conn, vault.as_deref()).map(|c| c.connection_string))
                 .await
@@ -565,6 +574,7 @@ impl AgentsHarness {
                 prompt,
                 history,
                 mode,
+                model,
                 app_mode,
                 connection_id: session.connection.id,
                 connection_string,
@@ -704,6 +714,16 @@ impl AgentsHarness {
         self.cancel = None;
         let key = self.loaded_thread_key.clone();
         self.persist(key);
+        self.load_deferred_thread();
+    }
+
+    /// AgentsClient re-runs its load effect when `isStreaming` turns false: a
+    /// thread selected (or created) mid-reply is loaded once the reply ends,
+    /// so the next message goes to — and is saved under — that thread.
+    fn load_deferred_thread(&mut self) {
+        if let Some(id) = deferred_thread(self.connection_id, self.active_thread.as_deref(), self.loaded_thread_key.as_deref()) {
+            self.load_thread(&id);
+        }
     }
 
     /// `stopStreaming`.
@@ -712,13 +732,34 @@ impl AgentsHarness {
             c.send(true).ok();
         }
         self.is_streaming = false;
+        // Save the stopped turn under its thread, then switch to a thread
+        // selected meanwhile (the turn's late `settle_turn` then only touches
+        // messages that are no longer shown).
+        let key = self.loaded_thread_key.clone();
+        self.persist(key);
+        self.load_deferred_thread();
         cx.notify();
     }
+}
+
+/// The active thread when it is not the one whose messages are loaded.
+fn deferred_thread(connection_id: i64, active: Option<&str>, loaded_key: Option<&str>) -> Option<String> {
+    let active = active?;
+    (loaded_key != Some(chat_key(connection_id, active).as_str())).then(|| active.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_thread_load() {
+        let a = chat_key(1, "thread-a");
+        assert_eq!(deferred_thread(1, Some("thread-b"), Some(&a)).as_deref(), Some("thread-b"));
+        assert_eq!(deferred_thread(1, Some("thread-a"), Some(&a)), None);
+        assert_eq!(deferred_thread(1, None, Some(&a)), None);
+        assert_eq!(deferred_thread(1, Some("thread-b"), None).as_deref(), Some("thread-b"));
+    }
 
     #[test]
     fn preview_and_shapes() {

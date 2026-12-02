@@ -458,7 +458,7 @@ async fn gemini_turn(cfg: &ProviderConfig, system: &str, messages: &[Msg], tools
     if cfg.api_key.trim().is_empty() {
         bail!("Configure a Google AI API key in Settings → AI.");
     }
-    let base = cfg.base_url.as_deref().unwrap_or("https://generativelanguage.googleapis.com/v1beta").trim().trim_end_matches('/');
+    let base = crate::claude::google_api_base(cfg.base_url.as_deref());
     let model = url::form_urlencoded::byte_serialize(cfg.model.trim().as_bytes()).collect::<String>();
     let mut endpoint = url::Url::parse(&format!("{base}/models/{model}:streamGenerateContent")).context("Google AI base URL is invalid")?;
     endpoint.query_pairs_mut().append_pair("alt", "sse").append_pair("key", cfg.api_key.trim());

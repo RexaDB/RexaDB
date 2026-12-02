@@ -6469,6 +6469,7 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "gpui-pre-reqwest",
+ "libc",
  "rexa-core",
  "rexa-drivers",
  "rexa-settings",

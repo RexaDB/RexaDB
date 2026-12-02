@@ -294,13 +294,20 @@ pub struct ChatRequest {
     /// Prior user/assistant turns as text (`messageTextForHistory`).
     pub history: Vec<(String, String)>,
     pub prompt: String,
+    /// Expose `ask_questions` / `ask_approval`. Those tools block until the
+    /// user answers, so only callers with an answer UI (the Studio chat) may
+    /// enable them; elsewhere they would stall until the approval timeout.
+    pub ask_user: bool,
 }
+
+/// Tools that wait for an answer from the user.
+const ASK_USER_TOOLS: &[&str] = &["ask_questions", "ask_approval"];
 
 const MAX_STEPS: usize = 40;
 
 /// `streamPiResponse`: returns the full assistant text.
 pub async fn run_chat(req: ChatRequest, events: mpsc::UnboundedSender<AgentEvent>, cancel: Arc<AtomicBool>) -> Result<String> {
-    let tools = chat_tools();
+    let tools: Vec<ToolSpec> = chat_tools().into_iter().filter(|t| req.ask_user || !ASK_USER_TOOLS.contains(&t.name)).collect();
     let mut db = req.db;
     db.allow_read = req.permission_mode != "schema_only";
     db.allow_write = false;
@@ -341,6 +348,9 @@ pub async fn run_chat(req: ChatRequest, events: mpsc::UnboundedSender<AgentEvent
             }
             let outcome = match &call.input {
                 Err(e) => Err(anyhow!("{e}")),
+                // Never run a tool this request did not offer (e.g. a waiting
+                // `ask_questions` where nobody can answer).
+                Ok(_) if !tools.iter().any(|t| t.name == call.name) => Err(anyhow!("Unknown tool: {}", call.name)),
                 Ok(args) => execute_chat_tool(&ctx, &call.id, &call.name, args).await,
             };
             let (text, is_error) = match outcome {

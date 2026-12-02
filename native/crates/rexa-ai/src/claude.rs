@@ -70,6 +70,19 @@ pub async fn complete_configured(
     }
 }
 
+/// The Gemini API base for a saved `baseUrl`: the default when empty, an
+/// existing `/v1` or `/v1beta` suffix kept, otherwise `/v1beta` appended — so
+/// a root URL like `https://generativelanguage.googleapis.com` keeps working
+/// (same rule as discover-provider-models.ts).
+pub(crate) fn google_api_base(base_url: Option<&str>) -> String {
+    let base = base_url.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("https://generativelanguage.googleapis.com/v1beta").trim_end_matches('/');
+    if base.ends_with("/v1") || base.ends_with("/v1beta") || base.contains(":generateContent") || base.contains(":streamGenerateContent") {
+        base.to_string()
+    } else {
+        format!("{base}/v1beta")
+    }
+}
+
 async fn complete_google(
     api_key: &str,
     model: &str,
@@ -91,11 +104,8 @@ async fn complete_google(
         bail!("The response token limit must be greater than zero.");
     }
 
-    let base = base_url
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("https://generativelanguage.googleapis.com/v1beta")
-        .trim()
-        .trim_end_matches('/');
+    let base = google_api_base(base_url);
+    let base = base.as_str();
     let endpoint = if base.contains(":generateContent") {
         url::Url::parse(base).context("Google AI base URL is invalid")?
     } else {
@@ -364,4 +374,19 @@ pub async fn complete(
             .pointer("/usage/output_tokens")
             .and_then(serde_json::Value::as_u64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::google_api_base;
+
+    #[test]
+    fn google_base_urls() {
+        assert_eq!(google_api_base(None), "https://generativelanguage.googleapis.com/v1beta");
+        assert_eq!(google_api_base(Some("  ")), "https://generativelanguage.googleapis.com/v1beta");
+        assert_eq!(google_api_base(Some("https://generativelanguage.googleapis.com")), "https://generativelanguage.googleapis.com/v1beta");
+        assert_eq!(google_api_base(Some("https://generativelanguage.googleapis.com/")), "https://generativelanguage.googleapis.com/v1beta");
+        assert_eq!(google_api_base(Some("https://generativelanguage.googleapis.com/v1/")), "https://generativelanguage.googleapis.com/v1");
+        assert_eq!(google_api_base(Some("https://proxy.example/v1beta")), "https://proxy.example/v1beta");
+    }
 }

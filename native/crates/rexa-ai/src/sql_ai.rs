@@ -40,7 +40,7 @@ fn run_oneshot(connection_id: i64, prompt: String, namespace: Option<String>, sc
         allow_read: false,
         allow_write: false,
     };
-    let req = ChatRequest { provider: cfg, permission_mode: "schema_only".into(), db, exa_api_key: settings::exa_api_key(&s), schema_context: schema, history: Vec::new(), prompt };
+    let req = ChatRequest { provider: cfg, permission_mode: "schema_only".into(), db, exa_api_key: settings::exa_api_key(&s), schema_context: schema, history: Vec::new(), prompt, ask_user: false };
     let fut = rexa_core::runtime::spawn(async move {
         let (tx, _rx) = futures::channel::mpsc::unbounded();
         agent::run_chat(req, tx, Arc::new(AtomicBool::new(false))).await

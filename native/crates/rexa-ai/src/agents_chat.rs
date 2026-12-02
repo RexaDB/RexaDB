@@ -24,6 +24,9 @@ pub struct AgentsChatRequest {
     /// Last 20 user/assistant turns.
     pub history: Vec<(String, String)>,
     pub mode: Option<String>,
+    /// The model picked in the composer (only set when it belongs to the
+    /// active provider's model list).
+    pub model: Option<String>,
     pub app_mode: RexaAgentAppMode,
     pub connection_id: i64,
     /// Resolved connection string (credentials filled in) for the MCP server.
@@ -32,6 +35,29 @@ pub struct AgentsChatRequest {
     pub db_type: String,
     pub schema_context: Vec<CatalogTable>,
     pub driver: Arc<dyn Driver>,
+}
+
+fn provider_usable(p: &str, c: &Value) -> bool {
+    c["enabled"] != Value::Bool(false) && (p == "ollama" || !c["apiKey"].as_str().unwrap_or("").trim().is_empty())
+}
+
+/// The built-in agent's provider for the composer's model choice: the first
+/// usable configured provider that lists `model` (`models`, `defaultModel` or
+/// `model`), else the route's priority pick ([`pick_builtin_provider`]).
+pub fn pick_builtin_provider_for(settings: &Value, model: Option<&str>) -> Option<(String, String)> {
+    if let (Some(model), Some(providers)) = (model.map(str::trim).filter(|m| !m.is_empty() && *m != "default"), settings["providers"].as_object()) {
+        let lists = |c: &Value| {
+            c["models"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(c["defaultModel"].as_str()).chain(c["model"].as_str()).any(|m| m.trim() == model)
+        };
+        let priority = ["openai", "anthropic", "google", "openrouter", "kilo", "ollama", "external"];
+        let ordered = priority.iter().filter_map(|p| providers.get_key_value(*p)).chain(providers.iter().filter(|(p, _)| !priority.contains(&p.as_str())));
+        for (p, c) in ordered {
+            if provider_usable(p, c) && lists(c) {
+                return Some((p.clone(), model.to_string()));
+            }
+        }
+    }
+    pick_builtin_provider(settings)
 }
 
 /// The route's `providerPriority` pick for the built-in agent.
@@ -75,7 +101,7 @@ async fn run_builtin(req: AgentsChatRequest, tx: &UnboundedSender<AgentStreamEve
         tx.unbounded_send(e).ok();
     };
     let settings = crate::settings::load();
-    let Some((provider, model)) = pick_builtin_provider(&settings) else {
+    let Some((provider, model)) = pick_builtin_provider_for(&settings, req.model.as_deref()) else {
         emit(AgentStreamEvent::error("No AI provider is configured. Please add an API key in Settings → AI (OpenAI, Anthropic, etc.) and try again."));
         emit(AgentStreamEvent::done());
         return;
@@ -107,6 +133,9 @@ async fn run_builtin(req: AgentsChatRequest, tx: &UnboundedSender<AgentStreamEve
         schema_context: req.schema_context.clone(),
         history: req.history.clone(),
         prompt,
+        // No answer UI on this path (the original route drops approval
+        // events too), so don't offer tools that wait for one.
+        ask_user: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let (atx, mut arx) = mpsc::unbounded::<AgentEvent>();
@@ -123,6 +152,7 @@ async fn run_builtin(req: AgentsChatRequest, tx: &UnboundedSender<AgentStreamEve
                 Some(AgentEvent::Step(label)) => emit(AgentStreamEvent { label: Some(label.clone()), ..AgentStreamEvent::tool_start("", None, Some(json!({"message": label})), None) }),
                 Some(AgentEvent::ToolStart { input, .. }) => emit(AgentStreamEvent::tool_start("", None, Some(input), Some(String::new()))),
                 Some(AgentEvent::ToolEnd { output, is_error, .. }) => emit(AgentStreamEvent { tool_call_id: None, ..AgentStreamEvent::tool_output(None, is_error, output) }),
+                // Unreachable: `ask_user: false` withholds the waiting tools.
                 Some(AgentEvent::Approval { .. }) => {}
                 None => break,
             }
@@ -148,6 +178,28 @@ async fn run_builtin(req: AgentsChatRequest, tx: &UnboundedSender<AgentStreamEve
     }
 }
 
+/// Each CLI turn is a fresh process with no session to resume, so earlier
+/// turns of the thread ride along in the prompt (the built-in agent gets them
+/// as chat history instead). Long messages are clipped to keep argv bounded.
+fn conversation_context(history: &[(String, String)]) -> String {
+    const MAX_CHARS: usize = 4000;
+    let turns: Vec<String> = history
+        .iter()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(role, text)| {
+            let who = if role == "assistant" { "Assistant" } else { "User" };
+            let text = text.trim();
+            let clipped: String = text.chars().take(MAX_CHARS).collect();
+            let more = if clipped.len() < text.len() { " …" } else { "" };
+            format!("{who}: {clipped}{more}")
+        })
+        .collect();
+    if turns.is_empty() {
+        return String::new();
+    }
+    format!("\n\nConversation so far (oldest first):\n{}", turns.join("\n\n"))
+}
+
 /// Run one Agents turn; events go to `tx`. Setting `cancel` to true stops it.
 pub async fn stream_agents_chat(req: AgentsChatRequest, tx: UnboundedSender<AgentStreamEvent>, cancel: watch::Receiver<bool>) -> anyhow::Result<()> {
     let mode = normalize(&req.app_mode);
@@ -169,9 +221,9 @@ pub async fn stream_agents_chat(req: AgentsChatRequest, tx: UnboundedSender<Agen
     let schema_path = cwd.join(AGENT_SCHEMA_FILENAME).to_string_lossy().to_string();
     let db_context = crate::system_prompt::build_agent_database_context(&req.db_type, Some(&req.connection_name), Some(req.connection_id), None, &req.schema_context, Some(&schema_path));
     let mode_rules = if mode.prompt_rules.is_empty() { String::new() } else { format!("\n\nAgent mode ({}):\n{}", mode.label, mode.prompt_rules) };
-    let prompt = format!("{db_context}{mode_rules}\n\nUser request:\n{}", req.prompt);
+    let prompt = format!("{db_context}{mode_rules}{}\n\nUser request:\n{}", conversation_context(&req.history), req.prompt);
     let binary_path = crate::provider_cache::read_server_provider_cache().and_then(|c| c.providers.into_iter().find(|p| p.id == req.provider)).and_then(|p| p.binary_path);
-    let opts = HarnessSpawnOptions { prompt, model: None, binary_path, cwd, mode: provider_mode, mcp };
+    let opts = HarnessSpawnOptions { prompt, model: req.model.clone(), binary_path, cwd, mode: provider_mode, mcp, config_dir: None };
     crate::run_harness::run_harness(&req.provider, opts, tx, cancel).await
 }
 
@@ -185,5 +237,25 @@ mod tests {
         assert_eq!(pick_builtin_provider(&s), Some(("anthropic".into(), "claude-x".into())));
         assert_eq!(pick_builtin_provider(&json!({"providers": {"ollama": {}}})), Some(("ollama".into(), "llama3".into())));
         assert_eq!(pick_builtin_provider(&json!({"providers": {}})), None);
+    }
+
+    #[test]
+    fn builtin_pick_honours_selected_model() {
+        let s = json!({"providers": {"openai": {"apiKey": "k", "models": ["gpt-4o", "gpt-4o-mini"]}, "anthropic": {"apiKey": "k", "models": ["claude-x"]}, "google": {"apiKey": "", "models": ["gemini-2.0-flash"]}}});
+        assert_eq!(pick_builtin_provider_for(&s, Some("claude-x")), Some(("anthropic".into(), "claude-x".into())));
+        assert_eq!(pick_builtin_provider_for(&s, Some("gpt-4o-mini")), Some(("openai".into(), "gpt-4o-mini".into())));
+        // Unconfigured (no key) or unknown models fall back to the priority pick.
+        assert_eq!(pick_builtin_provider_for(&s, Some("gemini-2.0-flash")), Some(("openai".into(), "gpt-4o".into())));
+        assert_eq!(pick_builtin_provider_for(&s, None), Some(("openai".into(), "gpt-4o".into())));
+    }
+
+    #[test]
+    fn cli_prompt_carries_history() {
+        assert_eq!(conversation_context(&[]), "");
+        let h = vec![("user".to_string(), "add an index".to_string()), ("assistant".to_string(), "CREATE INDEX i ON t(a);".to_string())];
+        let c = conversation_context(&h);
+        assert!(c.contains("User: add an index"));
+        assert!(c.contains("Assistant: CREATE INDEX i ON t(a);"));
+        assert!(c.find("User:").unwrap() < c.find("Assistant:").unwrap());
     }
 }

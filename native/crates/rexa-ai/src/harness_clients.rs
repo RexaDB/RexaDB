@@ -74,6 +74,15 @@ pub struct HarnessSpawnOptions {
     pub cwd: PathBuf,
     pub mode: Option<String>,
     pub mcp: Option<McpServerConfig>,
+    /// Private per-run directory for config files that carry credentials
+    /// (see `sandbox_cwd::SecretDir`); falls back to `cwd`.
+    pub config_dir: Option<PathBuf>,
+}
+
+impl HarnessSpawnOptions {
+    fn config_path(&self, name: &str) -> PathBuf {
+        self.config_dir.as_ref().unwrap_or(&self.cwd).join(name)
+    }
 }
 
 /// A process to launch: program, argv, extra env, files to write first (0600).
@@ -119,7 +128,7 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
                 s.args.extend(["--permission-mode".into(), mode.into()]);
             }
             if let Some(mcp) = &o.mcp {
-                let path = o.cwd.join("rexadb-mcp-claude.json");
+                let path = o.config_path("rexadb-mcp-claude.json");
                 s.files.push((path.clone(), claude_mcp_config_json(mcp)));
                 s.args.extend(["--mcp-config".into(), cwd_str(&path), "--allowedTools".into(), format!("mcp__{}__*", mcp.name)]);
             }
@@ -135,7 +144,7 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
                 s.args.extend(["--model".into(), m.into()]);
             }
             if let Some(mcp) = &o.mcp {
-                let path = o.cwd.join("opencode-mcp.json");
+                let path = o.config_path("opencode-mcp.json");
                 let mut command = vec![mcp.command.clone()];
                 command.extend(mcp.args.iter().cloned());
                 let cfg = json!({"mcp": {mcp.name.clone(): {"type": "local", "command": command, "enabled": true, "environment": env_obj(&mcp.env)}}});
