@@ -176,21 +176,34 @@ pub async fn sample_rows(ctx: &DbCtx, args: &Value, denied: &str) -> Result<Valu
     }
 }
 
+/// Run guarded read-only SQL through the driver's engine-enforced read-only
+/// path (a READ ONLY transaction / `query_only`). Drivers without one fail
+/// closed (the trait default errors) — the keyword guard alone is not trusted.
+async fn execute_read_only_sql(ctx: &DbCtx, query: &str) -> Result<QueryResult> {
+    ensure_read_only_sql(query)?;
+    ensure_single_statement(query, ctx.driver.dialect())?;
+    ctx.driver.execute_readonly(query, TOOL_ROW_LIMIT).await
+}
+
 /// Built-in chat `run_readonly_query` (pi-tools.ts): always read-only.
 pub async fn run_readonly_query(ctx: &DbCtx, query: &str) -> Result<Value> {
     if !ctx.allow_read {
         bail!("This chat is limited to schema-only access.");
     }
-    match ctx.db_type.as_str() {
-        "mongodb" => {}
+    let result = match ctx.db_type.as_str() {
+        "mongodb" => {
+            ensure_read_only_mongo(query)?;
+            ctx.driver.execute(query, TOOL_ROW_LIMIT).await?
+        }
         "redis" => {
             if !is_read_only_redis(query) {
                 bail!("Only read-only Redis commands are allowed.");
             }
+            ctx.driver.execute(query, TOOL_ROW_LIMIT).await?
         }
-        _ => ensure_read_only_sql(query)?,
-    }
-    Ok(query_result_json(&ctx.driver.execute(query, TOOL_ROW_LIMIT).await?))
+        _ => execute_read_only_sql(ctx, query).await?,
+    };
+    Ok(query_result_json(&result))
 }
 
 /// MCP / harness `run_sql` with the mode's read/write gating.
@@ -216,6 +229,10 @@ pub async fn run_sql(ctx: &DbCtx, query: &str) -> Result<Value> {
             if is_read_sql(query) {
                 if !ctx.allow_read {
                     bail!("This agent mode does not allow running SQL.");
+                }
+                if !ctx.allow_write {
+                    // Plan / read-only modes: engine-enforced, fail closed.
+                    return Ok(query_result_json(&execute_read_only_sql(ctx, query).await?));
                 }
                 ensure_read_only_sql(query)?;
             } else if !ctx.allow_write {

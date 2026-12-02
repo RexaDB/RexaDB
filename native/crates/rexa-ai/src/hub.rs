@@ -43,11 +43,16 @@ pub struct AiHub {
 struct Hubs(HashMap<i64, Entity<AiHub>>);
 impl Global for Hubs {}
 
-/// The hub for a connection (created on first use).
+/// The hub for a connection (created on first use). When the connection was
+/// reopened (e.g. after editing its host or database) the cached hub is
+/// pointed at the new session, so AI tools never query the old driver.
 pub fn hub_for(session: Arc<Session>, cx: &mut App) -> Entity<AiHub> {
     let id = session.connection.id;
-    if let Some(h) = cx.default_global::<Hubs>().0.get(&id) {
-        return h.clone();
+    if let Some(h) = cx.default_global::<Hubs>().0.get(&id).cloned() {
+        if !Arc::ptr_eq(&h.read(cx).session, &session) {
+            h.update(cx, |hub, cx| hub.replace_session(session, cx));
+        }
+        return h;
     }
     let hub = cx.new(|cx| AiHub::new(session, cx));
     cx.default_global::<Hubs>().0.insert(id, hub.clone());
@@ -56,6 +61,17 @@ pub fn hub_for(session: Arc<Session>, cx: &mut App) -> Entity<AiHub> {
 
 pub fn db_type_of(session: &Session) -> String {
     session.driver.kind().as_str().to_string()
+}
+
+/// The assistant message once a request ends: the full reply, the error, or
+/// whatever streamed before a stop ("Stopped." when nothing did).
+fn final_assistant_content(result: &anyhow::Result<String>, stopped: bool, streamed: String) -> String {
+    match result {
+        Ok(text) if !stopped && !text.is_empty() => text.clone(),
+        Err(e) if !stopped => format!("{e:#}"),
+        _ if stopped && streamed.is_empty() => "Stopped.".into(),
+        _ => streamed,
+    }
 }
 
 /// `messageTextForHistory`: artifacts are summarised by the original; we
@@ -111,6 +127,15 @@ impl AiHub {
                 .ok();
             }
         }));
+    }
+
+    /// Swap in a reopened session for this connection and reload its catalog.
+    /// An in-flight request keeps the driver it started with.
+    fn replace_session(&mut self, session: Arc<Session>, cx: &mut Context<Self>) {
+        self.session = session;
+        self.catalog.clear();
+        self.load_catalog(cx);
+        cx.notify();
     }
 
     pub fn models(&self) -> Vec<settings::ModelOption> {
@@ -223,6 +248,11 @@ impl AiHub {
             self.messages.iter().filter(|m| m.role == "user" || m.role == "assistant").filter(|m| !m.content.is_empty()).map(|m| (m.role.clone(), history_text(m))).collect();
         let user = StoredMessage { id: random_id(), chat_id: chat_id.clone(), role: "user".into(), content: trimmed.clone(), timestamp: now_ms(), meta_json: None };
         let assistant_id = random_id();
+        // The request keeps its own copy of the conversation (like the
+        // original's `persistAssistantMessage` closure), so its messages are
+        // saved even when the user switches chats before it finishes.
+        let mut own_messages = self.messages.clone();
+        own_messages.push(user.clone());
         self.active_chat_id = Some(chat_id.clone());
         self.messages.push(user);
         self.messages.push(StoredMessage { id: assistant_id.clone(), chat_id: chat_id.clone(), role: "assistant".into(), content: String::new(), timestamp: now_ms(), meta_json: None });
@@ -249,11 +279,16 @@ impl AiHub {
             schema_context: self.catalog.clone(),
             history,
             prompt: trimmed,
+            ask_user: true,
         };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<AgentEvent>();
         let run = rexa_core::runtime::spawn(agent::run_chat(req, tx, cancel.clone()));
         self._task = Some(cx.spawn(async move |this, cx| {
+            let mut streamed = String::new();
             while let Some(ev) = rx.next().await {
+                if let AgentEvent::Delta(t) = &ev {
+                    streamed.push_str(t);
+                }
                 let alive = this
                     .update(cx, |this, cx| {
                         if this.active_chat_id.as_deref() != Some(chat_id.as_str()) {
@@ -282,22 +317,18 @@ impl AiHub {
                 this.last_elapsed = this.sending_since.take().map(|s| s.elapsed());
                 this.cancel = None;
                 let stopped = cancel.load(Ordering::Relaxed);
-                if let Some(m) = this.messages.iter_mut().find(|m| m.id == assistant_id) {
-                    match &result {
-                        Ok(text) if !stopped && !text.is_empty() => m.content = text.clone(),
-                        Ok(_) if stopped && m.content.is_empty() => m.content = "Stopped.".into(),
-                        Ok(_) => {}
-                        Err(e) if !stopped => m.content = format!("{e:#}"),
-                        Err(_) => {
-                            if m.content.is_empty() {
-                                m.content = "Stopped.".into();
-                            }
-                        }
-                    }
-                }
+                let content = final_assistant_content(&result, stopped, streamed);
                 if this.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+                    if let Some(m) = this.messages.iter_mut().find(|m| m.id == assistant_id) {
+                        m.content = content;
+                    }
                     let msgs = this.messages.clone();
                     this.persist(&chat_id, &msgs);
+                } else {
+                    // The user switched chats mid-reply: save this request's
+                    // own conversation under its chat.
+                    own_messages.push(StoredMessage { id: assistant_id.clone(), chat_id: chat_id.clone(), role: "assistant".into(), content, timestamp: now_ms(), meta_json: None });
+                    this.persist(&chat_id, &own_messages);
                 }
                 this.pending_approval = None;
                 this.chats = chat_store::list_chats(this.connection_id);
@@ -310,6 +341,8 @@ impl AiHub {
     }
 
     /// `stopGeneration`.
+    ///
+    /// The request's final callback still runs and saves its messages.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
@@ -378,5 +411,19 @@ impl AiHub {
             rexa_ui::toast::error(format!("{e:#}"), cx);
         }
         self.reload_settings(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_content() {
+        assert_eq!(final_assistant_content(&Ok("full".into()), false, "fu".into()), "full");
+        assert_eq!(final_assistant_content(&Ok(String::new()), true, String::new()), "Stopped.");
+        assert_eq!(final_assistant_content(&Ok("x".into()), true, "partial".into()), "partial");
+        assert_eq!(final_assistant_content(&Err(anyhow::anyhow!("boom")), false, String::new()), "boom");
+        assert_eq!(final_assistant_content(&Err(anyhow::anyhow!("boom")), true, "p".into()), "p");
     }
 }

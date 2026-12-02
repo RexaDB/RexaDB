@@ -7,7 +7,7 @@
 use crate::cli_path::local_cli_path;
 use crate::harness_clients::{acp_mcp_server, acp_session_update, parse_line_all, spawn_spec, HarnessSpawnOptions};
 use crate::provider_types::AgentStreamEvent;
-use crate::sandbox_cwd::sandbox_process_env;
+use crate::sandbox_cwd::{ensure_private_sandbox, sandbox_process_env, SecretDir};
 use anyhow::{anyhow, Result};
 use futures::channel::mpsc::UnboundedSender;
 use serde_json::{json, Value};
@@ -16,16 +16,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::watch;
-
-fn write_private(path: &std::path::Path, body: &str) -> std::io::Result<()> {
-    std::fs::write(path, body)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
 
 /// SIGTERM, then SIGKILL after 2 s (`stop()` of run-harness.ts).
 async fn terminate(child: &mut Child) {
@@ -53,11 +43,22 @@ fn resolve_program(program: &str) -> std::path::PathBuf {
     local_cli_path().split(sep).map(|d| std::path::Path::new(d).join(program)).find(|p| p.is_file()).unwrap_or_else(|| program.into())
 }
 
-fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool)> {
+/// Returns the child, whether it is interactive, and the per-run secret dir
+/// (kept alive until the run ends, then removed).
+fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool, Option<SecretDir>)> {
+    ensure_private_sandbox(&opts.cwd)?;
+    let mut opts = opts.clone();
+    let secrets = if opts.mcp.is_some() {
+        let dir = SecretDir::create(&opts.cwd)?;
+        opts.config_dir = Some(dir.path().to_path_buf());
+        Some(dir)
+    } else {
+        None
+    };
+    let opts = &opts;
     let spec = spawn_spec(provider, opts)?;
-    std::fs::create_dir_all(&opts.cwd)?;
     for (path, body) in &spec.files {
-        write_private(path, body)?;
+        SecretDir::write(path, body)?;
     }
     let mut cmd = tokio::process::Command::new(resolve_program(&spec.program));
     cmd.args(&spec.args)
@@ -70,7 +71,7 @@ fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool)> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let child = cmd.spawn().map_err(|e| anyhow!("{}: {e}", spec.program))?;
-    Ok((child, spec.interactive))
+    Ok((child, spec.interactive, secrets))
 }
 
 /// Run one harness turn to completion, forwarding events. Mirrors the route's
@@ -80,7 +81,8 @@ pub async fn run_harness(provider: &str, opts: HarnessSpawnOptions, tx: Unbounde
     let emit = |e: AgentStreamEvent| {
         tx.unbounded_send(e).ok();
     };
-    let (mut child, interactive) = match spawn(provider, &opts) {
+    // `_secrets` deletes the MCP config files when this function returns.
+    let (mut child, interactive, _secrets) = match spawn(provider, &opts) {
         Ok(c) => c,
         Err(e) => {
             emit(AgentStreamEvent::error(format!("{e:#}")));

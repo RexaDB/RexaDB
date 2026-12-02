@@ -54,6 +54,10 @@ pub fn ensure_read_only_sql(query: &str) -> Result<()> {
     const MUTATING: &[&str] = &[
         "insert", "update", "delete", "merge", "drop", "alter", "create", "truncate", "grant", "revoke", "comment", "vacuum", "analyze",
         "refresh", "reindex", "call", "do", "copy",
+        // Not in the original's list: `SELECT … INTO new_table` (Postgres /
+        // SQL Server) and `SELECT … INTO OUTFILE` (MySQL) write despite the
+        // SELECT prefix.
+        "into",
     ];
     if contains_word(normalized, MUTATING).is_some() {
         bail!("Potentially mutating SQL was rejected.");
@@ -69,12 +73,71 @@ pub fn is_read_only_redis(command: &str) -> bool {
     READ_ONLY_REDIS_COMMANDS.contains(&name.as_str())
 }
 
-/// The Mongo write heuristic of db-tools-core.ts `runSql`.
+/// Reject SQL that holds more than one statement. The read-only paths run a
+/// single statement inside an engine read-only transaction; a second statement
+/// could `COMMIT` that transaction and then write.
+pub fn ensure_single_statement(query: &str, dialect: rexa_drivers::Dialect) -> Result<()> {
+    if rexa_drivers::split::split_statements(query, dialect).len() > 1 {
+        bail!("Only a single read-only statement is allowed.");
+    }
+    Ok(())
+}
+
+/// Mongo operations the read-only paths accept (rexa_drivers' Mongo parser
+/// names, lowercased). Everything else (`insertOne`, `deleteMany`,
+/// `dropCollection`, `cloneCollection`, …) can write.
+const READ_ONLY_MONGO_OPERATIONS: &[&str] = &["find", "findone", "count", "countdocuments", "aggregate", "listdatabases", "listcollections"];
+
+/// Aggregation stages that write their output to a collection.
+fn mongo_text_has_write_stage(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["$out", "$merge"].iter().any(|stage| {
+        lower.match_indices(stage).any(|(i, _)| lower[i + stage.len()..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_')))
+    })
+}
+
+/// Allow-list check for a Mongo query in either form the driver accepts
+/// (JSON command or shell syntax): only find / findOne / count / aggregate
+/// without `$out`/`$merge`, and the list commands. Fails closed on anything
+/// it cannot classify. The original gated this with a keyword regex, which
+/// missed `dropCollection` / `cloneCollection` and was skipped entirely by
+/// the chat `run_readonly_query` tool.
+pub fn ensure_read_only_mongo(query: &str) -> Result<()> {
+    const DENIED: &str = "Only read-only Mongo operations are allowed (find, findOne, count, aggregate without $out/$merge).";
+    let t = query.trim();
+    if t.is_empty() {
+        return Ok(()); // listCollections
+    }
+    let operation = match serde_json::from_str::<Value>(t) {
+        Ok(Value::Object(o)) => o.get("operation").and_then(Value::as_str).unwrap_or("find").to_ascii_lowercase(),
+        Ok(_) => bail!("Mongo command JSON must be an object."),
+        Err(_) => {
+            let shell = t.trim_end_matches(';').trim();
+            let lower = shell.to_ascii_lowercase();
+            let words: Vec<&str> = lower.split_whitespace().collect();
+            match words.as_slice() {
+                ["show", "db" | "dbs"] => "listdatabases".into(),
+                ["show", "collection" | "collections"] | ["use", _] => "listcollections".into(),
+                _ => {
+                    // `db.<collection>.<method>(`
+                    let rest = shell.strip_prefix("db.").ok_or_else(|| anyhow::anyhow!(DENIED))?;
+                    let dot = rest.find('.').ok_or_else(|| anyhow::anyhow!(DENIED))?;
+                    let after = &rest[dot + 1..];
+                    let paren = after.find('(').ok_or_else(|| anyhow::anyhow!(DENIED))?;
+                    after[..paren].to_ascii_lowercase()
+                }
+            }
+        }
+    };
+    if !READ_ONLY_MONGO_OPERATIONS.contains(&operation.as_str()) || (operation == "aggregate" && mongo_text_has_write_stage(t)) {
+        bail!(DENIED);
+    }
+    Ok(())
+}
+
+/// The Mongo write gate of db-tools-core.ts `runSql` (now an allow-list).
 pub fn looks_like_mongo_write(query: &str) -> bool {
-    contains_word(query, &["insert", "update", "delete", "drop", "create", "replace"]).is_some()
-        || ["insertone", "insertmany", "updateone", "updatemany", "deleteone", "deletemany", "replaceone"]
-            .iter()
-            .any(|w| query.to_ascii_lowercase().contains(w))
+    ensure_read_only_mongo(query).is_err()
 }
 
 /// `quoteIdentifier`.
@@ -131,5 +194,41 @@ mod tests {
         assert!(!is_write_sql_for_audit("select 1"));
         assert!(looks_like_mongo_write("db.users.insertOne({})"));
         assert_eq!(db_capabilities("redis")["querySyntax"], "redis-command");
+    }
+
+    #[test]
+    fn select_into_is_rejected() {
+        assert!(ensure_read_only_sql("SELECT * INTO customers_copy FROM customers").is_err());
+        assert!(ensure_read_only_sql("select * from t into outfile '/tmp/x'").is_err());
+        assert!(ensure_read_only_sql("select interval_col from t").is_ok());
+    }
+
+    #[test]
+    fn single_statement() {
+        use rexa_drivers::Dialect;
+        assert!(ensure_single_statement("select 1;", Dialect::Postgres).is_ok());
+        assert!(ensure_single_statement("select ';'", Dialect::Postgres).is_ok());
+        assert!(ensure_single_statement("select 1; commit; select 2", Dialect::Postgres).is_err());
+    }
+
+    #[test]
+    fn mongo_allow_list() {
+        assert!(ensure_read_only_mongo("").is_ok());
+        assert!(ensure_read_only_mongo("db.users.find({}).limit(10)").is_ok());
+        assert!(ensure_read_only_mongo("db.users.findOne({\"a\": 1})").is_ok());
+        assert!(ensure_read_only_mongo("db.users.countDocuments({})").is_ok());
+        assert!(ensure_read_only_mongo("show collections").is_ok());
+        assert!(ensure_read_only_mongo(r#"{"collection":"users","filter":{}}"#).is_ok());
+        assert!(ensure_read_only_mongo(r#"{"collection":"users","operation":"aggregate","pipeline":[{"$match":{}}]}"#).is_ok());
+        assert!(ensure_read_only_mongo("db.users.insertOne({})").is_err());
+        assert!(ensure_read_only_mongo("db.users.deleteMany({})").is_err());
+        assert!(ensure_read_only_mongo(r#"{"collection":"users","operation":"dropCollection"}"#).is_err());
+        assert!(ensure_read_only_mongo(r#"{"collection":"users","operation":"cloneCollection","targetCollection":"x"}"#).is_err());
+        assert!(ensure_read_only_mongo(r#"{"collection":"u","operation":"aggregate","pipeline":[{"$out":"x"}]}"#).is_err());
+        assert!(ensure_read_only_mongo("db.u.aggregate([{$merge: {into: 'x'}}])").is_err());
+        assert!(ensure_read_only_mongo("db.u.aggregate([{$match: {}}])").is_ok());
+        assert!(ensure_read_only_mongo("[1]").is_err());
+        assert!(ensure_read_only_mongo("drop everything").is_err());
+        assert!(looks_like_mongo_write(r#"{"collection":"users","operation":"dropCollection"}"#));
     }
 }
