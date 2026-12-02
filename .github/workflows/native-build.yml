@@ -58,6 +58,46 @@ jobs:
         shell: bash
         run: cd native && cargo test --workspace
 
+      # ---------- JDBC bridge (bridge.jar + jlinked JRE), as build.yml does ----------
+      # Not checked in; every package below ships it next to the binary.
+      - name: Build Java bridge (Docker)
+        if: runner.os == 'Linux'
+        run: bash resources/java-bridge/build.sh --docker
+
+      - uses: actions/setup-java@v4
+        if: runner.os != 'Linux'
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build Java bridge
+        if: runner.os != 'Linux'
+        shell: bash
+        run: bash resources/java-bridge/build.sh
+
+      - name: Verify Java bridge resources
+        shell: bash
+        run: |
+          JAR="resources/java-bridge/dist/bridge.jar"
+          JRE="resources/java-bridge/dist/jre"
+          JAVA_BIN="$JRE/bin/java"; [ "$RUNNER_OS" = "Windows" ] && JAVA_BIN="$JRE/bin/java.exe"
+          if [ ! -f "$JAVA_BIN" ] && [ -n "$JAVA_HOME" ] && [ -d "$JAVA_HOME/jmods" ]; then
+            echo "JRE missing; running jlink with $JAVA_HOME/jmods"
+            rm -rf "$JRE"
+            jlink --module-path "$JAVA_HOME/jmods" \
+              --add-modules java.base,java.sql,jdk.crypto.ec,java.management \
+              --output "$JRE" \
+              --strip-debug --compress=2 --no-header-files --no-man-pages
+          fi
+          for f in "$JAR" "$JAVA_BIN" "$JRE/lib/modules"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing JDBC bridge resource: $f"
+              ls -la resources/java-bridge/dist/ 2>/dev/null || true
+              exit 1
+            fi
+            echo "found $f ($(wc -c < "$f") bytes)"
+          done
+
       # ---------- macOS: signed .app, DMG, updater bundle ----------
       - name: Import Apple signing certificate
         if: runner.os == 'macOS'
@@ -103,7 +143,9 @@ jobs:
           VERSION=$(node -p "require('../src-tauri/tauri.conf.json').version")
           mkdir -p dist/windows/RexaDB
           cp target/release/rexadb.exe dist/windows/RexaDB/RexaDB.exe
-          [ -f ../resources/java-bridge/dist/bridge.jar ] && cp ../resources/java-bridge/dist/bridge.jar dist/windows/RexaDB/ || true
+          # jdbc.rs looks for bridge.jar and jre/ next to the executable.
+          cp ../resources/java-bridge/dist/bridge.jar dist/windows/RexaDB/
+          cp -a ../resources/java-bridge/dist/jre dist/windows/RexaDB/jre
           cd dist/windows && 7z a "RexaDB_${VERSION}_x64-portable.zip" RexaDB
 
       - uses: actions/upload-artifact@v4
