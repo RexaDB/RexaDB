@@ -63,6 +63,8 @@ pub struct MonacoSqlInput {
     pub font_size: f32,
     pub font_family: SharedString,
     pub placeholder: SharedString,
+    /// Placeholder last pushed into the editor state (drawn by the editor on line 1).
+    applied_placeholder: SharedString,
     pub read_only: bool,
     pub slash_ai_trigger: bool,
     pub schema: Rc<RefCell<Vec<SchemaEntry>>>,
@@ -139,6 +141,7 @@ impl MonacoSqlInput {
             // Monaco's default font on macOS: Menlo.
             font_family: font_family.map(SharedString::from).unwrap_or_else(|| MONO.into()),
             placeholder: SharedString::default(),
+            applied_placeholder: SharedString::default(),
             read_only: false,
             slash_ai_trigger: true,
             schema,
@@ -198,7 +201,14 @@ impl MonacoSqlInput {
 }
 
 impl Render for MonacoSqlInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The editor draws its own placeholder exactly where line 1's text starts
+        // (Monaco's placeholder widget), instead of a separately positioned overlay.
+        if self.applied_placeholder != self.placeholder {
+            self.applied_placeholder = self.placeholder.clone();
+            let p = self.placeholder.clone();
+            self.state.update(cx, |s, cx| s.set_placeholder(p, window, cx));
+        }
         let t = cx.tokens().clone();
         let theme = self.theme.borrow().clone();
         let dark = theme.base.is_dark();
@@ -329,25 +339,6 @@ impl Render for MonacoSqlInput {
                         // digits + 6px, so pull the gutter left to land the text there.
                         paddings: gpui::Edges { top: px(16.), bottom: px(16.), left: px(-10.), right: px(0.) },
                     })
-                    .when(empty && !self.placeholder.is_empty(), |el| {
-                        // pointer-events-none absolute inset-y-0 left-[12px] right-0 z-10 px-4 py-4
-                        // font-mono text-sm leading-[21px] text-muted-foreground/45
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(px(12.))
-                                .right_0()
-                                .px_4()
-                                .py_4()
-                                .font_family(MONO)
-                                .text_size(px(14.))
-                                .line_height(px(21.))
-                                .text_color(with_alpha(t.muted_foreground, 0.45))
-                                .child(self.placeholder.clone()),
-                        )
-                    }),
             )
             .child(
                 // h-5 text-xs font-mono px-2 flex items-center justify-between

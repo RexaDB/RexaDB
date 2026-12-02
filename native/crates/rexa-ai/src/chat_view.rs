@@ -1402,7 +1402,22 @@ impl AiChat {
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 .child(Icon::new(IconName::ArrowUp).size(px(16.)))
         };
-        let input = div().flex_1().min_w_0().min_h_7().px_1().py(px(5.)).text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(Textarea::new(&self.draft).appearance(false).disabled(disabled).w_full().text_size(px(13.)).line_height(px(18.)));
+        let input = div().flex_1().min_w_0().min_h_7().flex().items_center().px_1().text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(
+            // gpui-component's editor insets its text ~12px; Monaco-less textarea in the
+            // original starts at px-1. Single-line state is `min-h-7` (28px) tall.
+            Textarea::new(&self.draft)
+                .appearance(false)
+                .disabled(disabled)
+                .flex_1()
+                .min_w_0()
+                .ml(px(-12.))
+                // Its text sits ~3.5px below the row centre; nudge to match py-[5px].
+                .relative()
+                .top(px(-3.5))
+                .when(!wide, |t| t.h(px(28.)))
+                .text_size(px(13.))
+                .line_height(px(18.)),
+        );
         let attachments = (!self.attachments.is_empty()).then(|| {
             div().flex().flex_wrap().gap(px(6.)).pt(px(2.)).px_1().children(self.attachments.iter().enumerate().map(|(i, f)| {
                 div()

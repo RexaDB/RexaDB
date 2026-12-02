@@ -113,7 +113,9 @@ impl Studio {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .map(|d| if vertical { d.w(px(6.)).h_full().cursor(CursorStyle::ResizeLeftRight) } else { d.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown) })
+            // Vertical sashes stretch to their flex row (a percentage height inside an
+            // auto-height wrapper resolves to 0 in taffy, leaving nothing to grab).
+            .map(|d| if vertical { d.w(px(6.)).cursor(CursorStyle::ResizeLeftRight) } else { d.h(px(6.)).w_full().cursor(CursorStyle::ResizeUpDown) })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {

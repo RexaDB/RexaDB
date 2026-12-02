@@ -172,7 +172,7 @@ impl Studio {
         div()
             .flex()
             .flex_shrink_0()
-            .child(div().mt_10().child(self.resize_handle(key, target, true, cx)))
+            .child(div().mt_10().flex().child(self.resize_handle(key, target, true, cx)))
             .child(
                 div()
                     .relative()
@@ -247,7 +247,7 @@ impl Studio {
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .child(div().mt_10().child(self.resize_handle("sheet-dock", Target::Sheet, true, cx)))
+                    .child(div().mt_10().flex().child(self.resize_handle("sheet-dock", Target::Sheet, true, cx)))
                     .child(
                         div()
                             .relative()
