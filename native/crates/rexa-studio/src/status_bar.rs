@@ -47,7 +47,8 @@ impl Studio {
         // pendingActions (the review queue) count as "pending" (amber, opens the review
         // sheet); dirty tabs alone are "unsaved" (sky), as in modern-status-bar.tsx.
         let dirty = self.tabs.iter().filter(|t| t.is_dirty()).count();
-        let total_pending = rexa_core::review::actions(cx).len();
+        let connection_id = self.connection_id;
+        let total_pending = rexa_core::review::actions_for(connection_id, cx).len();
 
         let pending = if total_pending > 0 {
             let (amber, amber_hover) = if t.dark { (tw("amber-400"), tw("amber-300")) } else { (tw("amber-600"), tw("amber-500")) };
@@ -55,7 +56,7 @@ impl Studio {
                 .cursor_pointer()
                 .text_color(amber)
                 .hover(move |s| s.text_color(amber_hover))
-                .on_click(|_, _, cx| rexa_core::review::set_open(true, cx))
+                .on_click(move |_, _, cx| rexa_core::review::set_open_for(connection_id, true, cx))
                 .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(tw("amber-500")))
                 .child(format!("{total_pending} pending"))
         } else if dirty > 0 {

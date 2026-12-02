@@ -11,13 +11,16 @@ use rexa_ui::{with_alpha, ActiveTokens, Badge, BadgeVariant, Button, ButtonSize,
 
 impl Studio {
     fn commit_review(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else { return };
-        let actions = review::actions(cx);
+        let connection_id = self.connection_id;
+        // Bind the commit to the session of the connection that queued the actions.
+        let Some(session) = self.session.clone().filter(|s| s.connection.id == connection_id) else { return };
+        let actions = review::actions_for(connection_id, cx);
         if actions.is_empty() || self.review_committing {
             return;
         }
         self.review_committing = true;
         cx.notify();
+        let committed: Vec<u64> = actions.iter().map(|a| a.id).collect();
         let statements: Vec<String> = actions.iter().map(|a| a.sql.trim().trim_end_matches(';').to_string()).collect();
         let driver = session.driver.clone();
         let task = rexa_core::runtime::spawn(async move { driver.transaction(&statements).await });
@@ -27,8 +30,8 @@ impl Studio {
                 this.review_committing = false;
                 match result {
                     Ok(_) => {
-                        review::clear(cx);
-                        review::set_open(false, cx);
+                        review::remove_for(connection_id, &committed, cx);
+                        review::set_open_for(connection_id, false, cx);
                         Toast::success("Changes committed successfully").show(cx);
                         rexa_core::emit_studio(rexa_core::StudioEvent::SchemaChanged, cx);
                     }
@@ -44,11 +47,12 @@ impl Studio {
     }
 
     pub(crate) fn render_review_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !review::is_open(cx) {
+        let connection_id = self.connection_id;
+        if !review::is_open_for(connection_id, cx) {
             return None;
         }
         let t = cx.tokens().clone();
-        let actions = review::actions(cx);
+        let actions = review::actions_for(connection_id, cx);
         let total = actions.len();
         let mut groups: Vec<(String, Vec<review::ReviewAction>)> = Vec::new();
         for a in actions {
@@ -91,7 +95,7 @@ impl Studio {
                                             .justify_between()
                                             .gap_2()
                                             .child(div().flex_1().text_color(t.muted_foreground).child(a.description.clone()))
-                                            .child(Button::new(("review-rm", id as usize)).ghost().size(ButtonSize::IconXs).icon(IconName::X).on_click(move |_, _, cx| review::remove(id, cx))),
+                                            .child(Button::new(("review-rm", id as usize)).ghost().size(ButtonSize::IconXs).icon(IconName::X).on_click(move |_, _, cx| review::remove_for(connection_id, &[id], cx))),
                                     )
                                     .child(div().p_1().rounded(px(4.)).bg(with_alpha(t.background, 0.5)).font_family(rexa_ui::MONO).text_size(px(10.)).child(a.sql.clone()))
                             }))
@@ -112,7 +116,7 @@ impl Studio {
             .pl_3()
             .pr_2()
             .child(div().tw_text_xs().text_color(t.muted_foreground).child(format!("{total} pending change{}", if total != 1 { "s" } else { "" })))
-            .child(Button::new("review-close").ghost().size(ButtonSize::IconSm).icon(IconName::X).on_click(|_, _, cx| review::set_open(false, cx)));
+            .child(Button::new("review-close").ghost().size(ButtonSize::IconSm).icon(IconName::X).on_click(move |_, _, cx| review::set_open_for(connection_id, false, cx)));
         let footer = div()
             .flex()
             .justify_end()
@@ -121,7 +125,7 @@ impl Studio {
             .border_color(t.border)
             .px_3()
             .py_2()
-            .child(Button::new("review-clear").outline().size(ButtonSize::Sm).icon(IconName::Trash).label("Clear All").disabled(total == 0 || committing).on_click(|_, _, cx| review::clear(cx)))
+            .child(Button::new("review-clear").outline().size(ButtonSize::Sm).icon(IconName::Trash).label("Clear All").disabled(total == 0 || committing).on_click(move |_, _, cx| review::clear_for(connection_id, cx)))
             .child(
                 Button::new("review-commit")
                     .size(ButtonSize::Sm)
