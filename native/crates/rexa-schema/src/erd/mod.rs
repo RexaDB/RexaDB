@@ -1257,7 +1257,11 @@ impl SchemaDiagram {
             .child(self.controls(cx))
             .child(self.legend(cx))
             .child(self.panel(extras, cx))
-            .children(if self.session.is_some() { crate::fk_sheet::render(self, cx) } else { None })
+            .map(|d| {
+                let open = self.session.is_some() && self.fk_sheet.is_some();
+                rexa_ui::sheet_dock::sync(cx, open, 448., |this, _, cx| crate::fk_sheet::render(this, cx));
+                d
+            })
             .into_any_element()
     }
 }

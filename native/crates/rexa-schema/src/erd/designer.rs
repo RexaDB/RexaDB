@@ -1042,7 +1042,9 @@ impl Render for ErdDesignerView {
         let Some(diagram) = self.diagram.clone() else {
             return div().size_full().flex().items_center().justify_center().bg(t.studio_bg).tw_text_sm().text_color(t.muted_foreground).child("ERD project not found. It may have been deleted.").into_any_element();
         };
-        div().size_full().relative().flex().flex_col().min_h_0().child(div().flex_1().min_h_0().child(diagram)).children(self.render_sheet(cx)).into_any_element()
+        let open = self.render_sheet(cx).is_some();
+        rexa_ui::sheet_dock::sync(cx, open, 420., |this, _, cx| this.render_sheet(cx));
+        div().size_full().relative().flex().flex_col().min_h_0().child(div().flex_1().min_h_0().child(diagram)).into_any_element()
     }
 }
 

@@ -17,11 +17,12 @@ pub struct TextInput {
     disabled: bool,
     xs: bool,
     center: bool,
+    bg: Option<gpui::Hsla>,
 }
 
 impl TextInput {
     pub fn new(state: &Entity<InputState>) -> Self {
-        Self { state: state.clone(), height: 32., prefix: None, suffix: None, disabled: false, xs: false, center: false }
+        Self { state: state.clone(), height: 32., prefix: None, suffix: None, disabled: false, xs: false, center: false, bg: None }
     }
     pub fn h(mut self, height: f32) -> Self {
         self.height = height;
@@ -37,6 +38,11 @@ impl TextInput {
     }
     pub fn disabled(mut self, d: bool) -> Self {
         self.disabled = d;
+        self
+    }
+    /// Fill override (e.g. `bg-secondary/30`).
+    pub fn bg(mut self, c: gpui::Hsla) -> Self {
+        self.bg = Some(c);
         self
     }
     /// `text-center`.
@@ -66,7 +72,9 @@ impl RenderOnce for TextInput {
             .tw_rounded_lg()
             .border_1()
             .border_color(if focused { t.border } else { t.input })
-            .bg(if self.disabled {
+            .bg(if let Some(bg) = self.bg {
+                bg
+            } else if self.disabled {
                 with_alpha(t.input, if t.dark { 0.8 } else { 0.5 })
             } else if t.dark {
                 with_alpha(t.input, 0.3)

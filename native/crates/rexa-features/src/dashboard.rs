@@ -1862,18 +1862,11 @@ impl Dashboard {
         Some(
             div()
                 .id("set-widget-sheet")
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .w(px(420.))
+                .size_full()
                 .flex()
                 .flex_col()
                 .bg(t.background)
                 .text_color(t.foreground)
-                .border_l_1()
-                .border_color(t.border)
-                .shadow(rexa_ui::popup::shadow_lg())
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -2205,7 +2198,9 @@ impl Render for Dashboard {
             inner = inner.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_2().border_color(tw("blue-500")).bg(with_alpha(tw("blue-500"), 0.1)));
         }
 
-        let sheet = self.render_config(cx);
+        let open = self.render_config(cx).is_some();
+        rexa_ui::sheet_dock::sync(cx, open, 420., |this, _, cx| this.render_config(cx));
+        let sheet: Option<AnyElement> = None;
         div()
             .relative()
             .size_full()

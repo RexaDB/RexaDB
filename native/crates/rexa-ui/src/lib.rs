@@ -31,6 +31,7 @@ pub mod tracked_text;
 pub mod tw;
 pub mod user_avatar_dropdown;
 pub mod nav_user;
+pub mod sheet_dock;
 pub use nav_user::{NavUser, NavUserActions};
 
 pub use badge::{Badge, BadgeVariant};

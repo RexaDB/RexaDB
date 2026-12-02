@@ -544,7 +544,9 @@ impl Render for FunctionsList {
             }
             filters = filters.child(self.filter_menu("fn-f-sec", "Security", opts, |v| &mut v.security_filter, self.security_filter.clone(), cx));
         }
-        let sheet = self.viewer_sheet(cx);
+        let open = self.viewer_sheet(cx).is_some();
+        rexa_ui::sheet_dock::sync(cx, open, 768., |this, _, cx| this.viewer_sheet(cx));
+        let sheet: Option<AnyElement> = None;
         let header = div()
             .flex_shrink_0()
             .p_8()

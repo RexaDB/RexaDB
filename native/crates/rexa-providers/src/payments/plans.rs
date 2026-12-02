@@ -1578,7 +1578,14 @@ impl Render for PlansView {
                 cx.stop_propagation();
             }))
             .child(div().flex_1().min_w_0().h_full().child(main))
-            .children(self.render_sheet(cx))
+            .map(|d| {
+                let width = match &self.sheet {
+                    Some(SheetKind::Product { .. }) => if self.preview_open { 840. } else { 600. },
+                    _ => 480.,
+                };
+                rexa_ui::sheet_dock::sync(cx, self.sheet.is_some(), width, |this, _, cx| this.render_sheet(cx));
+                d
+            })
             .into_any_element()
     }
 }

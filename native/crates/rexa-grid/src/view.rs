@@ -1588,7 +1588,16 @@ impl Render for TableEditor {
                 d.bg(rexa_ui::with_alpha(rexa_ui::tw("blue-500"), 0.4))
             }))
             .child(self.render_grid_area(window, cx))
-            .children(self.render_sheet(window, cx))
+            .map(|d| {
+                // `StudioSheet contained`: docked beside the content card (SheetDockContext).
+                let width = match &self.sheet {
+                    Some(SheetKind::EditCell { .. }) => 800.,
+                    Some(SheetKind::FkSelect(_)) => 768.,
+                    _ => 420.,
+                };
+                rexa_ui::sheet_dock::sync(cx, self.sheet.is_some(), width, |this, window, cx| this.render_sheet(window, cx));
+                d
+            })
             .children(self.render_fk_preview(window, cx))
     }
 }

@@ -20,6 +20,8 @@ pub enum Target {
     Threads,
     /// Bottom SQL panel: 120…600, grows upward.
     Panel,
+    /// Docked contained sheet (SheetDockContext): 320…900, grows to the left.
+    Sheet,
     /// Split pane ratio; `extent` is the split's size along the axis.
     Split { id: String, vertical: bool, extent: f32 },
 }
@@ -39,6 +41,7 @@ impl Studio {
             Target::SqlSheet => self.sql_sheet_width,
             Target::Threads => self.threads_width,
             Target::Panel => self.panel_height,
+            Target::Sheet => self.sheet_width.or_else(|| rexa_ui::sheet_dock::current(cx).map(|(_, w)| w)).unwrap_or(420.),
             Target::Split { id, .. } => split_ratio(&self.split.root, id).unwrap_or(0.5),
         };
         self.resize = Some(Drag { target, start, start_value });
@@ -60,6 +63,7 @@ impl Studio {
             Target::SqlSheet => self.sql_sheet_width = (drag.start_value - dx).clamp(360., 800.),
             Target::Threads => self.threads_width = (drag.start_value - dx).clamp(220., 500.),
             Target::Panel => self.panel_height = (drag.start_value - dy).clamp(120., 600.),
+            Target::Sheet => self.sheet_width = Some((drag.start_value - dx).clamp(320., 900.)),
             Target::Split { id, vertical, extent } => {
                 let delta = if vertical { dx } else { dy };
                 let ratio = (drag.start_value + delta / extent.max(1.)).clamp(0.15, 0.85);

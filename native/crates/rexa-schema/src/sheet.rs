@@ -175,16 +175,10 @@ impl RenderOnce for StudioSheet {
         });
         let inner = div().flex().flex_col().size_full().bg(t.background).text_color(t.foreground).tw_text_sm().child(header).child(body).children(footer);
         if self.contained {
+            // Docked via rexa_ui::sheet_dock: the dock card owns width, border, rounding.
             div()
                 .id(self.id)
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .w(px(self.width))
-                .border_l_1()
-                .border_color(t.border)
-                .shadow(rexa_ui::popup::shadow_lg())
+                .size_full()
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(inner)

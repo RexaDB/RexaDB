@@ -235,8 +235,37 @@ impl Studio {
         }
 
         // Studio-level review sheet (addReviewAction), contained over the main column.
-        let left_col = left_col.relative().children(self.render_review_sheet(cx));
+        // Studio-level review sheet (addReviewAction): docked like other contained sheets.
+        let review_open = self.render_review_sheet(cx).is_some();
+        rexa_ui::sheet_dock::sync(cx, review_open, 420., |this, _, cx| this.render_review_sheet(cx));
+        let left_col = left_col.relative();
         let mut inset = div().flex().flex_1().min_h_0().min_w_0().mr_2().when(!sidebar_open, |d| d.ml_1()).child(left_col);
+        // SheetDockContext: contained sheets dock here as their own card (+ resize gutter).
+        if let Some((view, w)) = rexa_ui::sheet_dock::current(cx) {
+            let w = self.sheet_width.unwrap_or(w);
+            inset = inset.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .child(div().mt_10().child(self.resize_handle("sheet-dock", Target::Sheet, true, cx)))
+                    .child(
+                        div()
+                            .relative()
+                            .mt_10()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .w(px(w))
+                            .overflow_hidden()
+                            .tw_rounded_lg()
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.background)
+                            .shadow_lg()
+                            .child(view),
+                    ),
+            );
+        }
         if self.sql_sheet_open {
             let w = self.sql_sheet_width;
             inset = inset.child(self.side_column("sql-sheet", Target::SqlSheet, w, window, cx));

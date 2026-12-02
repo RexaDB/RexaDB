@@ -162,37 +162,36 @@ impl TableEditor {
 
     fn sheet_shell(&self, title: AnyElement, body: AnyElement, footer: Option<AnyElement>, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
+        let _ = width; // the dock column (rexa_ui::sheet_dock) owns the width
+        // The dock card supplies `rounded-lg border bg-background`; this is the content.
         div()
             .id("contained-sheet")
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
-            .w(px(width))
+            .size_full()
             .flex()
             .flex_col()
             .bg(t.background)
             .text_color(t.foreground)
-            .border_l_1()
-            .border_color(t.border)
-            .shadow(rexa_ui::popup::shadow_lg())
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
+                // StudioSheetHeader: h-9 border-b p-1 pl-3 pr-10; close `absolute top-1 right-3`.
                 div()
                     .relative()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_2()
-                    .min_h_12()
+                    .gap_1()
+                    .h_9()
                     .border_b_1()
                     .border_color(t.border)
-                    .px_4()
+                    .p_1()
+                    .pl_3()
                     .pr_10()
+                    .tw_text_xs()
+                    .overflow_hidden()
                     .child(title)
                     .child(
-                        div().absolute().top(px(10.)).right_3().child(
+                        div().absolute().top_1().right_3().child(
                             Button::new("sheet-close").ghost().size(ButtonSize::IconSm).icon(IconName::X).on_click(cx.listener(|this, _, window, cx| {
                                 this.sheet = None;
                                 this.sheet_text = None;
@@ -210,12 +209,13 @@ impl TableEditor {
                     .items_center()
                     .justify_end()
                     .gap_2()
+                    // StudioSheetFooter: mt-auto min-h-9 border-t bg-background px-3 py-2.
                     .min_h_9()
                     .border_t_1()
                     .border_color(t.border)
-                    .bg(with_alpha(t.studio_bg, 0.95))
+                    .bg(t.background)
                     .px_3()
-                    .py(px(10.))
+                    .py_2()
                     .child(f)
             }))
             .into_any_element()
@@ -278,7 +278,8 @@ impl TableEditor {
                                     ),
                             )
                             .child(
-                                div().relative().font_family(rexa_ui::MONO).tw_text_xs().child(TextInput::new(input).h(40.)).when(c.is_nullable && empty, |d| {
+                                // `h-10 font-mono text-xs bg-secondary/30 border-border`.
+                                div().relative().font_family(rexa_ui::MONO).tw_text_xs().child(TextInput::new(input).h(40.).xs().bg(with_alpha(t.var_or("--secondary", t.muted), 0.3))).when(c.is_nullable && empty, |d| {
                                     d.child(div().absolute().right_3().top(px(12.)).tw_text_xs().italic().text_color(with_alpha(t.muted_foreground, 0.5)).child(""))
                                 }),
                             ),

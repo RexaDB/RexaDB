@@ -1109,8 +1109,9 @@ impl Render for RlsPoliciesList {
                 m
             });
         let filter_input = |state: &Entity<InputState>| div().flex_1().max_w(px(320.)).tw_text_xs().child(TextInput::new(state).h(28.).prefix(Icon::new(IconName::Search).size(px(14.)).text_color(with_alpha(t.muted_foreground, 0.4))));
-        let edit = self.edit_sheet(cx);
-        let add = self.add_sheet(cx);
+        let (edit_open, add_open) = (self.edit_sheet(cx).is_some(), self.add_sheet(cx).is_some());
+        rexa_ui::sheet_dock::sync(cx, edit_open || add_open, if add_open { 1020. } else { 720. }, |this, _, cx| this.add_sheet(cx).or_else(|| this.edit_sheet(cx)));
+        let (edit, add): (Option<AnyElement>, Option<AnyElement>) = (None, None);
         common::page(cx)
             .relative()
             .child(

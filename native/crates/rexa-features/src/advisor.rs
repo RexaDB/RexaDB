@@ -758,14 +758,11 @@ impl Advisor {
                     .child(Icon::new(IconName::X).size(px(16.))),
             );
         Some(
+            // Docked via rexa_ui::sheet_dock (the dock card owns width/border/rounding).
             div()
-                .w(px(420.))
-                .flex_shrink_0()
-                .h_full()
+                .size_full()
                 .flex()
                 .flex_col()
-                .border_l_1()
-                .border_color(t.border)
                 .bg(t.background)
                 .text_color(t.foreground)
                 .child(header)
@@ -822,7 +819,9 @@ impl Render for Advisor {
         let tabs = self.render_tabs(cx);
         let toolbar = self.render_toolbar(cx);
         let grid = self.render_grid(cx);
-        let sheet = self.render_sheet(cx);
+        let open = self.render_sheet(cx).is_some();
+        rexa_ui::sheet_dock::sync(cx, open, 420., |this, _, cx| this.render_sheet(cx));
+        let sheet: Option<AnyElement> = None;
         let error = self.error.clone().map(|e| {
             let red = tw("red-500");
             div()

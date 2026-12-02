@@ -11,6 +11,9 @@ use std::borrow::Cow;
 #[include = "brand/*"]
 #[include = "sonner/*"]
 #[include = "ui/*"]
+// lucide-react 0.577 (the old app's exact icon set), exported from node_modules;
+// overrides gpui-kit-assets' newer Lucide drawings of the same names.
+#[include = "icons/*"]
 struct Embedded;
 
 pub struct Assets;

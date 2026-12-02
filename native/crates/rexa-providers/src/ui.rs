@@ -121,14 +121,12 @@ pub fn studio_sheet(id: &'static str, title: impl Into<SharedString>, body: AnyE
 /// Contained studio sheet with an explicit width (product ~600, feature ~480).
 pub fn studio_sheet_w(id: &'static str, title: impl Into<SharedString>, width: f32, body: AnyElement, footer: Option<AnyElement>, on_close: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let t = cx.tokens();
+    // Docked (rexa_ui::sheet_dock): the dock card owns width, border and rounding.
+    let _ = width;
     div()
-        .w(px(width))
-        .flex_shrink_0()
-        .h_full()
+        .size_full()
         .flex()
         .flex_col()
-        .border_l_1()
-        .border_color(t.border)
         .bg(t.background)
         .child(
             div()

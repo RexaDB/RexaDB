@@ -1664,7 +1664,8 @@ impl Render for StorageBucketView {
                 .collect();
             div().flex().flex_col().children(rows).into_any_element()
         };
-        let preview = self.render_preview(cx);
+        rexa_ui::sheet_dock::sync(cx, self.selected.is_some(), 420., |this, _, cx| this.render_preview(cx));
+        let preview: Option<AnyElement> = None;
         div()
             .size_full()
             .flex()

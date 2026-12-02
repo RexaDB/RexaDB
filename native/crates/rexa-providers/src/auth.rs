@@ -1404,7 +1404,7 @@ impl AuthProvidersView {
         let title = config.as_ref().map(|c| c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Custom Provider".into());
         let w2 = w.clone();
         // Header copy: "Manage custom providers stored in auth.custom_oauth_providers."
-        Some(div().w(px(520.)).h_full().flex_shrink_0().child(ui::studio_sheet("auth-provider-sheet", title, div().child(div().px_6().pt_4().tw_text_xs().text_color(t.muted_foreground).child("Manage custom providers stored in auth.custom_oauth_providers.")).child(body).into_any_element(), Some(footer), move |_, cx| { w2.update(cx, |s, cx| { s.sheet = None; cx.notify(); }).ok(); }, cx)).into_any_element())
+        Some(div().size_full().child(ui::studio_sheet("auth-provider-sheet", title, div().child(div().px_6().pt_4().tw_text_xs().text_color(t.muted_foreground).child("Manage custom providers stored in auth.custom_oauth_providers.")).child(body).into_any_element(), Some(footer), move |_, cx| { w2.update(cx, |s, cx| { s.sheet = None; cx.notify(); }).ok(); }, cx)).into_any_element())
     }
 }
 
@@ -1504,7 +1504,8 @@ impl Render for AuthProvidersView {
                 }))
                 .into_any_element()
         };
-        let sheet = self.render_sheet(cx);
+        rexa_ui::sheet_dock::sync(cx, self.sheet.is_some(), 520., |this, _, cx| this.render_sheet(cx));
+        let sheet: Option<AnyElement> = None;
         div()
             .size_full()
             .flex()

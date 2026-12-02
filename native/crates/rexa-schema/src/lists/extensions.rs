@@ -348,7 +348,11 @@ impl Render for ExtensionsList {
             grid_rows(cards, cols)
         };
         let selected = self.selected.as_ref().and_then(|n| self.extensions.iter().find(|e| &e.name == n)).cloned();
-        let sheet = selected.map(|e| self.details(&e, cx));
+        rexa_ui::sheet_dock::sync(cx, selected.is_some(), 520., |this, _, cx| {
+            let e = this.selected.as_ref().and_then(|n| this.extensions.iter().find(|e| &e.name == n)).cloned()?;
+            Some(this.details(&e, cx))
+        });
+        let sheet: Option<AnyElement> = None;
         let bounds = self.grid_bounds.clone();
 
         div()

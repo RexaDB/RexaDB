@@ -133,6 +133,8 @@ pub struct Studio {
     pub sidebar_scroll: gpui::ScrollHandle,
     /// Sidebar sections supplied by feature crates (Registry::sidebar), built once per connection.
     pub sidebar_panels: std::collections::HashMap<String, gpui::AnyView>,
+    /// User-resized width of the docked contained sheet.
+    pub sheet_width: Option<f32>,
     /// Last painted bounds of header triggers (menus anchor to them, not the mouse).
     pub conn_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub layout_trigger: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
@@ -253,6 +255,7 @@ impl Studio {
             tables_scroll: Default::default(),
             sidebar_scroll: Default::default(),
             sidebar_panels: Default::default(),
+            sheet_width: None,
             conn_trigger: Default::default(),
             layout_trigger: Default::default(),
             command_menu: None,
@@ -508,6 +511,10 @@ impl Studio {
 
     /// switchTab
     pub fn switch_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Contained sheets belong to their tab: switching tabs undocks them.
+        if self.active_tab_id.as_deref() != Some(id) {
+            rexa_ui::sheet_dock::clear(cx);
+        }
         if !self.tabs.iter().any(|t| t.id == id) {
             return;
         }
