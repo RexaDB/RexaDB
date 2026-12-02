@@ -7,7 +7,7 @@ use super::PgCompatTarget;
 use anyhow::{bail, Result};
 use sqlparser::ast::{
     AlterColumnOperation, AlterTable, AlterTableOperation, CheckConstraint, ColumnDef, ColumnOption, CreateTable,
-    DataType, Expr, ForeignKeyConstraint, FunctionArguments, Ident, ObjectName, ObjectNamePart, ObjectType,
+    DataType, Expr, ForeignKeyConstraint, FunctionArguments, GeneratedExpressionMode, Ident, ObjectName, ObjectNamePart, ObjectType,
     PrimaryKeyConstraint, ReferentialAction, RenameTableNameKind, Statement, TableConstraint, TimezoneInfo,
     UniqueConstraint,
 };
@@ -164,22 +164,23 @@ fn render_default_expr(target: PgCompatTarget, expr: &Expr) -> String {
     }
 }
 
-fn render_column(target: PgCompatTarget, column: &ColumnDef) -> String {
+fn render_column(target: PgCompatTarget, column: &ColumnDef) -> Result<String> {
     let name = quote_ident_obj(target, &column.name);
     let data_type_name = data_type_raw_name(&column.data_type);
     let is_primary = column_has_primary_key(column);
 
-    if target == PgCompatTarget::Sqlite && is_primary && is_serial_type(&column.data_type) {
-        return format!("{name} INTEGER PRIMARY KEY AUTOINCREMENT");
-    }
-
-    let mut parts = vec![format!("{name} {}", map_type_name(target, &data_type_name))];
-    if is_primary {
-        parts.push("PRIMARY KEY".into());
-    }
-    if target == PgCompatTarget::Mysql && is_primary && is_serial_type(&column.data_type) {
-        parts.push("AUTO_INCREMENT".into());
-    }
+    let mut parts = if target == PgCompatTarget::Sqlite && is_primary && is_serial_type(&column.data_type) {
+        vec![format!("{name} INTEGER PRIMARY KEY AUTOINCREMENT")]
+    } else {
+        let mut parts = vec![format!("{name} {}", map_type_name(target, &data_type_name))];
+        if is_primary {
+            parts.push("PRIMARY KEY".into());
+        }
+        if target == PgCompatTarget::Mysql && is_primary && is_serial_type(&column.data_type) {
+            parts.push("AUTO_INCREMENT".into());
+        }
+        parts
+    };
     if column_has_not_null(column) {
         parts.push("NOT NULL".into());
     }
@@ -205,7 +206,45 @@ fn render_column(target: PgCompatTarget, column: &ColumnDef) -> String {
         clause.push_str(&referential_actions(fk.on_delete, fk.on_update));
         parts.push(clause);
     }
-    parts.join(" ")
+    // Every other option is either rendered or rejected — never silently
+    // dropped (native SQLite runs all DDL through this compiler).
+    for option in &column.options {
+        match &option.option {
+            ColumnOption::NotNull
+            | ColumnOption::Unique(_)
+            | ColumnOption::PrimaryKey(_)
+            | ColumnOption::Default(_)
+            | ColumnOption::ForeignKey(_) => {}
+            ColumnOption::Null => parts.push("NULL".into()),
+            ColumnOption::Check(check) => {
+                let expr = render_expr(target, &check.expr);
+                parts.push(format!("{}CHECK ({expr})", constraint_name_prefix(target, &check.name.clone().or_else(|| option.name.clone()))));
+            }
+            ColumnOption::Collation(collation) => parts.push(format!("COLLATE {collation}")),
+            ColumnOption::Generated {
+                generation_expr: Some(expr),
+                generation_expr_mode,
+                ..
+            } => {
+                let mode = match generation_expr_mode {
+                    Some(GeneratedExpressionMode::Virtual) => " VIRTUAL",
+                    Some(GeneratedExpressionMode::Stored) => " STORED",
+                    None => "",
+                };
+                parts.push(format!("GENERATED ALWAYS AS ({}){mode}", render_expr(target, expr)));
+            }
+            other => bail!("Unsupported column option for {}: {other}", target_name(target)),
+        }
+    }
+    Ok(parts.join(" "))
+}
+
+fn render_expr(target: PgCompatTarget, expr: &Expr) -> String {
+    if target == PgCompatTarget::Mysql {
+        expr.to_string().replace('"', "`")
+    } else {
+        expr.to_string()
+    }
 }
 
 fn referential_actions(on_delete: Option<ReferentialAction>, on_update: Option<ReferentialAction>) -> String {
@@ -221,11 +260,32 @@ fn referential_actions(on_delete: Option<ReferentialAction>, on_update: Option<R
 
 fn render_create_table(target: PgCompatTarget, stmt: &CreateTable) -> Result<String> {
     let table_name = quote_object_name(target, &stmt.name);
-    let mut rendered: Vec<String> = stmt.columns.iter().map(|c| render_column(target, c)).collect();
+    if stmt.like.is_some() || stmt.clone.is_some() || stmt.or_replace || stmt.inherits.is_some() || stmt.partition_of.is_some() {
+        bail!("This CREATE TABLE form is not supported for {}.", target_name(target));
+    }
+    let temporary = if stmt.temporary { "TEMPORARY " } else { "" };
+    let if_not_exists = if stmt.if_not_exists { "IF NOT EXISTS " } else { "" };
+    let head = format!("CREATE {temporary}TABLE {if_not_exists}{table_name}");
+    if let Some(query) = &stmt.query {
+        if !stmt.columns.is_empty() {
+            bail!("CREATE TABLE with a column list and AS query is not supported for {}.", target_name(target));
+        }
+        return Ok(format!("{head} AS {query}"));
+    }
+    let mut rendered = stmt.columns.iter().map(|c| render_column(target, c)).collect::<Result<Vec<_>>>()?;
     for constraint in &stmt.constraints {
         rendered.push(render_table_constraint(target, constraint)?);
     }
-    Ok(format!("CREATE TABLE {table_name} ({})", rendered.join(", ")))
+    let mut sql = format!("{head} ({})", rendered.join(", "));
+    let table_options = &stmt.sqlite_table_options.options;
+    if !table_options.is_empty() {
+        if target != PgCompatTarget::Sqlite {
+            bail!("SQLite table options are not supported for {}.", target_name(target));
+        }
+        sql.push(' ');
+        sql.push_str(&table_options.iter().map(|o| o.to_string()).collect::<Vec<_>>().join(", "));
+    }
+    Ok(sql)
 }
 
 fn index_column_ident(col: &sqlparser::ast::IndexColumn) -> Ident {
@@ -293,17 +353,10 @@ fn render_table_constraint(target: PgCompatTarget, constraint: &TableConstraint)
     }
 }
 
-fn render_added_column(target: PgCompatTarget, column: &ColumnDef) -> String {
-    let name = quote_ident_obj(target, &column.name);
-    let data_type = map_type_name(target, &data_type_raw_name(&column.data_type));
-    let mut parts = vec![format!("{name} {data_type}")];
-    if column_has_not_null(column) {
-        parts.push("NOT NULL".into());
-    }
-    if let Some(default) = column_default(column) {
-        parts.push(format!("DEFAULT {}", render_default_expr(target, default)));
-    }
-    parts.join(" ")
+/// `ADD COLUMN` renders the full column definition (UNIQUE, REFERENCES, CHECK, …):
+/// the target rejects what it can't add rather than the compiler dropping it.
+fn render_added_column(target: PgCompatTarget, column: &ColumnDef) -> Result<String> {
+    render_column(target, column)
 }
 
 fn render_alter_table(target: PgCompatTarget, stmt: &AlterTable) -> Result<String> {
@@ -315,7 +368,7 @@ fn render_alter_table(target: PgCompatTarget, stmt: &AlterTable) -> Result<Strin
     match op {
         AlterTableOperation::AddColumn { column_def, .. } => Ok(format!(
             "ALTER TABLE {table_name} ADD COLUMN {}",
-            render_added_column(target, column_def)
+            render_added_column(target, column_def)?
         )),
         AlterTableOperation::DropColumn { column_names, .. } => {
             if column_names.len() != 1 {

@@ -42,7 +42,13 @@ pub fn compile_for_sqlite(sql: &str) -> Result<String> {
 
 /// Port of `compilePostgresQuery`.
 pub fn compile_postgres_query(query: &str, params: &[Value], target: PgCompatTarget) -> Result<CompiledQuery> {
-    let normalized = normalize_pg_syntax(query);
+    // The text rewrites below are regex based; run them only over SQL code so
+    // string literals, quoted identifiers and comments (e.g. a saved grid
+    // value `'Costs $5'`) reach the database unchanged.
+    let normalized = {
+        let masked = MaskedSql::new(query);
+        masked.unmask(&normalize_pg_syntax(&masked.code))
+    };
     if target == PgCompatTarget::Postgres {
         return Ok(CompiledQuery {
             query: normalized,
@@ -70,16 +76,120 @@ pub fn compile_postgres_query(query: &str, params: &[Value], target: PgCompatTar
         });
     }
 
-    let cast_compiled = compile_pg_casts(&normalized);
+    let masked = MaskedSql::new(&normalized);
+    let cast_compiled = compile_pg_casts(&masked.code);
     let ilike_compiled = compile_pg_ilike(&cast_compiled);
-    if target == PgCompatTarget::Sqlite {
-        assert_supported_returning(&ilike_compiled, target)?;
-        return Ok(compile_pg_params(&ilike_compiled, params));
-    }
-    // MySQL path: identifiers + upsert (ported lightly for API completeness).
     assert_supported_returning(&ilike_compiled, target)?;
-    let mysql = compile_mysql_query(&ilike_compiled)?;
-    Ok(compile_pg_params(&mysql, params))
+    let compiled = if target == PgCompatTarget::Sqlite {
+        compile_pg_params(&ilike_compiled, params)
+    } else {
+        // MySQL path: identifiers + upsert (ported lightly for API completeness).
+        let mysql = compile_mysql_query(&ilike_compiled)?;
+        compile_pg_params(&mysql, params)
+    };
+    Ok(CompiledQuery {
+        query: masked.unmask(&compiled.query),
+        params: compiled.params,
+    })
+}
+
+const MASK_OPEN: char = '\u{E000}';
+const MASK_CLOSE: char = '\u{E001}';
+
+/// SQL with the contents of string literals / quoted identifiers and whole
+/// comments replaced by private-use placeholders (`\u{E000}<n>\u{E001}`), so
+/// regex rewrites can't touch them. Quote characters stay in the code, so
+/// patterns like `'[^']*'::type` or `"col" ILIKE` still see a quoted token.
+struct MaskedSql {
+    code: String,
+    parts: Vec<String>,
+}
+
+impl MaskedSql {
+    fn new(sql: &str) -> Self {
+        let mut code = String::with_capacity(sql.len());
+        let mut parts = Vec::new();
+        let mut push = |code: &mut String, text: &str| {
+            code.push(MASK_OPEN);
+            code.push_str(&parts.len().to_string());
+            code.push(MASK_CLOSE);
+            parts.push(text.to_string());
+        };
+        let mut rest = sql;
+        while let Some(c) = rest.chars().next() {
+            match c {
+                '\'' | '"' | '`' => {
+                    // Quoted text; a doubled quote is an escaped quote.
+                    let body = &rest[1..];
+                    let mut end = None;
+                    let mut i = 0;
+                    let bytes = body.as_bytes();
+                    while i < bytes.len() {
+                        if bytes[i] == c as u8 {
+                            if bytes.get(i + 1) == Some(&(c as u8)) {
+                                i += 2;
+                                continue;
+                            }
+                            end = Some(i);
+                            break;
+                        }
+                        i += 1;
+                    }
+                    let inner_end = end.unwrap_or(body.len());
+                    code.push(c);
+                    if inner_end > 0 {
+                        push(&mut code, &body[..inner_end]);
+                    }
+                    match end {
+                        Some(e) => {
+                            code.push(c);
+                            rest = &body[e + 1..];
+                        }
+                        None => rest = "",
+                    }
+                }
+                '-' if rest.starts_with("--") => {
+                    let end = rest.find('\n').unwrap_or(rest.len());
+                    push(&mut code, &rest[..end]);
+                    rest = &rest[end..];
+                }
+                '/' if rest.starts_with("/*") => {
+                    let end = rest[2..].find("*/").map(|i| i + 4).unwrap_or(rest.len());
+                    push(&mut code, &rest[..end]);
+                    rest = &rest[end..];
+                }
+                _ => {
+                    code.push(c);
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+        Self { code, parts }
+    }
+
+    fn unmask(&self, code: &str) -> String {
+        if self.parts.is_empty() {
+            return code.to_string();
+        }
+        let mut out = String::with_capacity(code.len());
+        let mut rest = code;
+        while let Some(start) = rest.find(MASK_OPEN) {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + MASK_OPEN.len_utf8()..];
+            match after.find(MASK_CLOSE).and_then(|end| Some((end, after[..end].parse::<usize>().ok()?))) {
+                Some((end, n)) if n < self.parts.len() => {
+                    out.push_str(&self.parts[n]);
+                    rest = &after[end + MASK_CLOSE.len_utf8()..];
+                }
+                _ => {
+                    out.push(MASK_OPEN);
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 fn parse_postgres_statement(query: &str) -> Result<Statement> {
@@ -239,50 +349,41 @@ fn compile_mysql_upsert(query: &str) -> Result<String> {
 
 fn compile_mysql_identifiers(query: &str) -> String {
     // Replace "ident" with `ident` outside strings — simple scan matching web intent.
-    let b = query.as_bytes();
+    // Char-based so non-ASCII text (and mask placeholders) survive.
     let mut out = String::with_capacity(query.len());
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'\'' {
+    let mut chars = query.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
             out.push('\'');
-            i += 1;
-            while i < b.len() {
-                out.push(b[i] as char);
-                if b[i] == b'\'' {
-                    if b.get(i + 1) == Some(&b'\'') {
-                        out.push('\'');
-                        i += 2;
+            while let Some(ch) = chars.next() {
+                out.push(ch);
+                if ch == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        out.push(chars.next().unwrap());
                         continue;
                     }
-                    i += 1;
                     break;
                 }
-                i += 1;
             }
             continue;
         }
-        if c == b'"' {
+        if c == '"' {
             out.push('`');
-            i += 1;
-            while i < b.len() {
-                if b[i] == b'"' {
-                    if b.get(i + 1) == Some(&b'"') {
+            while let Some(ch) = chars.next() {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
                         out.push('"');
-                        i += 2;
                         continue;
                     }
                     out.push('`');
-                    i += 1;
                     break;
                 }
-                out.push(b[i] as char);
-                i += 1;
+                out.push(ch);
             }
             continue;
         }
-        out.push(c as char);
-        i += 1;
+        out.push(c);
     }
     out
 }
@@ -387,6 +488,91 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("SQLite does not safely support ALTER TABLE ADD CONSTRAINT"));
+    }
+
+    #[test]
+    fn leaves_quoted_text_and_comments_alone() {
+        let compiled = compile_postgres_query(
+            r#"update "t" set "note" = 'Costs $5 a::int x ilike y', "$1 col" = $1 -- keep $2
+/* and $3::text */ where "id" = $2"#,
+            &[text("a"), Value::Int(7)],
+            PgCompatTarget::Sqlite,
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.query,
+            r#"update "t" set "note" = 'Costs $5 a::int x ilike y', "$1 col" = ? -- keep $2
+/* and $3::text */ where "id" = ?"#
+        );
+        assert_eq!(compiled.params, vec![text("a"), Value::Int(7)]);
+    }
+
+    #[test]
+    fn rewrites_around_quoted_text() {
+        let compiled = compile_postgres_query(
+            r#"select 'it''s $1'::text, "a""b" ilike 'x%' from "t" where c = 'select all from'"#,
+            &[],
+            PgCompatTarget::Sqlite,
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.query,
+            r#"select CAST('it''s $1' AS TEXT), LOWER("a""b") LIKE LOWER('x%') from "t" where c = 'select all from'"#
+        );
+        assert!(compiled.params.is_empty());
+    }
+
+    #[test]
+    fn mysql_identifiers_keep_quoted_contents() {
+        let compiled = compile_postgres_query(r#"select "a $1" from "t" where x = '$2' and y = $1"#, &[Value::Int(1)], PgCompatTarget::Mysql).unwrap();
+        assert_eq!(compiled.query, "select `a $1` from `t` where x = '$2' and y = ?");
+    }
+
+    fn sqlite(sql: &str) -> Result<String> {
+        compile_for_sqlite(sql)
+    }
+
+    #[test]
+    fn sqlite_create_table_keeps_if_not_exists_and_column_rules() {
+        assert_eq!(
+            sqlite(r#"create table if not exists "t" ("id" integer primary key, "qty" integer not null check ("qty" > 0), "total" integer generated always as ("qty" * 2) stored, "name" text collate nocase)"#).unwrap(),
+            r#"CREATE TABLE IF NOT EXISTS "t" ("id" INTEGER PRIMARY KEY, "qty" INTEGER NOT NULL CHECK ("qty" > 0), "total" INTEGER GENERATED ALWAYS AS ("qty" * 2) STORED, "name" TEXT COLLATE nocase)"#
+        );
+        assert_eq!(sqlite("create temp table t (id integer)").unwrap(), r#"CREATE TEMPORARY TABLE "t" ("id" INTEGER)"#);
+        assert_eq!(sqlite("create table t (id integer primary key) without rowid").unwrap(), r#"CREATE TABLE "t" ("id" INTEGER PRIMARY KEY) WITHOUT ROWID"#);
+        assert_eq!(sqlite("create table t2 as select 1 as x").unwrap(), r#"CREATE TABLE "t2" AS SELECT 1 AS x"#);
+    }
+
+    #[test]
+    fn sqlite_add_column_keeps_unique_and_references() {
+        assert_eq!(
+            sqlite(r#"alter table "c" add column "p_id" integer references "p"("id") on delete cascade"#).unwrap(),
+            r#"ALTER TABLE "c" ADD COLUMN "p_id" INTEGER REFERENCES "p"("id") ON DELETE CASCADE"#
+        );
+        assert_eq!(sqlite(r#"alter table "c" add column "code" text unique"#).unwrap(), r#"ALTER TABLE "c" ADD COLUMN "code" TEXT UNIQUE"#);
+        assert_eq!(sqlite(r#"alter table "c" add column "n" integer check (n >= 0)"#).unwrap(), r#"ALTER TABLE "c" ADD COLUMN "n" INTEGER CHECK (n >= 0)"#);
+    }
+
+    #[test]
+    fn sqlite_rejects_unrenderable_column_options() {
+        assert!(sqlite("create table t (id integer generated always as identity)").is_err());
+    }
+
+    /// The compiled DDL must really run on SQLite with its constraints intact.
+    #[test]
+    fn sqlite_compiled_ddl_enforces_constraints() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let create = sqlite(r#"create table if not exists "t" ("id" integer primary key, "qty" integer check ("qty" > 0), "code" text unique)"#).unwrap();
+        conn.execute_batch(&create).unwrap();
+        conn.execute_batch(&create).unwrap(); // IF NOT EXISTS: repeatable
+        assert!(conn.execute("insert into t (qty) values (0)", []).is_err());
+        conn.execute("insert into t (qty, code) values (1, 'a')", []).unwrap();
+        assert!(conn.execute("insert into t (qty, code) values (2, 'a')", []).is_err());
+        let update = compile_postgres_query(r#"update "t" set "code" = 'Costs $5' where "id" = $1"#, &[Value::Int(1)], PgCompatTarget::Sqlite).unwrap();
+        assert_eq!(update.query, r#"update "t" set "code" = 'Costs $5' where "id" = ?"#);
+        conn.execute(&update.query, [1]).unwrap();
+        let code: String = conn.query_row("select code from t where id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(code, "Costs $5");
     }
 
     #[test]
