@@ -177,7 +177,10 @@ fn provider_for(target: &str) -> String {
 
 /// `openDatabaseTarget`: reuse the saved connection for the same (secret-stripped)
 /// target — updating its credentials when new ones were supplied — or create one.
-pub fn open_database_target(target: &str, vault: Option<&rexa_store::Vault>) -> Result<(i64, String)> {
+/// The flag is true when a saved connection's credentials were replaced: the
+/// caller must then drop any cached session for that id (like the connection
+/// form does after saving) so the next connect uses the new credentials.
+pub fn open_database_target(target: &str, vault: Option<&rexa_store::Vault>) -> Result<(i64, String, bool)> {
     use rexa_store::{has_connection_secret, strip_connection_secrets, ConnectionDraft};
     let trimmed = target.trim();
     if trimmed.is_empty() {
@@ -192,7 +195,7 @@ pub fn open_database_target(target: &str, vault: Option<&rexa_store::Vault>) -> 
         let display = if m.name.is_empty() { name.clone() } else { m.name.clone() };
         // shouldUpdateStoredCredentials: only when the caller supplies secrets.
         if m.connection_string == trimmed || !has_connection_secret(trimmed, None, None) {
-            return Ok((m.id, display));
+            return Ok((m.id, display, false));
         }
         let draft = ConnectionDraft {
             name: Some(display.clone()),
@@ -201,7 +204,7 @@ pub fn open_database_target(target: &str, vault: Option<&rexa_store::Vault>) -> 
             ..Default::default()
         };
         if store.update_connection_with_vault(m.id, draft, vault).is_ok() {
-            return Ok((m.id, display));
+            return Ok((m.id, display, true));
         }
         // The update didn't stick: fall through and create a distinct connection.
     }
@@ -214,7 +217,7 @@ pub fn open_database_target(target: &str, vault: Option<&rexa_store::Vault>) -> 
         },
         vault,
     )?;
-    Ok((id, name))
+    Ok((id, name, false))
 }
 
 #[cfg(test)]
@@ -225,15 +228,34 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Platform-independent cases (URLs, flags, `:memory:`).
     #[test]
     fn parse_and_normalize() {
-        let cwd = Path::new("/tmp/work");
+        let cwd = std::env::temp_dir();
+        let cwd = cwd.as_path();
         assert_eq!(parse_open_target(&args(&["rexadb", "open", "postgres://u@h/db"]), Some(cwd)).as_deref(), Some("postgres://u@h/db"));
-        assert_eq!(parse_open_target(&args(&["rexadb", "open", "./data.db"]), Some(cwd)).as_deref(), Some("/tmp/work/data.db"));
         assert_eq!(parse_open_target(&args(&["rexadb", "open", "--flag"]), Some(cwd)), None);
         assert_eq!(parse_open_target(&args(&["rexadb"]), Some(cwd)), None);
-        assert_eq!(normalize_open_target_in("file:../x.db?mode=ro", Some(cwd)), "file:/tmp/x.db?mode=ro");
         assert_eq!(normalize_open_target_in(":memory:", Some(cwd)), ":memory:");
+        assert_eq!(normalize_open_target_in("file::memory:", Some(cwd)), "file::memory:");
+    }
+
+    /// Path absolutization uses the platform's `PathBuf`, so the expected
+    /// strings differ per platform.
+    #[cfg(unix)]
+    #[test]
+    fn normalize_paths_unix() {
+        let cwd = Path::new("/tmp/work");
+        assert_eq!(parse_open_target(&args(&["rexadb", "open", "./data.db"]), Some(cwd)).as_deref(), Some("/tmp/work/data.db"));
+        assert_eq!(normalize_open_target_in("file:../x.db?mode=ro", Some(cwd)), "file:/tmp/x.db?mode=ro");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_paths_windows() {
+        let cwd = Path::new(r"C:\tmp\work");
+        assert_eq!(parse_open_target(&args(&["rexadb", "open", r".\data.db"]), Some(cwd)).as_deref(), Some(r"C:\tmp\work\data.db"));
+        assert_eq!(normalize_open_target_in("file:../x.db?mode=ro", Some(cwd)), r"file:C:\tmp\x.db?mode=ro");
     }
 
     #[test]

@@ -138,7 +138,11 @@ fn main() {
                 let t2 = target.clone();
                 let result = cx.background_executor().spawn(async move { open_target::open_database_target(&t2, vault.as_deref()) }).await;
                 cx.update(|cx| match result {
-                    Ok((id, name)) => {
+                    Ok((id, name, credentials_updated)) => {
+                        if credentials_updated {
+                            // The cached driver still holds the old credentials.
+                            cx.default_global::<rexa_core::Sessions>().open.remove(&id);
+                        }
                         rexa_ui::toast::success(format!("Opened {name}"), cx);
                         rexa_core::navigate(Route::Studio(id), cx);
                     }
