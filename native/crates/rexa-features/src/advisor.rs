@@ -55,6 +55,11 @@ struct FlatRow {
     entity: String,
 }
 
+/// A check whose query errored: `formatResult` reports it as not passed with no rows.
+fn check_failed(r: &AdvisorResult) -> bool {
+    !r.passed && r.rows.is_empty()
+}
+
 fn failing(r: &AdvisorResult, severity: Severity, category: &str) -> bool {
     !r.passed && r.check.severity == severity && (category == "all" || r.check.category == category)
 }
@@ -66,7 +71,13 @@ fn build_flat_rows(results: &[AdvisorResult], severity: Severity, category: &str
         .enumerate()
         .filter(|(_, r)| failing(r, severity, category) && (filter.is_empty() || filter.contains(r.check.title)))
         .flat_map(|(i, r)| {
-            if r.rows.is_empty() {
+            if check_failed(r) {
+                // The check's query itself failed (permissions, timeout, …): the original
+                // labels this row with the check title, which then reads as a detected
+                // issue ("Table `Tables without RLS` …"). Show no entity instead; the row
+                // and the sheet show the error text (`result.detail`).
+                vec![FlatRow { result: i, entity: "—".to_string() }]
+            } else if r.rows.is_empty() {
                 vec![FlatRow { result: i, entity: r.check.title.to_string() }]
             } else {
                 r.rows.iter().map(|row: &Row| FlatRow { result: i, entity: advisor_checks::entity_label(r.check.id, row) }).collect()
@@ -593,7 +604,11 @@ impl Advisor {
                                 .child(icon_el(entity_icon(r.check.id), 12., t.muted_foreground))
                                 .child(div().min_w_0().truncate().font_family(MONO).tw_text_xs().text_color(fg).child(row.entity)),
                         )
-                        .child(div().flex_1().min_w_0().h_full().px_4().flex().items_center().child(div().min_w_0().truncate().tw_text_xs().text_color(t.muted_foreground).child(r.check.description)))
+                        .child(div().flex_1().min_w_0().h_full().px_4().flex().items_center().child(if check_failed(r) {
+                            div().min_w_0().truncate().tw_text_xs().text_color(t.destructive).child(r.detail.clone())
+                        } else {
+                            div().min_w_0().truncate().tw_text_xs().text_color(t.muted_foreground).child(r.check.description)
+                        }))
                         .into_any_element()
                 })
                 .collect()
@@ -609,7 +624,11 @@ impl Advisor {
         let check = result.check;
         let t = cx.tokens().clone();
         let display_entity = Some(entity).filter(|e| !e.is_empty() && e != "—");
-        let issue = display_entity.as_deref().map_or_else(|| check.description.to_string(), |e| issue_text(check.id, e));
+        let issue = if check_failed(result) {
+            result.detail.clone()
+        } else {
+            display_entity.as_deref().map_or_else(|| check.description.to_string(), |e| issue_text(check.id, e))
+        };
         let badge = category_badge_color(check.category);
         let section = |title: &'static str, mb: f32, body: AnyElement| div().child(div().mb(px(mb)).tw_text_sm().font_weight(FontWeight::SEMIBOLD).child(title)).child(body).into_any_element();
         // Inline flow emulation: words are separate runs so the line wraps between them.
@@ -905,5 +924,16 @@ mod tests {
         assert_eq!(count(&results, sev, "all"), 2);
         assert_eq!(build_flat_rows(&results, sev, "all", &BTreeSet::new()).len(), 2);
         assert_eq!(build_flat_rows(&results, sev, "all", &BTreeSet::from(["nope".to_string()])).len(), 0);
+    }
+
+    #[test]
+    fn failed_checks_are_not_reported_as_entities() {
+        let rls = CHECKS.iter().find(|c| c.id == "tables-without-rls").unwrap();
+        let results = vec![advisor_checks::format_result(rls, Vec::new(), Some("permission denied for table pg_class".into()))];
+        assert!(check_failed(&results[0]));
+        assert!(results[0].detail.contains("permission denied"));
+        let rows = build_flat_rows(&results, rls.severity, "all", &BTreeSet::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].entity, "—");
     }
 }

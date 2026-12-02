@@ -387,8 +387,70 @@ struct Visual {
 
 const WEEKDAYS: &[(u32, &str)] = &[(1, "Monday"), (2, "Tuesday"), (3, "Wednesday"), (4, "Thursday"), (5, "Friday"), (6, "Saturday"), (0, "Sunday")];
 
+const DATETIME_LOCAL: &str = "%Y-%m-%dT%H:%M";
+
+/// `defaultDatetimeLocal`: the next whole hour, local time.
+fn default_datetime(now: chrono::NaiveDateTime) -> String {
+    use chrono::Timelike;
+    let next = now + chrono::Duration::minutes(60 - i64::from(now.minute() % 60));
+    next.with_second(0).and_then(|d| d.with_nanosecond(0)).unwrap_or(next).format(DATETIME_LOCAL).to_string()
+}
+
+/// `parseDatetimeLocal` (the `YYYY-MM-DDTHH:mm` form).
+fn parse_datetime(value: &str) -> Option<chrono::NaiveDateTime> {
+    let v = value.trim();
+    chrono::NaiveDateTime::parse_from_str(v.get(..16).unwrap_or(v), DATETIME_LOCAL).ok()
+}
+
+impl Visual {
+    /// `setOnceDate`: keep the chosen time, change the day.
+    fn set_once_date(&mut self, date: chrono::NaiveDate) {
+        use chrono::Timelike;
+        let (hour, minute) = parse_datetime(&self.datetime).map_or((self.hour, self.minute), |d| (d.hour(), d.minute()));
+        self.set_once(date, hour, minute);
+    }
+
+    /// `setOnceTime`: keep the chosen day (today when none), change the time.
+    fn set_once_time(&mut self, hour: u32, minute: u32) {
+        let date = parse_datetime(&self.datetime).map_or_else(|| chrono::Local::now().date_naive(), |d| d.date());
+        self.set_once(date, hour, minute);
+    }
+
+    fn set_once(&mut self, date: chrono::NaiveDate, hour: u32, minute: u32) {
+        if let Some(at) = date.and_hms_opt(hour, minute, 0) {
+            self.datetime = at.format(DATETIME_LOCAL).to_string();
+            self.hour = hour;
+            self.minute = minute;
+        }
+    }
+}
+
+/// date-fns `PPP` (`April 29th, 2026`).
+fn format_ppp(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let day = date.day();
+    let suffix = match (day % 10, day % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{} {day}{suffix}, {}", date.format("%B"), date.year())
+}
+
 fn parse_schedule(kind: Option<&str>, value: Option<&str>) -> Visual {
-    let base = Visual { frequency: "daily".into(), minute: 0, hour: 9, weekdays: vec![1], day_of_month: 1, datetime: String::new() };
+    let base = Visual {
+        frequency: "daily".into(),
+        minute: 0,
+        hour: 9,
+        weekdays: vec![1],
+        day_of_month: 1,
+        datetime: default_datetime(chrono::Local::now().naive_local()),
+    };
+    if value.is_none_or(|v| v.trim().is_empty()) {
+        return base;
+    }
     match (kind, value) {
         (Some("datetime"), Some(v)) => Visual { frequency: "once".into(), datetime: v.to_string(), ..base },
         (Some("cron"), Some(v)) => {
@@ -508,6 +570,17 @@ pub struct WorkflowEditor {
     create: Option<(Entity<InputState>, Entity<TextareaState>)>,
 }
 
+/// `parseEdges` (workflow-editor.tsx): legacy linear workflows chain their nodes
+/// when the saved edge list is unreadable *or empty* — the column default and the
+/// previous native editor both store `'[]'`.
+fn parse_edges(raw: &str, nodes: &[Value]) -> Vec<Value> {
+    let parsed: Vec<Value> = serde_json::from_str(if raw.is_empty() { "[]" } else { raw }).unwrap_or_default();
+    if !parsed.is_empty() || nodes.len() < 2 {
+        return parsed;
+    }
+    nodes.windows(2).map(|w| json!({ "id": format!("e-{}-{}", s(&w[0], "id"), s(&w[1], "id")), "source": s(&w[0], "id"), "target": s(&w[1], "id") })).collect()
+}
+
 impl WorkflowEditor {
     fn new(params: &Value, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tab_id = params.get("baseId").or_else(|| params.get("id")).and_then(Value::as_str).unwrap_or("workflow").split("::pane::").next().unwrap_or("workflow").to_string();
@@ -566,11 +639,7 @@ impl WorkflowEditor {
 
     fn load(&mut self, r: Row) {
         let nodes: Vec<Value> = serde_json::from_str(&r.nodes).unwrap_or_default();
-        let mut edges: Vec<Value> = serde_json::from_str(&r.edges).unwrap_or_default();
-        // parseEdges: legacy linear workflows without edges chain their nodes.
-        if edges.is_empty() && nodes.len() >= 2 && serde_json::from_str::<Vec<Value>>(&r.edges).is_err() {
-            edges = nodes.windows(2).map(|w| json!({ "id": format!("e-{}-{}", s(&w[0], "id"), s(&w[1], "id")), "source": s(&w[0], "id"), "target": s(&w[1], "id") })).collect();
-        }
+        let edges = parse_edges(&r.edges, &nodes);
         self.nodes = tidy(&nodes, &edges).unwrap_or(nodes);
         self.edges = edges;
         self.schedule_enabled = r.schedule_enabled;
@@ -1866,34 +1935,92 @@ impl WorkflowEditor {
                 .ok();
             }
         })));
+        let once_at = if v.frequency == "once" { parse_datetime(&v.datetime) } else { None };
         if v.frequency == "once" {
-            body = body.child(div().flex().flex_col().gap(px(6.)).child(label("Date & time")).child(div().tw_text_xs().text_color(t.muted_foreground).child(if v.datetime.is_empty() { "Pick a date and time".to_string() } else { v.datetime.clone() })));
-        } else {
+            // Date: outline button + Popover/Calendar (schedule-builder.tsx).
+            let selected = once_at.map(|d| {
+                use chrono::Datelike;
+                rexa_ui::calendar::Date::new(d.year(), d.month(), d.day())
+            });
+            let td = this.clone();
+            let picker = rexa_ui::Popover::new("sch-date")
+                .align(rexa_ui::Align::Start)
+                .w(None)
+                .p(0.)
+                .trigger(
+                    Button::new("sch-date-btn")
+                        .outline()
+                        .size(ButtonSize::Sm)
+                        .w_full()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(once_at.is_none(), |d| d.text_color(t.muted_foreground))
+                                .child(gpui_component::Icon::new(IconName::Calendar).size_4())
+                                .child(once_at.map_or_else(|| "Pick a date".to_string(), |d| format_ppp(d.date()))),
+                        ),
+                )
+                .content(move |ctl, _, _| {
+                    let (td, ctl) = (td.clone(), ctl.clone());
+                    rexa_ui::Calendar::new("sch-date-days").selected(selected).on_select(move |date, window, cx| {
+                        if let Some(day) = chrono::NaiveDate::from_ymd_opt(date.year, date.month, date.day) {
+                            td.update(cx, |this, cx| {
+                                if let Some(v) = this.schedule.as_mut() {
+                                    v.set_once_date(day);
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                        ctl.close(window, cx);
+                    })
+                });
+            body = body.child(div().flex().flex_col().gap(px(6.)).child(label("Date")).child(picker));
+        }
+        {
+            use chrono::Timelike;
+            let (hour, minute) = once_at.map_or((v.hour, v.minute), |d| (d.hour(), d.minute()));
             let hours: Vec<_> = (0..24).map(|h| SelectOption::new(h.to_string(), format!("{h:02}")).into()).collect();
             let mins: Vec<_> = (0..60).step_by(5).map(|m| SelectOption::new(m.to_string(), format!("{m:02}")).into()).collect();
             let (th, tm) = (this.clone(), this.clone());
             let mut grid = div().flex().gap_3();
             if v.frequency != "hourly" {
-                grid = grid.child(div().flex_1().flex().flex_col().gap(px(6.)).child(label("Hour")).child(Select::new("sch-hour").entries(hours).value(Some(v.hour.to_string())).on_change(move |val, _, cx| {
+                grid = grid.child(div().flex_1().flex().flex_col().gap(px(6.)).child(label("Hour")).child(Select::new("sch-hour").entries(hours).value(Some(hour.to_string())).on_change(move |val, _, cx| {
                     th.update(cx, |this, cx| {
                         if let Some(v) = this.schedule.as_mut() {
-                            v.hour = val.parse().unwrap_or(9);
+                            let hour = val.parse().unwrap_or(9);
+                            if v.frequency == "once" {
+                                let minute = parse_datetime(&v.datetime).map_or(v.minute, |d| d.minute());
+                                v.set_once_time(hour, minute);
+                            } else {
+                                v.hour = hour;
+                            }
                         }
                         cx.notify();
                     })
                     .ok();
                 })));
             }
-            grid = grid.child(div().flex_1().flex().flex_col().gap(px(6.)).child(label("Minute")).child(Select::new("sch-min").entries(mins).value(Some(v.minute.to_string())).on_change(move |val, _, cx| {
+            grid = grid.child(div().flex_1().flex().flex_col().gap(px(6.)).child(label("Minute")).child(Select::new("sch-min").entries(mins).value(Some(minute.to_string())).on_change(move |val, _, cx| {
                 tm.update(cx, |this, cx| {
                     if let Some(v) = this.schedule.as_mut() {
-                        v.minute = val.parse().unwrap_or(0);
+                        let minute = val.parse().unwrap_or(0);
+                        if v.frequency == "once" {
+                            let hour = parse_datetime(&v.datetime).map_or(v.hour, |d| d.hour());
+                            v.set_once_time(hour, minute);
+                        } else {
+                            v.minute = minute;
+                        }
                     }
                     cx.notify();
                 })
                 .ok();
             })));
             body = body.child(grid);
+        }
+        if v.frequency != "once" {
             if v.frequency == "weekly" {
                 let mut days = div().flex().flex_wrap().gap_1();
                 for (d, name) in WEEKDAYS {
@@ -2220,6 +2347,34 @@ mod tests {
         assert_eq!(to_stored(&v).1, "15 9 * * 1,3");
         assert_eq!(describe(&parse_schedule(Some("cron"), Some("0 * * * *"))), "Every hour");
         assert_eq!(describe(&parse_schedule(Some("cron"), Some("30 8 * * *"))), "Every day at 08:30");
+    }
+    #[test]
+    fn empty_saved_edges_chain_legacy_nodes() {
+        let nodes = vec![json!({"id":"a"}), json!({"id":"b"}), json!({"id":"c"})];
+        let chained = parse_edges("[]", &nodes);
+        assert_eq!(chained.len(), 2);
+        assert_eq!((s(&chained[1], "source"), s(&chained[1], "target")), ("b", "c"));
+        assert_eq!(parse_edges("not json", &nodes).len(), 2);
+        let saved = parse_edges(r#"[{"id":"e","source":"a","target":"c"}]"#, &nodes);
+        assert_eq!(saved.len(), 1);
+        assert!(parse_edges("[]", &nodes[..1]).is_empty());
+    }
+    #[test]
+    fn once_schedule_is_editable() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(14, 37, 12).unwrap();
+        assert_eq!(default_datetime(now), "2026-12-02T15:00");
+        let mut v = parse_schedule(None, None);
+        assert!(parse_datetime(&v.datetime).is_some(), "a new schedule starts with a valid date");
+        v.frequency = "once".into();
+        v.datetime = "2026-12-02T15:00".into();
+        v.set_once_date(chrono::NaiveDate::from_ymd_opt(2027, 1, 3).unwrap());
+        assert_eq!(v.datetime, "2027-01-03T15:00");
+        v.set_once_time(8, 45);
+        assert_eq!(v.datetime, "2027-01-03T08:45");
+        assert_eq!(to_stored(&v), ("datetime".to_string(), "2027-01-03T08:45".to_string()));
+        assert_eq!(parse_schedule(Some("datetime"), Some("2027-01-03T08:45")).datetime, "2027-01-03T08:45");
+        assert_eq!(format_ppp(chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()), "April 1st, 2026");
+        assert_eq!(format_ppp(chrono::NaiveDate::from_ymd_opt(2026, 4, 12).unwrap()), "April 12th, 2026");
     }
     #[test]
     fn layout() {

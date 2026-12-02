@@ -189,6 +189,42 @@ fn split_content(md: &str) -> Vec<Part> {
     out
 }
 
+/// Map a byte offset of `old` into `new`, where `new` differs from `old` by one
+/// contiguous replaced range. `None` when the offset fell inside that range.
+fn relocate_offset(old: &str, new: &str, offset: usize) -> Option<usize> {
+    if old == new {
+        return Some(offset);
+    }
+    let (o, n) = (old.as_bytes(), new.as_bytes());
+    let prefix = o.iter().zip(n).take_while(|(a, b)| a == b).count();
+    let max_suffix = o.len().min(n.len()) - prefix;
+    let suffix = o.iter().rev().zip(n.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+    if offset <= prefix {
+        Some(offset)
+    } else if offset >= o.len() - suffix {
+        Some(offset + n.len() - o.len())
+    } else {
+        None
+    }
+}
+
+/// The index of the Markdown block `text` that started at `start` in `old`,
+/// after `old` became `new` (falls back to the only block with that text).
+fn locate_block(old: &str, new: &str, start: Option<usize>, text: &str) -> Option<usize> {
+    let parts = split_content(new);
+    let is_block = |p: &Part| matches!(p, Part::Md { text: t, .. } if t == text);
+    if let Some(start) = start.and_then(|s| relocate_offset(old, new, s)) {
+        if let Some(ix) = parts.iter().position(|p| p.start() == start && is_block(p)) {
+            return Some(ix);
+        }
+    }
+    let mut matches = parts.iter().enumerate().filter(|(_, p)| is_block(p));
+    match (matches.next(), matches.next()) {
+        (Some((ix, _)), None) => Some(ix),
+        _ => None,
+    }
+}
+
 /// `parseSlashToken`: a `/query` right before the caret (here: the end of the text).
 fn slash_token(text: &str) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
@@ -725,7 +761,52 @@ impl NoteEditor {
         self.set_content(next, cx);
     }
 
+    /// Save the open block editor's draft when it differs from the block's text.
+    /// The original silently dropped it whenever another block, the inserter or a
+    /// widget action replaced the editor; Cancel / Esc remain the way to discard.
+    fn flush_block_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((ix, st)) = self.editing.take() else { return false };
+        let draft = st.read(cx).value().to_string();
+        let unchanged = split_content(&self.content()).get(ix).is_some_and(|p| matches!(p, Part::Md { text, .. } if *text == draft));
+        if unchanged {
+            return false;
+        }
+        self.commit_block(ix, draft, cx);
+        true
+    }
+
+    /// Add the parked new-block editor's text (if any) instead of discarding it.
+    fn flush_pending_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let has_text = self.pending.as_ref().is_some_and(|p| !p.2.read(cx).value().trim().is_empty());
+        if has_text {
+            self.save_pending(cx);
+        } else {
+            self.pending = None;
+        }
+        has_text
+    }
+
     fn start_block_edit(&mut self, ix: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.as_ref().is_some_and(|e| e.0 == ix) {
+            return;
+        }
+        let before = self.content();
+        let target = split_content(&before).get(ix).map(Part::start);
+        let saved_block = self.flush_block_draft(cx);
+        let saved_pending = self.flush_pending_draft(cx);
+        let ix = if saved_block || saved_pending {
+            // Saving shifted the content: find the clicked block again.
+            match locate_block(&before, &self.content(), target, &text) {
+                Some(ix) => ix,
+                None => {
+                    self.slash = None;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            ix
+        };
         let st = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 30).placeholder("Markdown…  ( / for widgets )").default_value(text));
         let owner = format!("block-{ix}");
         let sub = cx.subscribe_in(&st, window, move |this, st, e: &InputEvent, _, cx| match e {
@@ -776,6 +857,21 @@ impl NoteEditor {
     }
 
     fn open_pending(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.content();
+        let saved_block = self.flush_block_draft(cx);
+        let saved_pending = self.flush_pending_draft(cx);
+        let at = if saved_block || saved_pending {
+            match relocate_offset(&before, &self.content(), at) {
+                Some(at) => at,
+                None => {
+                    self.slash = None;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            at
+        };
         let base = self.content();
         let st = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 30).placeholder("Write a new block…  ( / for widgets )"));
         let sub = cx.subscribe_in(&st, window, |this, st, e: &InputEvent, _, cx| match e {
@@ -852,6 +948,7 @@ impl NoteEditor {
     }
 
     fn remove_widget(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.flush_block_draft(cx);
         let tag = format!("[[widget:{id}]]");
         let cleaned = collapse_blank_lines(&self.content().replace(&tag, ""));
         let id = id.to_string();
@@ -864,6 +961,8 @@ impl NoteEditor {
     }
 
     fn strip_token(&mut self, id: &str, cx: &mut Context<Self>) {
+        // The open block editor addresses its block by index; save it first.
+        self.flush_block_draft(cx);
         let cleaned = collapse_blank_lines(&self.content().replace(&format!("[[widget:{id}]]"), ""));
         self.set_content(cleaned, cx);
     }
@@ -1631,5 +1730,19 @@ mod tests {
         assert_eq!(slash_token("hello /met"), Some((6, "met".into())));
         assert_eq!(slash_token("/"), Some((0, String::new())));
         assert_eq!(slash_token("a/b"), None);
+    }
+    #[test]
+    fn relocates_blocks_after_saving_a_draft() {
+        let old = "first\n[[widget:w1]]\nsecond";
+        // Block 0 edited ("first" → "first, longer"): block 2 shifts by 8 bytes.
+        let new = "first, longer\n[[widget:w1]]\nsecond";
+        let start = split_content(old)[2].start();
+        assert_eq!(relocate_offset(old, new, start), Some(start + 8));
+        assert_eq!(locate_block(old, new, Some(start), "\nsecond"), Some(2));
+        // Earlier blocks keep their offsets.
+        let new2 = "first\n[[widget:w1]]\nsecond edited";
+        assert_eq!(locate_block(old, new2, Some(0), "first\n"), Some(0));
+        // An offset inside the replaced range has no mapping.
+        assert_eq!(relocate_offset("abcdef", "abXYZef", 3), None);
     }
 }
