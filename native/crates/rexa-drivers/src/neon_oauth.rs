@@ -221,24 +221,67 @@ async fn neon_request(
     Ok(text)
 }
 
-async fn profile_access_token(profile: &str) -> Result<String> {
-    let store = rexa_store::Store::open()?;
+/// Guards every read-modify-write of the saved Neon account list
+/// (`rexadb-neon-cli-profiles`): token refreshes here and the Connections
+/// account page's add/remove (`rexa-connections::accounts::save_accounts`).
+/// Writers must re-read the list while holding it, never save a list they
+/// loaded earlier.
+pub fn accounts_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Serializes OAuth refreshes, so two connections for expired accounts opened
+/// at once can't both spend the same refresh token or overwrite each other's
+/// saved credentials. The second caller re-reads the list after the first one
+/// saved, sees a fresh token and skips the refresh.
+fn refresh_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(Default::default)
+}
+
+fn find_account<'a>(accounts: &'a mut [Value], profile: &str) -> Option<&'a mut Value> {
+    accounts.iter_mut().find(|account| {
+        account
+            .get("profileName")
+            .and_then(Value::as_str)
+            .is_some_and(|saved| saved.eq_ignore_ascii_case(profile))
+    })
+}
+
+/// Point `profile`'s account at `new_ref`, but only if it still holds the
+/// credential that was refreshed (`old_ref`, or the plaintext `accessToken`
+/// when it had no reference). Other accounts are left exactly as saved.
+fn replace_account_credential(accounts: &mut [Value], profile: &str, old_ref: Option<&str>, new_ref: &str) -> bool {
+    let Some(object) = find_account(accounts, profile).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let current = object.get("credentialRef").and_then(Value::as_str);
+    if current != old_ref {
+        return false;
+    }
+    object.remove("accessToken");
+    object.insert("credentialRef".into(), Value::String(new_ref.to_string()));
+    true
+}
+
+fn load_saved_accounts(store: &rexa_store::Store) -> Result<Vec<Value>> {
     let raw = store
         .setting(ACCOUNTS_KEY)?
         .ok_or_else(|| anyhow::anyhow!("Neon account was removed. Reconnect it in Connections."))?;
-    let mut accounts: Vec<Value> =
-        serde_json::from_str(&raw).context("Saved Neon account list is invalid")?;
-    let account = accounts
-        .iter_mut()
-        .find(|account| {
-            account
-                .get("profileName")
-                .and_then(Value::as_str)
-                .is_some_and(|saved| saved.eq_ignore_ascii_case(profile))
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!("Neon account '{profile}' was removed. Reconnect it in Connections.")
-        })?;
+    serde_json::from_str(&raw).context("Saved Neon account list is invalid")
+}
+
+/// Access token for a saved Neon account (by `profileName`), refreshing and
+/// saving its OAuth credentials when they are about to expire. Always reads
+/// the latest saved credentials.
+pub async fn profile_access_token(profile: &str) -> Result<String> {
+    let _refresh = refresh_lock().lock().await;
+    let store = rexa_store::Store::open()?;
+    let mut accounts = load_saved_accounts(&store)?;
+    let account = find_account(&mut accounts, profile).ok_or_else(|| {
+        anyhow::anyhow!("Neon account '{profile}' was removed. Reconnect it in Connections.")
+    })?;
     let credential_ref = account
         .get("credentialRef")
         .and_then(Value::as_str)
@@ -254,14 +297,27 @@ async fn profile_access_token(profile: &str) -> Result<String> {
             .to_string()
     };
     let (token, refreshed_bundle) = access_token(&credential).await?;
-    if let (Some(bundle), Some(old_ref)) = (refreshed_bundle, credential_ref) {
+    if let Some(bundle) = refreshed_bundle {
         let new_ref = rexa_store::store_account_token(&bundle)?;
-        account
-            .as_object_mut()
-            .context("Invalid Neon account entry")?
-            .insert("credentialRef".into(), Value::String(new_ref));
-        store.set_setting(ACCOUNTS_KEY, &Value::Array(accounts).to_string())?;
-        let _ = rexa_store::delete_credential(&old_ref);
+        let saved = {
+            let _write = accounts_write_lock();
+            // Update only this account against the latest saved list.
+            let mut latest = load_saved_accounts(&store)?;
+            if replace_account_credential(&mut latest, profile, credential_ref.as_deref(), &new_ref) {
+                store.set_setting(ACCOUNTS_KEY, &Value::Array(latest).to_string())?;
+                true
+            } else {
+                false
+            }
+        };
+        if saved {
+            if let Some(old_ref) = &credential_ref {
+                let _ = rexa_store::delete_credential(old_ref);
+            }
+        } else {
+            // The account was removed or re-saved meanwhile: keep what is saved.
+            let _ = rexa_store::delete_credential(&new_ref);
+        }
     }
     Ok(token)
 }
@@ -361,4 +417,38 @@ fn percent_decode(value: &str) -> String {
     percent_encoding::percent_decode_str(value)
         .decode_utf8_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn replaces_only_the_matching_account() {
+        let mut accounts = vec![
+            json!({"profileName": "a", "credentialRef": "ref-a1"}),
+            json!({"profileName": "b", "credentialRef": "ref-b2"}),
+        ];
+        assert!(replace_account_credential(&mut accounts, "A", Some("ref-a1"), "ref-a2"));
+        assert_eq!(accounts[0]["credentialRef"], "ref-a2");
+        assert_eq!(accounts[1]["credentialRef"], "ref-b2");
+    }
+
+    #[test]
+    fn keeps_newer_saved_credentials() {
+        // Another refresh already replaced b's credential: don't restore the old one.
+        let mut accounts = vec![json!({"profileName": "b", "credentialRef": "ref-b2"})];
+        assert!(!replace_account_credential(&mut accounts, "b", Some("ref-b1"), "ref-b3"));
+        assert_eq!(accounts[0]["credentialRef"], "ref-b2");
+        // Removed account: nothing to update.
+        assert!(!replace_account_credential(&mut accounts, "gone", Some("x"), "y"));
+    }
+
+    #[test]
+    fn migrates_plaintext_token_to_reference() {
+        let mut accounts = vec![json!({"profileName": "p", "accessToken": "{}"})];
+        assert!(replace_account_credential(&mut accounts, "p", None, "ref-new"));
+        assert_eq!(accounts[0], json!({"profileName": "p", "credentialRef": "ref-new"}));
+    }
 }

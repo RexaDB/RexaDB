@@ -121,12 +121,23 @@ pub fn load_accounts(kind: AccountKind) -> Vec<Value> {
 }
 
 fn save_accounts(kind: AccountKind, list: &[Value]) -> anyhow::Result<()> {
+    // Same lock as Neon token refreshes (rexa_drivers::neon_oauth), so the
+    // read of the latest list below and the write can't interleave with one.
+    let _write = rexa_drivers::neon_oauth::accounts_write_lock();
+    let previous = Store::open().ok().and_then(|s| s.setting(kind.key()).ok().flatten()).and_then(|r| serde_json::from_str::<Vec<Value>>(&r).ok()).unwrap_or_default();
     let mut stored = Vec::with_capacity(list.len());
     let mut keep = std::collections::HashSet::new();
     for account in list {
         let mut row = account.clone();
         let token_key = if kind == AccountKind::Neon || kind == AccountKind::Planetscale { "accessToken" } else { "token" };
-        if let Some(token) = account.get(token_key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(latest) = newer_saved_credential(kind, account, &previous) {
+            // A refresh replaced this account's credentials after `list` was
+            // loaded: keep the saved (newer) ones, not the stale copy.
+            keep.insert(latest.clone());
+            let object = row.as_object_mut().ok_or_else(|| anyhow::anyhow!("Invalid account entry."))?;
+            object.remove(token_key);
+            object.insert("credentialRef".into(), Value::String(latest));
+        } else if let Some(token) = account.get(token_key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
             let reference = match account.get("credentialRef").and_then(Value::as_str) {
                 Some(reference) if rexa_store::read_account_token(reference).is_ok_and(|saved| saved == token) => reference.to_string(),
                 _ => rexa_store::store_account_token(token)?,
@@ -138,13 +149,26 @@ fn save_accounts(kind: AccountKind, list: &[Value]) -> anyhow::Result<()> {
         }
         stored.push(row);
     }
-    let previous = Store::open().ok().and_then(|s| s.setting(kind.key()).ok().flatten()).and_then(|r| serde_json::from_str::<Vec<Value>>(&r).ok()).unwrap_or_default();
     for reference in previous.iter().filter_map(|a| a.get("credentialRef").and_then(Value::as_str)) {
         if !keep.contains(reference) { let _ = rexa_store::delete_credential(reference); }
     }
     let store = Store::open()?;
     store.set_setting(kind.key(), &Value::Array(stored).to_string())?;
     Ok(())
+}
+
+/// Neon OAuth credentials are refreshed and re-saved under a new
+/// `credentialRef` (rexa_drivers::neon_oauth). A row loaded before that still
+/// carries the old reference and bundle; the saved row for the same profile is
+/// then newer. (Rows never get new tokens in place: a new sign-in is a new profile.)
+fn newer_saved_credential(kind: AccountKind, row: &Value, saved: &[Value]) -> Option<String> {
+    if kind != AccountKind::Neon {
+        return None;
+    }
+    let profile = s(row, "profileName")?;
+    let row_ref = s(row, "credentialRef")?;
+    let saved_ref = saved.iter().find(|a| s(a, "profileName") == Some(profile)).and_then(|a| s(a, "credentialRef"))?;
+    (saved_ref != row_ref).then(|| saved_ref.to_string())
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -296,6 +320,9 @@ impl AccountsScreen {
             let res = task.await;
             this.update(cx, |this, cx| {
                 this.loading = false;
+                if this.kind == AccountKind::Neon {
+                    this.reload_accounts();
+                }
                 match res {
                     Ok(r) => this.resources = r,
                     Err(e) => {
@@ -308,6 +335,16 @@ impl AccountsScreen {
             .ok();
         })
         .detach();
+    }
+
+    /// Re-read the saved accounts (a Neon token refresh while listing projects
+    /// re-saves credentials), keeping the selected account selected.
+    fn reload_accounts(&mut self) {
+        let selected = self.active_account().and_then(|a| s(&a, "profileName").map(str::to_string));
+        self.accounts = load_accounts(self.kind);
+        self.active = selected
+            .and_then(|p| self.accounts.iter().position(|a| s(a, "profileName") == Some(p.as_str())))
+            .or((!self.accounts.is_empty()).then_some(0));
     }
 
     fn is_connected(&self, key: &str) -> bool {
@@ -1594,45 +1631,17 @@ fn neon_token(profile: &str) -> anyhow::Result<String> {
     v.get("access_token").and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow::anyhow!("Neon credentials are invalid. Reconnect the account."))
 }
 
+/// Access token for a Neon account. Saved accounts go through
+/// `rexa_drivers::neon_oauth::profile_access_token`, which reads the latest
+/// saved credentials (not this possibly stale copy), refreshes them under a
+/// shared lock and saves only that account. neonctl profiles without saved
+/// credentials read the CLI's credentials file.
 async fn neon_access_token(account: &Value) -> anyhow::Result<String> {
     let profile = s(account, "profileName").unwrap_or("DEFAULT");
-    let saved = s(account, "accessToken").map(str::to_string).map(Ok).unwrap_or_else(|| neon_token(profile))?;
-    let Ok(mut credentials) = serde_json::from_str::<Value>(&saved) else { return Ok(saved) };
-    if credentials.get("type").and_then(Value::as_str) != Some("oauth") { return Ok(saved); }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
-    let expires_at = credentials.get("expires_at").and_then(Value::as_u64).unwrap_or(0);
-    let mut changed = false;
-    if expires_at <= now + 120_000 {
-        let refresh = credentials.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Neon session expired. Sign in again to reconnect this account."))?.to_string();
-        let discovery: Value = reqwest::Client::new().get("https://oauth2.neon.tech/.well-known/openid-configuration").send().await?.error_for_status()?.json().await?;
-        let token_endpoint = discovery.get("token_endpoint").and_then(Value::as_str).filter(|s| s.starts_with("https://")).ok_or_else(|| anyhow::anyhow!("Neon OAuth discovery did not provide a valid token endpoint"))?;
-        let response = reqwest::Client::new().post(token_endpoint)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .form(&[("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("client_id", "neonctl")])
-            .send().await?;
-        let status = response.status();
-        let body = response.text().await?;
-        if !status.is_success() { anyhow::bail!("Neon token refresh failed ({status}): {}. Sign in again to reconnect this account.", body.chars().take(300).collect::<String>()); }
-        let updated: Value = serde_json::from_str(&body)?;
-        let access = updated.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Neon token refresh did not return an access token"))?.to_string();
-        let expires_in = updated.get("expires_in").and_then(Value::as_u64).unwrap_or(3600);
-        credentials["access_token"] = Value::String(access);
-        credentials["refresh_token"] = updated.get("refresh_token").and_then(Value::as_str).map(|s| Value::String(s.into())).unwrap_or(Value::String(refresh));
-        credentials["expires_at"] = Value::from(now + expires_in * 1000);
-        for key in ["id_token", "token_type", "scope"] {
-            if let Some(value) = updated.get(key) { credentials[key] = value.clone(); }
-        }
-        changed = true;
+    if s(account, "credentialRef").is_some() || s(account, "accessToken").is_some() {
+        return rexa_drivers::neon_oauth::profile_access_token(profile).await;
     }
-    let access = credentials.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("Neon credentials do not include an access token"))?.to_string();
-    if changed {
-        let mut accounts = load_accounts(AccountKind::Neon);
-        if let Some(saved_account) = accounts.iter_mut().find(|row| s(row, "profileName") == Some(profile)) {
-            if let Some(object) = saved_account.as_object_mut() { object.insert("accessToken".into(), Value::String(credentials.to_string())); }
-            save_accounts(AccountKind::Neon, &accounts)?;
-        }
-    }
-    Ok(access)
+    neon_token(profile)
 }
 
 const NEON_API: &str = "https://console.neon.tech/api/v2";
@@ -1866,5 +1875,26 @@ async fn resolve_connect(c: &Connect, account: &Value) -> anyhow::Result<(String
             Ok((if production { database.clone() } else { format!("{database} ({bname})") }, cs, "planetscale"))
         }
         Connect::Ready { name, cs, kind, .. } => Ok((name.clone(), cs.clone(), kind)),
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stale_neon_rows_keep_the_newer_saved_credential() {
+        let saved = vec![json!({"profileName": "a", "credentialRef": "ref-a2"}), json!({"profileName": "b", "credentialRef": "ref-b1"})];
+        // Loaded before a refresh re-saved a's credentials.
+        let stale = json!({"profileName": "a", "credentialRef": "ref-a1", "accessToken": "{old}"});
+        assert_eq!(newer_saved_credential(AccountKind::Neon, &stale, &saved).as_deref(), Some("ref-a2"));
+        // Up to date row: its own token is written as before.
+        let current = json!({"profileName": "b", "credentialRef": "ref-b1", "accessToken": "{b}"});
+        assert_eq!(newer_saved_credential(AccountKind::Neon, &current, &saved), None);
+        // New sign-in (no reference yet) and other providers are untouched.
+        let fresh = json!({"profileName": "c", "accessToken": "{c}"});
+        assert_eq!(newer_saved_credential(AccountKind::Neon, &fresh, &saved), None);
+        assert_eq!(newer_saved_credential(AccountKind::Planetscale, &stale, &saved), None);
     }
 }
