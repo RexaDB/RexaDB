@@ -153,6 +153,14 @@ impl ConnectionsScreen {
             account_view: None,
             _subs: vec![sub, jdbc_sub],
         };
+        // EditProfileModal saved a new avatar: reload it (the header keeps the loaded image).
+        let profile_sub = cx.subscribe(&rexa_core::studio_bus(cx), |this, _, ev: &rexa_core::StudioEvent, cx| {
+            if matches!(ev, rexa_core::StudioEvent::ProfileChanged) {
+                this.avatar = crate::profile_modal::stored_avatar().and_then(|v| images::from_data_url(&v));
+                cx.notify();
+            }
+        });
+        this._subs.push(profile_sub);
         this.reload();
         window.focus(&this.focus, cx);
         this

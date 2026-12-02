@@ -201,10 +201,16 @@ impl Studio {
 /// The signed-in profile shown by NavUser: `stored_user_profile` + the
 /// `rexa-db-user-avatar` data URL (same sources as the connections home).
 /// Cached for a few seconds: the rail re-renders often.
-fn current_user() -> (String, String, Option<std::sync::Arc<gpui::Image>>) {
-    type User = (String, String, Option<std::sync::Arc<gpui::Image>>);
-    static CACHE: std::sync::Mutex<Option<(std::time::Instant, User)>> = std::sync::Mutex::new(None);
-    let mut c = CACHE.lock().unwrap();
+type User = (String, String, Option<std::sync::Arc<gpui::Image>>);
+static USER_CACHE: std::sync::Mutex<Option<(std::time::Instant, User)>> = std::sync::Mutex::new(None);
+
+/// Drop the cached profile (after `StudioEvent::ProfileChanged`).
+pub(crate) fn clear_user_cache() {
+    *USER_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+fn current_user() -> User {
+    let mut c = USER_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((at, u)) = c.as_ref() {
         if at.elapsed() < std::time::Duration::from_secs(10) {
             return u.clone();

@@ -217,6 +217,8 @@ pub enum StudioEvent {
     OpenSettings { section: Option<String> },
     /// The studio-level review queue ([`review`]) changed or its sheet toggled.
     ReviewQueueChanged,
+    /// The user's profile (avatar) was saved; views showing NavUser reload it.
+    ProfileChanged,
 }
 
 /// Emit any studio event on the bus.

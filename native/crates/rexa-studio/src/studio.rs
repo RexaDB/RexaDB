@@ -464,6 +464,10 @@ impl Studio {
             StudioEvent::OpenSettings { section } => self.open_settings(section.clone(), window, cx),
             StudioEvent::TabCommand { .. } => {}
             StudioEvent::ReviewQueueChanged => cx.notify(),
+            StudioEvent::ProfileChanged => {
+                crate::rail::clear_user_cache();
+                cx.notify();
+            }
         }
     }
 

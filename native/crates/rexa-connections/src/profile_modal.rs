@@ -83,6 +83,9 @@ impl EditProfile {
         if let Some(id) = self.overlay.take() {
             rexa_ui::close_overlay(id, cx);
         }
+        // Views keep their loaded avatar (ConnectionsScreen, the studio rail's
+        // cached profile): tell them to reload it.
+        rexa_core::emit_studio(rexa_core::StudioEvent::ProfileChanged, cx);
         cx.refresh_windows();
     }
 
