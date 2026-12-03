@@ -8,7 +8,8 @@
 use gpui::{div, percentage, prelude::*, px, Animation, AnimationExt, App, AppContext, AsyncApp, Context, FontWeight, Hsla, WeakEntity, Window};
 use gpui_component::scroll::ScrollableElement;
 use rexa_core::{runtime, Registry, Session, StudioEvent, TabSpec};
-use rexa_drivers::Kind;
+use rexa_drivers::{Dialect, Kind, QueryResult, TableRef, TypeCategory};
+use std::collections::HashSet;
 use rexa_ui::widgets::Icon;
 use rexa_ui::{tw, with_alpha, ActiveTokens, Button, ButtonSize, IconName, Tw};
 use serde_json::{json, Value};
@@ -488,6 +489,46 @@ impl Render for ImportExport {
 mod tests {
     use super::*;
 
+    use rexa_drivers::{Cell, Driver, SqliteDriver};
+
+    #[tokio::test]
+    async fn sql_table_export_restores_blobs_and_skips_generated_columns() {
+        // Created through rusqlite: the driver's `execute` compiles Postgres syntax,
+        // which has no VIRTUAL generated columns.
+        let path = std::env::temp_dir().join(format!("rexa-export-test-{}-{}.db", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE t(id INTEGER PRIMARY KEY, b BLOB, n TEXT, g INTEGER GENERATED ALWAYS AS (id * 2) VIRTUAL, h INTEGER GENERATED ALWAYS AS (id * 3) STORED); \
+                 INSERT INTO t(id, b, n) VALUES (1, X'00ff', 'a''b'), (2, NULL, '00ff');",
+            )
+            .unwrap();
+        }
+        let driver: Arc<dyn Driver> = Arc::new(SqliteDriver::open(path.to_str().unwrap()).unwrap());
+        let sql = export_table(driver.clone(), "", "t", "sql").await.unwrap();
+        assert!(!sql.contains("\"g\"") && !sql.contains("\"h\""), "{sql}");
+        assert!(sql.contains("X'00ff'"), "{sql}");
+        driver.execute("DELETE FROM t", 1).await.unwrap();
+        driver.execute(&sql, 10).await.unwrap();
+        let r = driver.execute("SELECT typeof(b), hex(b), n, typeof(n), g FROM t ORDER BY id", 10).await.unwrap();
+        drop(driver);
+        let _ = std::fs::remove_file(&path);
+        let text = |s: &str| Cell::Text(s.into());
+        assert_eq!(r.rows[0], vec![text("blob"), text("00FF"), text("a'b"), text("text"), text("2")]);
+        assert_eq!(r.rows[1], vec![text("null"), text(""), text("00ff"), text("text"), text("4")]);
+    }
+
+    #[test]
+    fn binary_literals_per_dialect() {
+        assert_eq!(sql_literal(Dialect::Sqlite, true, "00ff"), "X'00ff'");
+        assert_eq!(sql_literal(Dialect::MySql, true, ""), "X''");
+        assert_eq!(sql_literal(Dialect::MsSql, true, "0a"), "0x0a");
+        assert_eq!(sql_literal(Dialect::Postgres, true, "\\x00ff"), "'\\x00ff'");
+        assert_eq!(sql_literal(Dialect::Sqlite, false, "00ff"), "'00ff'");
+        // Not hex (text that landed in a blob-typed column): stays a string.
+        assert_eq!(sql_literal(Dialect::Sqlite, true, "abc"), "'abc'");
+    }
+
     #[test]
     fn bundle_round_trips_through_each_format() {
         for format in ["sql", "json", "csv"] {
@@ -572,34 +613,89 @@ async fn export_table(
             Ok(lines.join("\n"))
         }
         "sql" => {
-            if result.columns.is_empty() {
-                anyhow::bail!("The selected table has no exportable columns.");
-            }
-            let columns = result
-                .columns
-                .iter()
-                .map(|column| dialect.quote_ident(column))
-                .collect::<Vec<_>>()
-                .join(", ");
-            Ok(result
-                .rows
-                .iter()
-                .map(|row| {
-                    let values = row
-                        .iter()
-                        .map(|cell| {
-                            cell.as_str()
-                                .map(|value| dialect.quote_str(value))
-                                .unwrap_or_else(|| "NULL".into())
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("INSERT INTO {table_ref} ({columns}) VALUES ({values});")
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+            let info = insert_column_info(&driver, schema, table).await?;
+            Ok(sql_inserts(&result, dialect, &table_ref, &info)?.join("\n"))
         }
         _ => anyhow::bail!("Unsupported export format."),
+    }
+}
+
+/// Column facts the INSERT export needs beyond `SELECT *`'s result.
+#[derive(Default)]
+struct InsertColumnInfo {
+    /// Generated (computed) columns: callers cannot write them, so they are left out.
+    generated: HashSet<String>,
+    /// Postgres `GENERATED ALWAYS AS IDENTITY` columns: keeping their values needs
+    /// `OVERRIDING SYSTEM VALUE`.
+    identity_always: HashSet<String>,
+}
+
+async fn insert_column_info(driver: &Arc<dyn rexa_drivers::Driver>, schema: &str, table: &str) -> anyhow::Result<InsertColumnInfo> {
+    let dialect = driver.dialect();
+    let mut info = InsertColumnInfo::default();
+    match dialect {
+        // `pragma_table_info` hides generated columns; `table_xinfo` marks them
+        // hidden = 2 (VIRTUAL) or 3 (STORED).
+        Dialect::Sqlite => {
+            let schema = if schema.is_empty() { "main" } else { schema };
+            let sql = format!(
+                "SELECT name FROM pragma_table_xinfo({}, {}) WHERE hidden IN (2, 3)",
+                dialect.quote_str(table),
+                dialect.quote_str(schema)
+            );
+            info.generated = driver.execute_readonly(&sql, usize::MAX).await?.first_column().into_iter().collect();
+        }
+        Dialect::Postgres | Dialect::MySql => {
+            for column in driver.table_structure(&TableRef::new(schema, table)).await? {
+                if column.generation_expression.as_deref().is_some_and(|e| !e.trim().is_empty()) {
+                    info.generated.insert(column.column_name.clone());
+                }
+                if dialect == Dialect::Postgres && column.identity_generation.as_deref().is_some_and(|g| g.eq_ignore_ascii_case("ALWAYS")) {
+                    info.identity_always.insert(column.column_name);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(info)
+}
+
+/// One `INSERT` per row, writable columns only, binary cells as binary literals.
+fn sql_inserts(result: &QueryResult, dialect: Dialect, table_ref: &str, info: &InsertColumnInfo) -> anyhow::Result<Vec<String>> {
+    let keep: Vec<usize> = (0..result.columns.len()).filter(|&i| !info.generated.contains(&result.columns[i])).collect();
+    if keep.is_empty() {
+        anyhow::bail!("The selected table has no exportable columns.");
+    }
+    let columns = keep.iter().map(|&i| dialect.quote_ident(&result.columns[i])).collect::<Vec<_>>().join(", ");
+    let overriding = if keep.iter().any(|&i| info.identity_always.contains(&result.columns[i])) { " OVERRIDING SYSTEM VALUE" } else { "" };
+    let binary: Vec<bool> = keep.iter().map(|&i| result.column_type(i).category == TypeCategory::Binary).collect();
+    result
+        .rows
+        .iter()
+        .map(|row| {
+            let values = keep
+                .iter()
+                .zip(&binary)
+                .map(|(&i, &binary)| {
+                    let cell = row.get(i).ok_or_else(|| anyhow::anyhow!("A row did not match the result columns."))?;
+                    Ok(cell.as_str().map_or_else(|| "NULL".to_string(), |value| sql_literal(dialect, binary, value)))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?
+                .join(", ");
+            Ok(format!("INSERT INTO {table_ref} ({columns}){overriding} VALUES ({values});"))
+        })
+        .collect()
+}
+
+/// A cell as an SQL literal. Drivers hand binary cells over as hex text (SQLite,
+/// MySQL, SQL Server: bare hex; Postgres: `\x…`, which `bytea` input accepts as a
+/// plain string), so bare hex is written back as a binary literal, not text.
+fn sql_literal(dialect: Dialect, binary: bool, value: &str) -> String {
+    let bare_hex = value.len() % 2 == 0 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    match dialect {
+        Dialect::Sqlite | Dialect::MySql if binary && bare_hex => format!("X'{value}'"),
+        Dialect::MsSql if binary && bare_hex => format!("0x{value}"),
+        _ => dialect.quote_str(value),
     }
 }
 

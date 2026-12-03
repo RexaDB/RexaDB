@@ -174,7 +174,11 @@ impl ExtensionsView {
                 Ok(Ok(Some(paths))) => match paths.first() {
                     Some(path) => {
                         let path = path.clone();
-                        tokio::task::spawn_blocking(move || std::fs::read_to_string(path)).await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()))
+                        // GPUI tasks run outside the Tokio runtime: `spawn_blocking` must be
+                        // called from inside `runtime::spawn`, or it panics.
+                        rexa_core::runtime::spawn(async move { anyhow::Ok(tokio::task::spawn_blocking(move || std::fs::read_to_string(path)).await??) })
+                            .await
+                            .map_err(|e| format!("{e:#}"))
                     }
                     None => return,
                 },

@@ -399,7 +399,10 @@ impl TablesList {
     }
 
     fn export(&self, table: &str, schema: &str, format: &str, cx: &mut App) {
-        rexa_core::open_tab(TabSpec::View { view: "import-export".into(), params: serde_json::json!({ "id": "import-export", "name": "Export", "schema": schema, "table": table, "format": format }) }, cx);
+        // One tab per export target: `open_tab` only focuses an existing tab id and
+        // never replaces its params, so a shared id kept exporting the first table.
+        let id = format!("import-export-{schema}-{table}-{format}");
+        rexa_core::open_tab(TabSpec::View { view: "import-export".into(), params: serde_json::json!({ "id": id, "name": format!("Export {table}"), "schema": schema, "table": table, "format": format }) }, cx);
     }
 
     fn truncate(&self, table: &str, schema: &str, cx: &mut App) {

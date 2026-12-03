@@ -88,7 +88,59 @@ fn timestamp() -> i64 {
 pub fn load_dashboards(connection_id: i64) -> Vec<Value> {
     let Ok(db) = open_db() else { return vec![] };
     let raw: Option<String> = db.query_row("SELECT dashboards_json FROM dashboard_state WHERE connection_id=?1", [connection_id], |r| r.get(0)).optional().ok().flatten();
-    raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let mut dashboards: Vec<Value> = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    for d in &mut dashboards {
+        if let Some(widgets) = d.get_mut("widgets") {
+            normalize_widgets(widgets);
+        }
+    }
+    dashboards
+}
+
+/// `normalizeWidgets` (lib/studio/dashboard-utils.ts), applied in place so extra
+/// fields survive. Also migrates widgets written by the previous native editor:
+/// `widgetType: "query"` with grid-unit `width: 8, height: 6` at `0,0` — no current
+/// type renders "query", and those sizes would be clamped to tiny overlapping
+/// boxes. They become query-backed Table widgets laid out like position-less widgets.
+pub fn normalize_widgets(widgets: &mut Value) {
+    let Some(list) = widgets.as_array_mut() else {
+        *widgets = Value::Array(Vec::new());
+        return;
+    };
+    for (index, w) in list.iter_mut().enumerate() {
+        let Some(o) = w.as_object_mut() else { continue };
+        if o.get("widgetType").and_then(Value::as_str) == Some("query") {
+            o.insert("widgetType".into(), json!("table"));
+            for k in ["x", "y", "width", "height"] {
+                o.remove(k);
+            }
+        }
+        let text = |o: &serde_json::Map<String, Value>, k: &str| o.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        if text(o, "widgetType").is_none() {
+            let kind = if text(o, "tableName").is_some() { "table" } else { "empty" };
+            o.insert("widgetType".into(), json!(kind));
+        }
+        if text(o, "title").is_none() {
+            o.insert("title".into(), json!(format!("Widget {}", index + 1)));
+        }
+        for k in ["query", "content"] {
+            if !o.get(k).is_some_and(Value::is_string) {
+                o.insert(k.into(), json!(""));
+            }
+        }
+        if !o.get("conditions").is_some_and(Value::is_array) {
+            o.insert("conditions".into(), json!([]));
+        }
+        let num = |o: &serde_json::Map<String, Value>, k: &str| o.get(k).and_then(Value::as_f64).map(|v| v as f32);
+        let x = snap_pos(num(o, "x").unwrap_or(40. + (index % 2) as f32 * 440.));
+        let y = snap_pos(num(o, "y").unwrap_or(40. + (index / 2) as f32 * 280.));
+        let width = snap_size(num(o, "width").unwrap_or(400.));
+        let height = snap_size(num(o, "height").unwrap_or(240.));
+        o.insert("x".into(), json!(x));
+        o.insert("y".into(), json!(y));
+        o.insert("width".into(), json!(width));
+        o.insert("height".into(), json!(height));
+    }
 }
 fn persist(connection_id: i64, dashboards: &[Value]) -> rusqlite::Result<()> {
     open_db()?.execute(
@@ -230,13 +282,11 @@ pub fn lint_sql(q: &str) -> Option<&'static str> {
 }
 
 /// Run a widget query the way `runQuery` does, inside the engine's read-only
-/// context when the driver has one.
+/// context. Drivers without an enforced read-only mode fail closed: widgets run
+/// automatically when a dashboard or note opens, so a saved
+/// `SELECT 1; DELETE FROM t` must never reach the writable `execute`.
 pub async fn run_widget_query(driver: Arc<dyn rexa_drivers::Driver>, sql: String) -> anyhow::Result<QueryResult> {
-    match driver.execute_readonly(&sql, DEFAULT_ROW_LIMIT).await {
-        Ok(r) => Ok(r),
-        Err(e) if format!("{e:#}").contains("does not support enforced read-only") => driver.execute(&sql, DEFAULT_ROW_LIMIT).await,
-        Err(e) => Err(e),
-    }
+    driver.execute_readonly(&sql, DEFAULT_ROW_LIMIT).await
 }
 
 pub fn to_num(c: Option<&rexa_drivers::Cell>) -> Option<f64> {
@@ -1180,6 +1230,20 @@ pub struct Dashboard {
     transform: Option<Transform>,
     config: Option<Config>,
     table_names: Vec<String>,
+    /// Preview request ids, shared by every Set Widget panel: a new panel must not
+    /// restart at the ids an earlier (closed) panel's slow preview still carries.
+    preview_seq: u64,
+}
+
+/// The query the Set Widget sheet generates for a Table widget (`selectWithLimit`).
+fn default_table_query(table: &str) -> String {
+    format!("SELECT * FROM {} LIMIT 100", if table.is_empty() { "table" } else { table })
+}
+
+/// Whether `query` is one the sheet generated (not hand-written) for `table`.
+fn is_generated_query(query: &str, table: &str) -> bool {
+    let q = query.trim();
+    q.is_empty() || q == "SELECT 1;" || q == default_table_query(table) || q == default_table_query("")
 }
 
 fn update_cfg(this: &gpui::WeakEntity<Dashboard>, cx: &mut App, f: impl FnOnce(&mut Config)) {
@@ -1224,6 +1288,7 @@ impl Dashboard {
             transform: None,
             config: None,
             table_names: vec![],
+            preview_seq: 0,
         };
         this.run_all(cx);
         this.load_tables(cx);
@@ -1433,7 +1498,7 @@ impl Dashboard {
         let default_query = if !s(&w, "query").is_empty() {
             s(&w, "query").to_string()
         } else if kind == "table" {
-            format!("SELECT * FROM {} LIMIT 100", if table.is_empty() { "table" } else { &table })
+            default_table_query(&table)
         } else {
             "SELECT 1;".to_string()
         };
@@ -1492,6 +1557,25 @@ impl Dashboard {
         cx.notify();
     }
 
+    /// Keep a Table widget's query in step with its table picker. A nonempty query
+    /// overrides `tableName`, so a query that is still one of the generated defaults
+    /// (`SELECT 1;`, or the previous table's `SELECT * …`) is replaced with the
+    /// selected table's default; a hand-written query is left alone.
+    fn sync_default_table_query(&mut self, previous_table: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cfg) = self.config.as_ref() else { return };
+        if cfg.kind != "table" {
+            return;
+        }
+        let current = cfg.query.read(cx).value().to_string();
+        if !is_generated_query(&current, previous_table.as_deref().unwrap_or(&cfg.table)) {
+            return;
+        }
+        let next = default_table_query(&cfg.table);
+        if current.trim() != next {
+            cfg.query.update(cx, |state, cx| state.set_value(next, window, cx));
+        }
+    }
+
     fn make_cond(&self, c: &Value, window: &mut Window, cx: &mut Context<Self>) -> Cond {
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("value").default_value(s(c, "value").to_string()));
         let placeholder = if s(c, "actionType") == "text" { "text output" } else { "https://..." };
@@ -1515,10 +1599,12 @@ impl Dashboard {
     }
 
     fn run_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_seq += 1;
+        let seq = self.preview_seq;
         let Some(cfg) = self.config.as_mut() else { return };
         let q = cfg.query.read(cx).value().trim().to_string();
         cfg.preview_ran = true;
-        cfg.preview.generation += 1;
+        cfg.preview.generation = seq;
         if q.is_empty() {
             cfg.preview.error = Some("Enter a query first.".into());
             cfg.preview.result = None;
@@ -1634,13 +1720,15 @@ impl Dashboard {
                 .flex()
                 .gap_2()
                 .child(div().flex_1().child(TextInput::new(&cfg.title)))
-                .child(div().flex_1().child(Select::new("widget-type").entries(type_entries).value(Some(kind.clone())).on_change(move |v, _, cx| {
+                .child(div().flex_1().child(Select::new("widget-type").entries(type_entries).value(Some(kind.clone())).on_change(move |v, window, cx| {
                     update_cfg(&tw_, cx, |c| {
                         c.kind = v.to_string();
                         if is_bar_like(&c.kind) && c.tint.is_none() {
                             c.tint = Some("#ef4444".into());
                         }
-                    })
+                    });
+                    // Switching to Table: a still-default query would override the table.
+                    tw_.update(cx, |this, cx| this.sync_default_table_query(None, window, cx)).ok();
                 }))),
         );
 
@@ -1649,7 +1737,14 @@ impl Dashboard {
             let tw_ = this.clone();
             body = body.child(
                 div().flex().flex_col().gap_2().child(div().tw_text_xs().text_color(t.muted_foreground).child("Table")).child(
-                    Select::new("widget-table").entries(entries).placeholder("Select table").value(Some(cfg.table.clone()).filter(|t| !t.is_empty())).on_change(move |v, _, cx| update_cfg(&tw_, cx, |c| c.table = v.to_string())),
+                    Select::new("widget-table").entries(entries).placeholder("Select table").value(Some(cfg.table.clone()).filter(|t| !t.is_empty())).on_change(move |v, window, cx| {
+                        tw_.update(cx, |this, cx| {
+                            let previous = this.config.as_mut().map(|c| std::mem::replace(&mut c.table, v.to_string()));
+                            this.sync_default_table_query(previous, window, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
                 ),
             );
         }
@@ -2232,6 +2327,75 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rexa_drivers::{Driver, Kind, TableRef};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A driver without an enforced read-only mode (like SQL Server's).
+    #[derive(Default)]
+    struct NoReadOnly {
+        wrote: AtomicBool,
+    }
+    #[async_trait::async_trait]
+    impl Driver for NoReadOnly {
+        fn kind(&self) -> Kind {
+            Kind::MsSql
+        }
+        async fn schemas(&self) -> anyhow::Result<Vec<String>> {
+            Ok(vec![])
+        }
+        async fn tables(&self, _: &str) -> anyhow::Result<Vec<TableRef>> {
+            Ok(vec![])
+        }
+        async fn execute(&self, _: &str, _: usize) -> anyhow::Result<QueryResult> {
+            self.wrote.store(true, Ordering::SeqCst);
+            Ok(QueryResult::default())
+        }
+        async fn table_structure(&self, _: &TableRef) -> anyhow::Result<Vec<rexa_drivers::ColumnDetail>> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn widget_queries_fail_closed_without_read_only_support() {
+        let driver = Arc::new(NoReadOnly::default());
+        let sql = "SELECT 1; DELETE FROM customers".to_string();
+        assert_eq!(lint_sql(&sql), None);
+        assert!(run_widget_query(driver.clone(), sql).await.is_err());
+        assert!(!driver.wrote.load(Ordering::SeqCst), "widget SQL reached the writable execute()");
+    }
+
+    #[test]
+    fn legacy_query_widgets_are_migrated() {
+        let mut widgets = json!([
+            { "id": "a", "widgetType": "query", "title": "Q", "query": "SELECT 1", "x": 0, "y": 0, "width": 8, "height": 6 },
+            { "id": "b", "widgetType": "metric", "title": "M", "query": "SELECT 2", "x": 400, "y": 40, "width": 410, "height": 200, "content": "{}" },
+            { "id": "c", "tableName": "users" }
+        ]);
+        normalize_widgets(&mut widgets);
+        let w = widgets.as_array().unwrap();
+        assert_eq!(s(&w[0], "widgetType"), "table");
+        assert_eq!(s(&w[0], "query"), "SELECT 1");
+        assert_eq!((n(&w[0], "x"), n(&w[0], "y"), n(&w[0], "width"), n(&w[0], "height")), (40., 40., 400., 240.));
+        assert_eq!(s(&w[1], "widgetType"), "metric");
+        assert_eq!((n(&w[1], "x"), n(&w[1], "width"), n(&w[1], "height")), (400., 400., 200.));
+        assert_eq!(s(&w[1], "content"), "{}");
+        assert_eq!(s(&w[2], "widgetType"), "table");
+        assert_eq!(s(&w[2], "title"), "Widget 3");
+        assert_eq!((n(&w[2], "x"), n(&w[2], "y")), (40., 320.));
+        let mut garbage = json!("nope");
+        normalize_widgets(&mut garbage);
+        assert_eq!(garbage, json!([]));
+    }
+
+    #[test]
+    fn generated_table_queries() {
+        assert!(is_generated_query("SELECT 1;", "orders"));
+        assert!(is_generated_query("SELECT * FROM orders LIMIT 100", "orders"));
+        assert!(is_generated_query("SELECT * FROM table LIMIT 100", "orders"));
+        assert!(!is_generated_query("SELECT * FROM users LIMIT 100", "orders"));
+        assert!(!is_generated_query("SELECT id FROM orders", "orders"));
+    }
+
     #[test]
     fn lint() {
         assert_eq!(lint_sql(""), Some("Query cannot be empty."));
