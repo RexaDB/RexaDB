@@ -9,6 +9,8 @@
 //!   the running `.app` bundle is swapped in place.
 //! - `native-linux-x86_64`: an AppImage — replaces the file at `$APPIMAGE`.
 //! - `native-windows-x86_64`: the NSIS setup — run passively (`/P /R`), then exit.
+//!   Only the installed copy (`%LOCALAPPDATA%\RexaDB`) self-updates; a portable
+//!   zip gets a clear error instead of silently installing a second copy.
 //!
 //! Every artifact must carry a minisign signature that verifies against the
 //! updater public key from `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`);
@@ -20,6 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// Manifest requests must answer quickly; the asset download itself keeps the
+/// long client timeout.
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `plugins.updater.pubkey` (base64 of the minisign public key file).
 pub fn updater_pubkey() -> String {
@@ -143,27 +149,63 @@ fn install_windows(data: &[u8], url: &str) -> Result<Staged> {
     Ok(Staged::WindowsInstaller(path))
 }
 
+/// The installer always targets `%LOCALAPPDATA%\RexaDB`. A portable zip can live
+/// anywhere (possibly read-only), and installing a second copy elsewhere would
+/// leave the running one stale, so refuse to self-update it.
+#[cfg(windows)]
+fn ensure_installed_copy() -> Result<()> {
+    let exe = std::env::current_exe().context("locating the running executable")?;
+    let dir = exe.parent().context("locating the running executable")?;
+    let expected = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("RexaDB"));
+    let installed = expected.as_deref().is_some_and(|p| same_dir(dir, p));
+    if !installed {
+        bail!(
+            "This portable copy cannot update itself. Install RexaDB with the setup .exe to enable \
+             automatic updates."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_installed_copy() -> Result<()> {
+    Ok(())
+}
+
 /// Download + verify + stage. `progress` receives 0..=100 (or u32::MAX when the size is unknown).
 async fn fetch_asset(client: &reqwest::Client) -> Result<PlatformAsset> {
     let mut last_err: Option<anyhow::Error> = None;
     for endpoint in [crate::update::NATIVE_UPDATE_ENDPOINT, crate::update::UPDATE_ENDPOINT] {
-        match client.get(endpoint).send().await.and_then(|r| r.error_for_status()) {
-            Ok(resp) => match resp.json::<FullManifest>().await {
-                Ok(manifest) => {
-                    if let Some(asset) = manifest.platforms.get(platform_key()).cloned() {
-                        return Ok(asset);
-                    }
-                    last_err = Some(anyhow!("No update is published for this platform ({}).", platform_key()));
+        let fetched = tokio::time::timeout(MANIFEST_TIMEOUT, async {
+            let resp = client.get(endpoint).send().await?.error_for_status()?;
+            Ok::<_, reqwest::Error>(resp.json::<FullManifest>().await?)
+        })
+        .await;
+        match fetched {
+            Ok(Ok(manifest)) => {
+                if let Some(asset) = manifest.platforms.get(platform_key()).cloned() {
+                    return Ok(asset);
                 }
-                Err(e) => last_err = Some(e.into()),
-            },
-            Err(e) => last_err = Some(e.into()),
+                last_err = Some(anyhow!("No update is published for this platform ({}).", platform_key()));
+            }
+            Ok(Err(e)) => last_err = Some(e.into()),
+            Err(_) => last_err = Some(anyhow!("Update check timed out")),
         }
     }
     Err(last_err.unwrap_or_else(|| anyhow!("No update is published for this platform ({}).", platform_key())))
 }
 
 pub async fn download_and_install(progress: Arc<AtomicU32>) -> Result<()> {
+    // Fail before downloading anything if this copy cannot self-update.
+    ensure_installed_copy()?;
     let client = reqwest::Client::builder().user_agent("RexaDB").timeout(Duration::from_secs(15 * 60)).build()?;
     let asset = fetch_asset(&client).await?;
     let mut resp = client.get(&asset.url).send().await?.error_for_status()?;

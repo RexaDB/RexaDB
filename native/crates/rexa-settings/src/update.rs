@@ -20,8 +20,11 @@ pub const UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/lat
 /// in addition to the shared manifest so native releases can ship without
 /// overwriting the Tauri updater keys.
 pub const NATIVE_UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/download/native-latest/latest-native.json";
-/// The bound on every check (CHECK_TIMEOUT_MS).
-const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// The bound on every check (CHECK_TIMEOUT_MS). Two endpoints are tried (native
+/// first, Tauri as a fallback), so keep the total above two attempt timeouts.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// Per-endpoint budget: a hung native feed must not eat the fallback's time.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
 pub const DISMISSED_KEY: &str = "rexa-db-dismissed-update";
 
 /// The app's version (`getVersion()`), from src-tauri/tauri.conf.json.
@@ -92,25 +95,28 @@ struct Manifest {
     platforms: std::collections::HashMap<String, serde_json::Value>,
 }
 
+async fn fetch_one(client: &reqwest::Client, endpoint: &str) -> anyhow::Result<Manifest> {
+    let resp = client.get(endpoint).send().await?.error_for_status()?;
+    Ok(resp.json::<Manifest>().await?)
+}
+
 async fn fetch_manifest() -> anyhow::Result<Manifest> {
     let client = reqwest::Client::builder().timeout(CHECK_TIMEOUT).user_agent("RexaDB").build()?;
     let mut last_err: Option<anyhow::Error> = None;
     let mut fallback: Option<Manifest> = None;
     let platform = crate::update_install::platform_key();
     for endpoint in [NATIVE_UPDATE_ENDPOINT, UPDATE_ENDPOINT] {
-        match client.get(endpoint).send().await.and_then(|r| r.error_for_status()) {
-            Ok(resp) => match resp.json::<Manifest>().await {
-                Ok(m) => {
-                    if m.platforms.contains_key(platform) {
-                        return Ok(m);
-                    }
-                    if fallback.is_none() {
-                        fallback = Some(m);
-                    }
+        match tokio::time::timeout(ATTEMPT_TIMEOUT, fetch_one(&client, endpoint)).await {
+            Ok(Ok(m)) => {
+                if m.platforms.contains_key(platform) {
+                    return Ok(m);
                 }
-                Err(e) => last_err = Some(e.into()),
-            },
-            Err(e) => last_err = Some(e.into()),
+                if fallback.is_none() {
+                    fallback = Some(m);
+                }
+            }
+            Ok(Err(e)) => last_err = Some(e),
+            Err(_) => last_err = Some(anyhow::anyhow!("Update check timed out")),
         }
     }
     fallback.ok_or_else(|| last_err.unwrap_or_else(|| anyhow::anyhow!("Update check failed")))

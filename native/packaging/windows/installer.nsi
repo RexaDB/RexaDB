@@ -7,6 +7,7 @@
 ;
 ; The native updater runs this with `/P /R` (passive install, relaunch when
 ; done), matching Tauri's updater behaviour. `/S` is plain silent, `/R` relaunch.
+; Installs per-user into %LOCALAPPDATA%\RexaDB.
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
@@ -27,7 +28,6 @@
 Name "RexaDB"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\RexaDB"
-InstallDirRegKey HKCU "Software\RexaDB" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 Unicode True
@@ -36,7 +36,8 @@ Unicode True
 !define MUI_UNICON "${ICON_FILE}"
 !define MUI_ABORTWARNING
 
-!insertmacro MUI_PAGE_DIRECTORY
+; No directory page: the app and the updater always target the per-user install
+; path, so files never land in a folder the user happened to pick.
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -44,16 +45,19 @@ Unicode True
 !insertmacro MUI_LANGUAGE "English"
 
 Var Relaunch
+Var Silent
 
 Function .onInit
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/S" $1
   IfErrors +2 0
+  StrCpy $Silent "1"
   SetSilent silent
   ClearErrors
   ${GetOptions} $R0 "/P" $1
   IfErrors +2 0
+  StrCpy $Silent "1"
   SetSilent silent
   ClearErrors
   ${GetOptions} $R0 "/RELAUNCH" $1
@@ -68,8 +72,10 @@ FunctionEnd
 
 Section "Install"
   SetShellVarContext current
-  ; During an update the old app is still shutting down. Wait (up to 10s) until
-  ; RexaDB.exe has exited, otherwise Windows refuses to overwrite the locked exe.
+
+  ; During an update the app spawns this installer and exits. Wait (up to 30s)
+  ; for RexaDB.exe to go away before touching locked files, and abort instead of
+  ; leaving a half-replaced installation if it is still running.
   StrCpy $0 0
   waitloop:
     nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq RexaDB.exe" /NH | find /I "RexaDB.exe"'
@@ -78,7 +84,15 @@ Section "Install"
     StrCmp $1 "0" 0 waitdone
     Sleep 500
     IntOp $0 $0 + 1
-    IntCmp $0 20 waitdone waitloop waitdone
+    IntCmp $0 60 waittimeout waitloop
+  waittimeout:
+    ${If} $Silent == "1"
+      DetailPrint "RexaDB is still running; aborting update."
+      SetErrorLevel 2
+    ${Else}
+      MessageBox MB_ICONSTOP|MB_OK "RexaDB is still running. Close all RexaDB windows and run the installer again."
+    ${EndIf}
+    Abort
   waitdone:
 
   SetOutPath "$INSTDIR"
@@ -109,7 +123,15 @@ Section "Uninstall"
   SetShellVarContext current
   Delete "$DESKTOP\RexaDB.lnk"
   RMDir /r "$SMPROGRAMS\RexaDB"
-  RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RexaDB"
   DeleteRegKey HKCU "Software\RexaDB"
+
+  ; Only delete files this installer owns. Anything else the user put into the
+  ; install directory is left in place, and `RMDir` (no /r) removes the folder
+  ; only when it is empty.
+  Delete "$INSTDIR\RexaDB.exe"
+  Delete "$INSTDIR\bridge.jar"
+  RMDir /r "$INSTDIR\jre"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
 SectionEnd
