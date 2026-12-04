@@ -45,7 +45,8 @@ pub fn init(cx: &mut App) {
             Some(cx.new(|cx| history_view::QueryHistoryView::new(session, window, cx)).into())
         }
         TabSpec::View { view, .. } if view == "analytics" => {
-            Some(cx.new(|cx| analytics_view::AnalyticsView::new(session, cx)).into())
+            let spec = spec.clone();
+            Some(cx.new(|cx| analytics_view::AnalyticsView::new(session, spec, cx)).into())
         }
         TabSpec::View { view, .. } if view == "sql-sheet" => {
             let key = view.clone();

@@ -326,52 +326,18 @@ pub fn global_settings() -> GlobalStudioSettings {
     }
 }
 
+pub type TagState = (Vec<(String, String)>, std::collections::HashMap<String, Vec<String>>);
+
 /// Tags (`tags`) and table tags (`table_tags`, "schema.table" → tag names).
-pub fn load_tags(connection_id: i64) -> (Vec<(String, String)>, std::collections::HashMap<String, Vec<String>>) {
-    let mut tags = Vec::new();
-    let mut table_tags: std::collections::HashMap<String, Vec<String>> = Default::default();
-    let Ok(db) = open() else { return (tags, table_tags) };
-    if let Ok(mut s) = db.prepare("SELECT name, color FROM tags WHERE connection_id = ?1 ORDER BY id") {
-        if let Ok(rows) = s.query_map([connection_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            tags = rows.flatten().collect();
-        }
-    }
-    if let Ok(mut s) = db.prepare("SELECT table_name, tag_name FROM table_tags WHERE connection_id = ?1") {
-        if let Ok(rows) = s.query_map([connection_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            for (t, n) in rows.flatten() {
-                table_tags.entry(t).or_default().push(n);
-            }
-        }
-    }
-    (tags, table_tags)
+pub fn load_tags(connection_id: i64) -> TagState {
+    rexa_store::tags::load(connection_id)
 }
 
-/// saveStudioTags + saveStudioTableTags.
-pub fn save_tags(
-    connection_id: i64,
-    tags: &[(String, String)],
-    table_tags: &std::collections::HashMap<String, Vec<String>>,
-) -> Result<()> {
-    let mut db = open()?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE, name TEXT NOT NULL, color TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS table_tags (id INTEGER PRIMARY KEY AUTOINCREMENT, connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE, table_name TEXT NOT NULL, tag_name TEXT NOT NULL);",
-    )?;
-    let tx = db.transaction()?;
-    tx.execute("DELETE FROM tags WHERE connection_id = ?1", [connection_id])?;
-    for (n, c) in tags {
-        tx.execute("INSERT INTO tags(connection_id, name, color) VALUES (?1, ?2, ?3)", params![connection_id, n, c])?;
-    }
-    tx.execute("DELETE FROM table_tags WHERE connection_id = ?1", [connection_id])?;
-    for (t, names) in table_tags {
-        for n in names {
-            tx.execute(
-                "INSERT INTO table_tags(connection_id, table_name, tag_name) VALUES (?1, ?2, ?3)",
-                params![connection_id, t, n],
-            )?;
-        }
-    }
-    tx.commit()?;
+/// saveStudioTags + saveStudioTableTags. Writes only the difference from the
+/// snapshot the studio loaded, so the tables page's concurrent tag edits are
+/// not lost to a full replace.
+pub fn save_tags(connection_id: i64, before: &TagState, after: &TagState) -> Result<()> {
+    rexa_store::tags::apply(connection_id, before, after)?;
     Ok(())
 }
 

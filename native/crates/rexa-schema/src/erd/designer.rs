@@ -85,10 +85,89 @@ fn storage_key(connection_id: i64) -> String {
     format!("rexa-db-erd-projects-{connection_id}")
 }
 
+/// Key used by the earlier native ERD editor (`erd_project.rs`). Records there
+/// stored `tables` as an array and may still have open `erd-project` tabs.
+const LEGACY_STORAGE_PREFIX: &str = "rexadb.erd.projects.v1.";
+
+fn legacy_storage_key(connection_id: i64) -> String {
+    format!("{LEGACY_STORAGE_PREFIX}{connection_id}")
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyErdProject {
+    id: String,
+    name: String,
+    schema_name: String,
+    #[serde(default)]
+    db_type: String,
+    #[serde(default)]
+    tables: Vec<DiagramTable>,
+    #[serde(default)]
+    positions: HashMap<String, (f32, f32)>,
+}
+
+impl LegacyErdProject {
+    fn into_project(self) -> ErdProject {
+        let stamp = now_iso();
+        let tables = self
+            .tables
+            .into_iter()
+            .map(|table| (table_key(&table.schema, &table.name), from_diagram(&table)))
+            .collect();
+        let positions = (!self.positions.is_empty()).then(|| {
+            self.positions
+                .into_iter()
+                .map(|(key, (x, y))| (key, Pos { x, y }))
+                .collect()
+        });
+        ErdProject {
+            id: self.id,
+            name: self.name,
+            schema_name: self.schema_name,
+            db_type: self.db_type,
+            tables,
+            positions,
+            created_at: stamp.clone(),
+            updated_at: stamp,
+        }
+    }
+}
+
+fn legacy_projects(raw: &str) -> Vec<ErdProject> {
+    serde_json::from_str::<Vec<LegacyErdProject>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .map(LegacyErdProject::into_project)
+        .collect()
+}
+
+fn read_raw_setting(key: &str) -> Option<String> {
+    rexa_store::Store::open()
+        .ok()
+        .and_then(|s| s.setting(key).ok().flatten())
+        .or_else(|| rexa_store::WebStore::open()?.get(key).ok().flatten())
+}
+
 fn read_all(connection_id: i64) -> Vec<ErdProject> {
     let key = storage_key(connection_id);
-    let raw = rexa_store::Store::open().ok().and_then(|s| s.setting(&key).ok().flatten()).or_else(|| rexa_store::WebStore::open()?.get(&key).ok().flatten());
-    raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default()
+    let mut projects: Vec<ErdProject> = read_raw_setting(&key)
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default();
+    if let Some(raw) = read_raw_setting(&legacy_storage_key(connection_id)) {
+        let mut migrated = false;
+        for project in legacy_projects(&raw) {
+            if projects.iter().any(|existing| existing.id == project.id) {
+                continue;
+            }
+            projects.push(project);
+            migrated = true;
+        }
+        if migrated {
+            write_all(connection_id, &projects);
+        }
+    }
+    projects
 }
 
 fn write_all(connection_id: i64, projects: &[ErdProject]) {
@@ -512,7 +591,7 @@ impl ErdDesignerView {
             cx.notify();
             return;
         }
-        let table = ErdTable {
+        let mut table = ErdTable {
             schema: current.schema_name.clone(),
             name: trimmed,
             columns: s
@@ -522,6 +601,22 @@ impl ErdDesignerView {
                 .map(|(c, n)| ErdColumn { name: n.clone(), ty: c.ty.trim().into(), is_primary: c.primary, is_nullable: if c.primary { false } else { c.nullable }, references: c.references.clone() })
                 .collect(),
         };
+        // Column renames must follow the references that point at them,
+        // otherwise the relationship disappears and export SQL is broken.
+        let column_renames: Vec<(String, String)> = s
+            .initial
+            .as_ref()
+            .map(|initial| {
+                initial
+                    .columns
+                    .iter()
+                    .zip(table.columns.iter())
+                    .filter(|(old, new)| old.name != new.name)
+                    .map(|(old, new)| (old.name.clone(), new.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let old_table_schema = s.initial.as_ref().map(|t| t.schema.clone()).unwrap_or_else(|| current.schema_name.clone());
         self.sheet = None;
         let mut next = current.clone();
         if let Some(old) = editing.as_ref().filter(|o| **o != table.name) {
@@ -536,6 +631,31 @@ impl ErdDesignerView {
             if let Some(p) = next.positions.as_mut() {
                 if let Some(pos) = p.remove(old) {
                     p.insert(table.name.clone(), pos);
+                }
+            }
+        }
+        if let Some(old) = editing.as_ref().filter(|o| **o != table.name) {
+            let new_name = table.name.clone();
+            for c in table.columns.iter_mut() {
+                if let Some(r) = c.references.as_mut().filter(|r| r.table == *old) {
+                    r.table = new_name.clone();
+                }
+            }
+        }
+        if !column_renames.is_empty() {
+            let rename = |c: &mut ErdColumn| {
+                if let Some(r) = c.references.as_mut().filter(|r| r.schema == old_table_schema && r.table == table.name) {
+                    if let Some((_, new)) = column_renames.iter().find(|(old, _)| *old == r.column) {
+                        r.column = new.clone();
+                    }
+                }
+            };
+            for c in table.columns.iter_mut() {
+                rename(c);
+            }
+            for t in next.tables.values_mut() {
+                for c in t.columns.iter_mut() {
+                    rename(c);
                 }
             }
         }
@@ -1051,13 +1171,27 @@ impl Render for ErdDesignerView {
 pub fn init(cx: &mut App) {
     Registry::tab(cx, "rexa-erd-designer", |spec, session, _window, cx| {
         let TabSpec::View { view, params } = spec else { return None };
-        if view != "erd-designer" {
+        // `erd-project` is the tab id used by the earlier native editor.
+        if view != "erd-designer" && view != "erd-project" {
             return None;
         }
-        // `erd-<id>` (optionally `::pane::…`), or the tab's `erdId`.
-        let erd_id = params.get("erdId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| {
-            params.get("id").and_then(|v| v.as_str()).and_then(|id| id.split("::pane::").next()).and_then(|id| id.strip_prefix("erd-")).filter(|s| !s.is_empty() && *s != "designer").map(str::to_string)
-        });
+        // `erd-<id>` (optionally `::pane::…`), `erd-project-<id>`, or the
+        // tab's `erdId` / legacy `projectId`.
+        let erd_id = params
+            .get("erdId")
+            .or_else(|| params.get("projectId"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                params.get("id").and_then(|v| v.as_str()).and_then(|id| {
+                    let id = id.split("::pane::").next().unwrap_or(id);
+                    id.strip_prefix("erd-project-")
+                        .or_else(|| id.strip_prefix("erd-"))
+                        .filter(|s| !s.is_empty() && *s != "designer" && *s != "project")
+                        .map(str::to_string)
+                })
+            });
         Some(Into::<AnyView>::into(cx.new(|cx| ErdDesignerView::new(session, erd_id, cx))))
     });
 }
@@ -1065,6 +1199,17 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_projects_migrate() {
+        let raw = r#"[{"id":"erd-1","name":"Old","schemaName":"public","dbType":"postgres","tables":[{"schema":"public","name":"users","columns":[{"name":"id","type":"int","isPrimary":true,"isNullable":false,"references":null},{"name":"parent_id","type":"int","isPrimary":false,"isNullable":true,"references":["public","users","id"]}]}],"positions":{"users":[1.0,2.0]}}]"#;
+        let projects = legacy_projects(raw);
+        assert_eq!(projects.len(), 1);
+        let project = &projects[0];
+        assert_eq!(project.id, "erd-1");
+        assert_eq!(project.tables["public.users"].columns[1].references.as_ref().unwrap().table, "users");
+        assert_eq!(project.positions.as_ref().unwrap()["users"], Pos { x: 1., y: 2. });
+    }
+
     #[test]
     fn project_json_matches_original_shape() {
         let raw = r#"[{"id":"erd_x_1","name":"N","schemaName":"public","dbType":"postgres","tables":{"public.users":{"schema":"public","name":"users","columns":[{"name":"id","type":"UUID","isPrimary":true,"isNullable":false,"references":null}]}},"positions":{"users":{"x":1,"y":2}},"createdAt":"a","updatedAt":"b"}]"#;

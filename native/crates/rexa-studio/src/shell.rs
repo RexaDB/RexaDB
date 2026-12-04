@@ -143,9 +143,16 @@ impl Studio {
 
     /// Bubble phase: everything else, unless a focused editor consumed the key.
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "escape" && self.menu.is_some() {
-            self.close_menu(cx);
-            return;
+        if e.keystroke.key == "escape" {
+            if self.menu.is_some() {
+                self.close_menu(cx);
+                return;
+            }
+            if self.layout_popover_open {
+                self.layout_popover_open = false;
+                cx.notify();
+                return;
+            }
         }
         let m = &e.keystroke.modifiers;
         // Never hijack native clipboard/edit shortcuts; "/" (AI mode) belongs to the SQL editor.

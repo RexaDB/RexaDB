@@ -76,16 +76,38 @@ impl ImportExport {
             set_step(&this, 1, cx);
             let generated = runtime::spawn(async move {
                 if let Some((schema, table, _)) = table_export {
-                    return export_table(driver, &schema, &table, format).await;
+                    return export_table(driver, &schema, &table, format)
+                        .await
+                        .map(|content| (content, Vec::new()));
                 }
-                let snapshot = super::snapshots::create_snapshot_file(driver, None, connection.connection_string.clone(), "export".into()).await?;
+                let snapshot = super::snapshots::create_snapshot_file(
+                    driver,
+                    None,
+                    connection.connection_string.clone(),
+                    "export".into(),
+                    None,
+                )
+                .await?;
+                let warnings = snapshot["meta"]["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|warning| {
+                        let table = warning.get("table").and_then(Value::as_str);
+                        let message = warning.get("message").and_then(Value::as_str)?;
+                        Some(match table {
+                            Some(table) => format!("{table}: {message}"),
+                            None => message.to_string(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
                 let schema = snapshot.get("schemaSQL").and_then(Value::as_str).unwrap_or_default();
                 let data = snapshot.get("dataSQL").and_then(Value::as_str).unwrap_or_default();
-                build_bundle(schema, data, format)
+                build_bundle(schema, data, format).map(|content| (content, warnings))
             })
             .await
             .map_err(|e| anyhow::anyhow!("{e:#}"));
-            let content = match generated {
+            let (content, warnings) = match generated {
                 Ok(content) => content,
                 Err(error) => {
                     this.update(cx, |this, cx| {
@@ -117,7 +139,20 @@ impl ImportExport {
             this.update(cx, |this, cx| {
                 match saved {
                     Ok(true) => {
-                        rexa_ui::toast::success(format!("Database exported as {}", format.to_uppercase()), cx);
+                        if warnings.is_empty() {
+                            rexa_ui::toast::success(format!("Database exported as {}", format.to_uppercase()), cx);
+                        } else {
+                            let detail = warnings.join("; ");
+                            let detail: String = detail.chars().take(400).collect();
+                            rexa_ui::toast::warning(
+                                format!(
+                                    "Database exported as {} with {} warning(s): {detail}",
+                                    format.to_uppercase(),
+                                    warnings.len()
+                                ),
+                                cx,
+                            );
+                        }
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -182,12 +217,19 @@ impl ImportExport {
                     if !driver.kind().is_postgres_catalog() {
                         anyhow::bail!("Database bundle import is currently supported only for PostgreSQL connections.");
                     }
-                    let full_sql = parse_bundle(&content, format)?;
-                    if full_sql.trim().is_empty() {
+                    let (schema_sql, data_sql) = parse_bundle(&content, format)?;
+                    if schema_sql.trim().is_empty() && data_sql.as_deref().unwrap_or_default().trim().is_empty() {
                         anyhow::bail!("Import file does not contain a valid SQL payload.");
                     }
                     let noop = |_: &str, _: usize, _: usize, _: &str| {};
-                    super::transfer::apply::reset_and_apply_sql(&driver, &connection_string, &full_sql, None, &noop).await?;
+                    super::transfer::apply::reset_and_apply_sql(
+                        &driver,
+                        &connection_string,
+                        &schema_sql,
+                        data_sql.as_deref(),
+                        &noop,
+                    )
+                    .await?;
                     anyhow::Ok(())
                 })
                 .await
@@ -247,17 +289,20 @@ fn build_bundle(schema: &str, data: &str, format: &str) -> anyhow::Result<String
 }
 
 /// `importDatabaseBundle`'s payload extraction for the selected import format.
-fn parse_bundle(content: &str, format: &str) -> anyhow::Result<String> {
+/// Returns the schema statements separately from the row `INSERT`s so the
+/// restore can apply the data after the full schema (and order it by foreign
+/// keys) instead of interleaving it with structural statements.
+fn parse_bundle(content: &str, format: &str) -> anyhow::Result<(String, Option<String>)> {
     match format {
-        "sql" => Ok(content.to_string()),
+        "sql" => Ok(split_bundle_payload(content)),
         "json" => {
             let value: Value = serde_json::from_str(content)?;
             if let Some(sql) = value.get("fullSql").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return Ok(sql.to_string());
+                return Ok(split_bundle_payload(sql));
             }
             let schema = value.get("schemaSql").and_then(Value::as_str).unwrap_or_default();
             let data = value.get("dataSql").and_then(Value::as_str).unwrap_or_default();
-            Ok(format!("{schema}\n\n{data}"))
+            Ok((schema.to_string(), (!data.trim().is_empty()).then(|| data.to_string())))
         }
         _ => {
             use base64::Engine;
@@ -269,12 +314,63 @@ fn parse_bundle(content: &str, format: &str) -> anyhow::Result<String> {
                 if cells.len() >= 3 && cells[0] == "payload" && cells[1] == "full_sql_base64" {
                     let payload = cells[2..].join(",");
                     let bytes = base64::engine::general_purpose::STANDARD.decode(payload.trim()).unwrap_or_default();
-                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                    return Ok(split_bundle_payload(&String::from_utf8_lossy(&bytes)));
                 }
             }
-            Ok(String::new())
+            Ok((String::new(), None))
         }
     }
+}
+
+/// Split the schema statements from the row data. Bundles created by the app
+/// carry `-- Data for <schema>.<table>` markers; older or hand-written SQL is
+/// split by classifying `INSERT` statements.
+fn split_bundle_payload(full_sql: &str) -> (String, Option<String>) {
+    if let Some(offset) = first_data_marker(full_sql) {
+        let schema = full_sql[..offset].trim_end().to_string();
+        let data = full_sql[offset..].trim_start();
+        return (schema, (!data.is_empty()).then(|| data.to_string()));
+    }
+    let mut schema = Vec::new();
+    let mut data = Vec::new();
+    for statement in super::transfer::sql::split_sql_statements(full_sql) {
+        let executable = super::transfer::sql::strip_comment_lines(&statement);
+        if executable.is_empty() {
+            continue;
+        }
+        if is_insert_statement(&executable) {
+            data.push(statement);
+        } else {
+            schema.push(statement);
+        }
+    }
+    let join = |statements: Vec<String>| {
+        statements
+            .into_iter()
+            .map(|statement| if statement.trim_end().ends_with(';') { statement } else { format!("{statement};") })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (join(schema), (!data.is_empty()).then(|| join(data)))
+}
+
+fn first_data_marker(sql: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in sql.split_inclusive('\n') {
+        if line.trim_start().starts_with("-- Data for ") {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn is_insert_statement(sql: &str) -> bool {
+    let trimmed = sql.trim_start();
+    trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("INSERT"))
+        && trimmed[6..].starts_with(char::is_whitespace)
 }
 
 /// `parseCsvLine` of export-helpers.
@@ -533,9 +629,28 @@ mod tests {
     fn bundle_round_trips_through_each_format() {
         for format in ["sql", "json", "csv"] {
             let bundle = build_bundle("CREATE TABLE a (id int);", "INSERT INTO a VALUES (1);", format).unwrap();
-            let sql = parse_bundle(&bundle, format).unwrap();
-            assert_eq!(sql, "CREATE TABLE a (id int);\nINSERT INTO a VALUES (1);", "{format}");
+            let (schema, data) = parse_bundle(&bundle, format).unwrap();
+            assert_eq!(schema, "CREATE TABLE a (id int);", "{format}");
+            assert_eq!(data.as_deref(), Some("INSERT INTO a VALUES (1);"), "{format}");
         }
+    }
+
+    #[test]
+    fn bundle_splits_schema_from_marked_data() {
+        let payload = "CREATE TABLE public.users (id int);\n\n-- Data for public.users (1 rows)\nINSERT INTO \"public\".\"users\" (\"id\") VALUES (1);\n";
+        let (schema, data) = split_bundle_payload(payload);
+        assert_eq!(schema, "CREATE TABLE public.users (id int);");
+        let data = data.unwrap();
+        assert!(data.starts_with("-- Data for public.users"));
+        assert!(data.contains("INSERT INTO"));
+    }
+
+    #[test]
+    fn bundle_classifies_legacy_inserts_as_data() {
+        let payload = "CREATE TABLE child (id int);\nCREATE TABLE parent (id int);\nINSERT INTO child (id) VALUES (1);\nINSERT INTO parent (id) VALUES (1);";
+        let (schema, data) = split_bundle_payload(payload);
+        assert_eq!(schema, "CREATE TABLE child (id int);\nCREATE TABLE parent (id int);");
+        assert_eq!(data.as_deref(), Some("INSERT INTO child (id) VALUES (1);\nINSERT INTO parent (id) VALUES (1);"));
     }
 }
 

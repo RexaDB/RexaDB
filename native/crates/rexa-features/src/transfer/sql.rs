@@ -530,6 +530,31 @@ pub fn strip_comment_lines(sql: &str) -> String {
 
 /// `parseDataChunks`
 pub fn parse_data_chunks(data_sql: &str) -> Vec<DataChunk> {
+    // Bundles written by the app mark every table's rows. Older bundles and
+    // hand-written files have no markers: group their `INSERT`s by target
+    // table so dependency ordering still applies.
+    if !data_sql.lines().any(|line| chunk_marker(line).is_some()) {
+        let mut groups: Vec<(String, String, Vec<String>)> = Vec::new();
+        for stmt in split_sql_statements(data_sql) {
+            let executable = strip_comment_lines(&stmt);
+            if executable.is_empty() {
+                continue;
+            }
+            let (schema, table) = insert_target(&executable).unwrap_or_default();
+            match groups.iter_mut().find(|(s, t, _)| *s == schema && *t == table) {
+                Some((_, _, parts)) => parts.push(executable),
+                None => groups.push((schema, table, vec![executable])),
+            }
+        }
+        return groups
+            .into_iter()
+            .map(|(schema, table, parts)| DataChunk {
+                schema,
+                table,
+                sql: parts.into_iter().map(|p| if p.ends_with(';') { p } else { format!("{p};") }).collect::<Vec<_>>().join("\n"),
+            })
+            .collect();
+    }
     let mut chunks = Vec::new();
     let mut current: Option<(String, String, Vec<String>)> = None;
     let flush = |current: &mut Option<(String, String, Vec<String>)>, chunks: &mut Vec<DataChunk>| {
@@ -561,6 +586,26 @@ pub fn parse_data_chunks(data_sql: &str) -> Vec<DataChunk> {
     }
     flush(&mut current, &mut chunks);
     chunks
+}
+
+/// Target `(schema, table)` of an `INSERT INTO` statement (schema may be empty).
+fn insert_target(stmt: &str) -> Option<(String, String)> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)^\s*INSERT\s+INTO\s+((?:"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)(?:\s*\.\s*(?:"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*))?)"#,
+        )
+        .unwrap()
+    });
+    let raw = RE.captures(stmt)?.get(1)?.as_str();
+    let parts: Vec<String> = raw
+        .split('.')
+        .map(|part| part.trim().trim_matches('"').replace("\"\"", "\""))
+        .collect();
+    match parts.as_slice() {
+        [table] => Some((String::new(), table.clone())),
+        [.., schema, table] => Some((schema.clone(), table.clone())),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -656,6 +701,23 @@ mod tests {
         let deps = vec![TableDependency { schema: "public".into(), table: "child".into(), ref_schema: "public".into(), ref_table: "parent".into() }];
         let ordered = order_chunks_by_dependency(&chunks, &deps);
         assert_eq!(ordered[0].table, "parent");
+    }
+
+    #[test]
+    fn unmarked_inserts_group_by_table_and_order() {
+        let data = "INSERT INTO public.orders (id) VALUES (1);\n\
+                    INSERT INTO users (id) VALUES (1);\n\
+                    INSERT INTO public.orders (id) VALUES (2);\n";
+        let chunks = parse_data_chunks(data);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].schema, "public");
+        assert_eq!(chunks[0].table, "orders");
+        assert!(chunks[0].sql.contains("VALUES (1)") && chunks[0].sql.contains("VALUES (2)"));
+        assert_eq!(chunks[1].schema, "");
+        assert_eq!(chunks[1].table, "users");
+        let deps = vec![TableDependency { schema: "public".into(), table: "orders".into(), ref_schema: "".into(), ref_table: "users".into() }];
+        let ordered = order_chunks_by_dependency(&chunks, &deps);
+        assert_eq!(ordered[0].table, "users");
     }
 
     #[test]

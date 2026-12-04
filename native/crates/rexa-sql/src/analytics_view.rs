@@ -2,26 +2,48 @@
 //! the Query History screen.
 
 use crate::store::{HistoryEntry, SqlStore};
-use gpui::{div, prelude::*, Context, FontWeight, Window};
+use gpui::{div, prelude::*, Context, FontWeight, Subscription, Window};
 use gpui_component::scroll::ScrollableElement;
-use rexa_core::Session;
+use rexa_core::{Session, StudioEvent, TabSpec};
 use rexa_ui::{ActiveTokens, Tw};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub struct AnalyticsView {
+    connection_id: i64,
     connection_name: String,
+    spec: TabSpec,
     history: Vec<HistoryEntry>,
+    _sub: Subscription,
 }
 
 impl AnalyticsView {
-    pub fn new(session: Arc<Session>, _cx: &mut Context<Self>) -> Self {
-        let history = SqlStore::open()
-            .and_then(|store| store.history(session.connection.id))
+    pub fn new(session: Arc<Session>, spec: TabSpec, cx: &mut Context<Self>) -> Self {
+        let sub = cx.subscribe(&rexa_core::studio_bus(cx), move |this, _, event: &StudioEvent, cx| {
+            if matches!(event, StudioEvent::TabCommand { tab, command } if *tab == this.spec && command == "REFRESH_CURRENT_TAB") {
+                this.reload(cx);
+            }
+        });
+        let mut this = Self {
+            connection_id: session.connection.id,
+            connection_name: session.connection.name.clone(),
+            spec,
+            history: Vec::new(),
+            _sub: sub,
+        };
+        this.reload(cx);
+        this
+    }
+
+    /// Re-read history without closing the tab; "Refresh Current Tab" sends a
+    /// [`StudioEvent::TabCommand`] and views that keep their state must reload.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.history = SqlStore::open()
+            .and_then(|store| store.history(self.connection_id))
             .unwrap_or_default()
             .into_iter()
             .rev()
             .collect();
-        Self { connection_name: session.connection.name.clone(), history }
+        cx.notify();
     }
 
     fn metric(label: &'static str, value: String, detail: String, cx: &mut Context<Self>) -> impl IntoElement {

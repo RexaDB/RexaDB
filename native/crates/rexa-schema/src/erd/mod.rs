@@ -464,6 +464,20 @@ impl SchemaDiagram {
         cx.notify();
     }
 
+    /// Like `applyAutoLayout`, but with the grid layout: ignore saved positions,
+    /// persist the result and fit the view.
+    fn apply_grid_layout(&mut self, cx: &mut Context<Self>) {
+        self.layout_mode = LayoutMode::Grid;
+        let (nodes, edges) = self.layout_input();
+        let pos = layout::grid(&nodes, &edges);
+        self.positions = Rc::new(self.tables.iter().map(|t| pos.get(&t.name).copied().unwrap_or((0., 0.))).collect());
+        if self.editable {
+            cx.emit(DiagramEvent::PositionsChanged(self.position_map()));
+        }
+        self.pending_fit = Some((None, 0.2, 400.));
+        cx.notify();
+    }
+
     fn position_map(&self) -> HashMap<String, (f32, f32)> {
         self.tables.iter().zip(self.positions.iter()).map(|(t, p)| (t.name.clone(), *p)).collect()
     }
@@ -1098,11 +1112,7 @@ impl SchemaDiagram {
                 .p(px(2.))
                 .shadow(rexa_ui::popup::shadow_sm())
                 .child(seg("erd-auto", "Auto", mode == LayoutMode::Auto).on_click(cx.listener(|v, _, _, cx| v.apply_auto_layout(cx))))
-                .child(seg("erd-grid", "Grid", mode == LayoutMode::Grid).on_click(cx.listener(|v, _, _, cx| {
-                    v.layout_mode = LayoutMode::Grid;
-                    v.relayout();
-                    cx.notify();
-                }))),
+                .child(seg("erd-grid", "Grid", mode == LayoutMode::Grid).on_click(cx.listener(|v, _, _, cx| v.apply_grid_layout(cx)))),
         );
         if !editable {
             row = row.child(tool("erd-refresh", IconName::RefreshCw, "Refresh".into()).on_click(cx.listener(|v, _, _, cx| v.load(cx))));

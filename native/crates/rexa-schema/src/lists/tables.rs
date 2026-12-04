@@ -136,50 +136,24 @@ pub fn matches_table_name(name: &str, query: &str, case_sensitive: bool, wildcar
 
 // ---- tags (studio `tags` / `table_tags`) --------------------------------------------------
 
-fn tags_db() -> Option<rusqlite::Connection> {
-    let db = rusqlite::Connection::open(rexa_store::Store::database_path()).ok()?;
-    db.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE, name TEXT NOT NULL, color TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS table_tags (id INTEGER PRIMARY KEY AUTOINCREMENT, connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE, table_name TEXT NOT NULL, tag_name TEXT NOT NULL);",
-    )
-    .ok()?;
-    Some(db)
+type TagState = (Vec<(String, String)>, HashMap<String, Vec<String>>);
+
+/// Serialize a Mongo command in the JSON form its driver accepts (the actions
+/// below used to emit SQL, which a Mongo connection cannot run).
+fn mongo_command(command: serde_json::Value) -> String {
+    command.to_string()
 }
 
-fn load_tags(connection_id: i64) -> (Vec<(String, String)>, HashMap<String, Vec<String>>) {
-    let mut tags = Vec::new();
-    let mut table_tags: HashMap<String, Vec<String>> = HashMap::new();
-    let Some(db) = tags_db() else { return (tags, table_tags) };
-    if let Ok(mut s) = db.prepare("SELECT name, color FROM tags WHERE connection_id = ?1 ORDER BY id") {
-        if let Ok(rows) = s.query_map([connection_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            tags = rows.flatten().collect();
-        }
-    }
-    if let Ok(mut s) = db.prepare("SELECT table_name, tag_name FROM table_tags WHERE connection_id = ?1") {
-        if let Ok(rows) = s.query_map([connection_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            for (t, n) in rows.flatten() {
-                table_tags.entry(t).or_default().push(n);
-            }
-        }
-    }
-    (tags, table_tags)
+fn load_tags(connection_id: i64) -> TagState {
+    rexa_store::tags::load(connection_id)
 }
 
-fn save_tags(connection_id: i64, tags: &[(String, String)], table_tags: &HashMap<String, Vec<String>>) {
-    let Some(mut db) = tags_db() else { return };
-    let Ok(tx) = db.transaction() else { return };
-    let _ = tx.execute("DELETE FROM tags WHERE connection_id = ?1", [connection_id]);
-    for (n, c) in tags {
-        let _ = tx.execute("INSERT INTO tags(connection_id, name, color) VALUES (?1, ?2, ?3)", rusqlite::params![connection_id, n, c]);
+/// Apply only this page's changes against the snapshot it loaded, so edits made
+/// in the studio sidebar in between are not overwritten.
+fn save_tags(connection_id: i64, before: &TagState, after: &TagState) {
+    if let Err(e) = rexa_store::tags::apply(connection_id, before, after) {
+        eprintln!("[rexadb] Failed to save tags: {e:#}");
     }
-    let _ = tx.execute("DELETE FROM table_tags WHERE connection_id = ?1", [connection_id]);
-    for (t, names) in table_tags {
-        for n in names {
-            let _ = tx.execute("INSERT INTO table_tags(connection_id, table_name, tag_name) VALUES (?1, ?2, ?3)", rusqlite::params![connection_id, t, n]);
-        }
-    }
-    let _ = tx.commit();
 }
 
 // ---- view ------------------------------------------------------------------------------------
@@ -199,6 +173,8 @@ pub struct TablesList {
     data_api: bool,
     tags: Vec<(String, String)>,
     table_tags: HashMap<String, Vec<String>>,
+    /// The tag state this page loaded; saves write only the difference.
+    tags_snapshot: TagState,
     tag_filter: Vec<String>,
     type_filter: TypeFilter,
     case_sensitive: bool,
@@ -261,6 +237,7 @@ impl ListView for TablesList {
         let (tags, table_tags) = load_tags(self.base.session.connection.id);
         self.tags = tags;
         self.table_tags = table_tags;
+        self.tags_snapshot = (self.tags.clone(), self.table_tags.clone());
     }
 }
 
@@ -277,6 +254,7 @@ impl TablesList {
             data_api: false,
             tags: Vec::new(),
             table_tags: HashMap::new(),
+            tags_snapshot: (Vec::new(), HashMap::new()),
             tag_filter: Vec::new(),
             type_filter: TypeFilter::All,
             case_sensitive: false,
@@ -338,10 +316,19 @@ impl TablesList {
     // ---- actions (studio handlers) -----------------------------------------------------
 
     fn open_sql_editor(&self, table: &str, schema: &str, cx: &mut App) {
+        let qualified = self.quoted(schema, table);
         let (sql, title) = match self.db_type() {
             "mongodb" => (format!("db.{table}.find({{}}).limit(100)"), "New JSON Query"),
             "redis" => ("PING".to_string(), "New Command"),
-            _ => (format!("SELECT * FROM {} LIMIT 100", self.quoted(schema, table)), "New Query"),
+            // SQL Server and Oracle reject `LIMIT`; use their own row-limit forms.
+            _ => {
+                let sql = match self.base.session.driver.kind() {
+                    Kind::MsSql => format!("SELECT TOP 100 * FROM {qualified}"),
+                    Kind::Oracle => format!("SELECT * FROM {qualified} FETCH FIRST 100 ROWS ONLY"),
+                    _ => format!("SELECT * FROM {qualified} LIMIT 100"),
+                };
+                (sql, "New Query")
+            }
         };
         rexa_core::open_tab(TabSpec::Query { id: String::new(), title: title.into(), sql }, cx);
     }
@@ -388,12 +375,22 @@ impl TablesList {
 
     /// `duplicateTable`: `<table>_copy` with the data.
     fn duplicate(&self, table: &str, schema: &str, cx: &mut App) {
-        let src = self.quoted(schema, table);
-        let dst = self.quoted(schema, &format!("{table}_copy"));
-        let sql = match self.base.session.driver.kind() {
-            Kind::Postgres => format!("CREATE TABLE {dst} (LIKE {src} INCLUDING ALL); INSERT INTO {dst} SELECT * FROM {src};"),
-            Kind::MySql => format!("CREATE TABLE {dst} LIKE {src}; INSERT INTO {dst} SELECT * FROM {src};"),
-            _ => format!("CREATE TABLE {dst} AS SELECT * FROM {src};"),
+        let sql = if self.db_type() == "mongodb" {
+            mongo_command(serde_json::json!({
+                "operation": "cloneCollection",
+                "collection": table,
+                "targetCollection": format!("{table}_copy"),
+            }))
+        } else {
+            let src = self.quoted(schema, table);
+            let dst = self.quoted(schema, &format!("{table}_copy"));
+            match self.base.session.driver.kind() {
+                Kind::Postgres => format!("CREATE TABLE {dst} (LIKE {src} INCLUDING ALL); INSERT INTO {dst} SELECT * FROM {src};"),
+                Kind::MySql => format!("CREATE TABLE {dst} LIKE {src}; INSERT INTO {dst} SELECT * FROM {src};"),
+                // SQL Server has no `CREATE TABLE … AS SELECT`.
+                Kind::MsSql => format!("SELECT * INTO {dst} FROM {src};"),
+                _ => format!("CREATE TABLE {dst} AS SELECT * FROM {src};"),
+            }
         };
         crate::actions::run(&self.base.session, sql, format!("Duplicated {table}"), "Failed to duplicate table", cx, |_, _| {});
     }
@@ -407,7 +404,13 @@ impl TablesList {
 
     fn truncate(&self, table: &str, schema: &str, cx: &mut App) {
         let mongo = self.db_type() == "mongodb";
-        let sql = if self.db_type() == "sqlite" { format!("DELETE FROM {}", self.quoted(schema, table)) } else { format!("TRUNCATE TABLE {}", self.quoted(schema, table)) };
+        let sql = if mongo {
+            mongo_command(serde_json::json!({ "operation": "deleteMany", "collection": table, "filter": {} }))
+        } else if self.db_type() == "sqlite" {
+            format!("DELETE FROM {}", self.quoted(schema, table))
+        } else {
+            format!("TRUNCATE TABLE {}", self.quoted(schema, table))
+        };
         crate::actions::confirm_run(
             &self.base.session,
             &if mongo { format!("Empty collection \"{table}\"?") } else { format!("Empty table \"{table}\"?") },
@@ -423,12 +426,17 @@ impl TablesList {
 
     fn delete(&self, table: &str, schema: &str, cx: &mut App) {
         let mongo = self.db_type() == "mongodb";
+        let sql = if mongo {
+            mongo_command(serde_json::json!({ "operation": "dropCollection", "collection": table }))
+        } else {
+            format!("DROP TABLE {}", self.quoted(schema, table))
+        };
         crate::actions::confirm_run(
             &self.base.session,
             &if mongo { format!("Delete collection \"{table}\"?") } else { format!("Delete table \"{table}\"?") },
             format!("Are you sure you want to delete this {}? This action cannot be undone.", if mongo { "collection" } else { "table" }),
             "Delete",
-            format!("DROP TABLE {}", self.quoted(schema, table)),
+            sql,
             String::new(),
             "Failed to delete table",
             cx,
@@ -451,7 +459,9 @@ impl TablesList {
     }
 
     fn persist_tags(&mut self, cx: &mut Context<Self>) {
-        save_tags(self.base.session.connection.id, &self.tags, &self.table_tags);
+        let after = (self.tags.clone(), self.table_tags.clone());
+        save_tags(self.base.session.connection.id, &self.tags_snapshot, &after);
+        self.tags_snapshot = after;
         cx.notify();
     }
 

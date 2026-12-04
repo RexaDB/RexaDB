@@ -6,6 +6,7 @@ mod credentials;
 mod mcp_audit;
 mod paths;
 mod settings_admin;
+pub mod tags;
 mod webstore;
 
 pub use connection_writes::{
