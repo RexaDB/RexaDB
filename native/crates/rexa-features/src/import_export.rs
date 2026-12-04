@@ -222,7 +222,7 @@ impl ImportExport {
                         anyhow::bail!("Import file does not contain a valid SQL payload.");
                     }
                     let noop = |_: &str, _: usize, _: usize, _: &str| {};
-                    super::transfer::apply::reset_and_apply_sql(
+                    let (warnings, skipped_rows) = super::transfer::apply::reset_and_apply_sql(
                         &driver,
                         &connection_string,
                         &schema_sql,
@@ -230,21 +230,38 @@ impl ImportExport {
                         &noop,
                     )
                     .await?;
-                    anyhow::Ok(())
+                    anyhow::Ok((warnings, skipped_rows))
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:#}")),
                 Err(e) => Err(e),
             };
-            if applied.is_ok() {
+            let success = matches!(&applied, Ok((_, skipped)) if *skipped == 0);
+            if success {
                 set_step(&this, 2, cx);
                 // loadInitialDataWithConn → the explorer and open tabs reload.
                 cx.update(|cx| rexa_core::emit_studio(StudioEvent::SchemaChanged, cx));
             }
             this.update(cx, |this, cx| {
                 match applied {
-                    Ok(()) => {
+                    Ok((warnings, skipped_rows)) if skipped_rows == 0 && warnings.is_empty() => {
                         rexa_ui::toast::success("Database imported successfully", cx);
+                    }
+                    Ok((warnings, skipped_rows)) => {
+                        let mut message = if skipped_rows > 0 {
+                            format!("Import completed with {skipped_rows} skipped row(s); the database may be incomplete.")
+                        } else {
+                            "Import completed with warnings; review the database before using it.".to_string()
+                        };
+                        if !warnings.is_empty() {
+                            let shown = warnings.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+                            message.push(' ');
+                            message.push_str(&shown);
+                            if warnings.len() > 3 {
+                                message.push_str(&format!(" (+{} more)", warnings.len() - 3));
+                            }
+                        }
+                        rexa_ui::toast::error(message, cx);
                     }
                     Err(error) => {
                         let message = error.to_string();

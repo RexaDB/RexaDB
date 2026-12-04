@@ -183,7 +183,7 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
                 s.files.push((path.clone(), serde_json::to_string_pretty(&cfg)?));
                 s.env.push(("OPENCODE_CONFIG".into(), cwd_str(&path)));
             }
-            s.args.push(o.prompt.clone());
+            s.args.push(prompt_arg(&o.prompt));
         }
         "codex" => {
             s.program = bin(o, "codex");

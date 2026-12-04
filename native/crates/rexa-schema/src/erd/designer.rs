@@ -149,23 +149,37 @@ fn read_raw_setting(key: &str) -> Option<String> {
         .or_else(|| rexa_store::WebStore::open()?.get(key).ok().flatten())
 }
 
+fn legacy_migration_key(connection_id: i64) -> String {
+    format!("rexa-db-erd-projects-legacy-migrated-{connection_id}")
+}
+
 fn read_all(connection_id: i64) -> Vec<ErdProject> {
     let key = storage_key(connection_id);
     let mut projects: Vec<ErdProject> = read_raw_setting(&key)
         .and_then(|r| serde_json::from_str(&r).ok())
         .unwrap_or_default();
+    if read_raw_setting(&legacy_migration_key(connection_id)).as_deref() == Some("1") {
+        return projects;
+    }
     if let Some(raw) = read_raw_setting(&legacy_storage_key(connection_id)) {
-        let mut migrated = false;
+        let mut changed = false;
         for project in legacy_projects(&raw) {
             if projects.iter().any(|existing| existing.id == project.id) {
                 continue;
             }
             projects.push(project);
-            migrated = true;
+            changed = true;
         }
-        if migrated {
+        if let Ok(store) = rexa_store::Store::open() {
+            let _ = store.set_setting(&legacy_migration_key(connection_id), "1");
+            if changed {
+                let _ = store.set_setting(&key, &serde_json::to_string(&projects).unwrap_or_default());
+            }
+        } else if changed {
             write_all(connection_id, &projects);
         }
+    } else if let Ok(store) = rexa_store::Store::open() {
+        let _ = store.set_setting(&legacy_migration_key(connection_id), "1");
     }
     projects
 }
@@ -643,19 +657,23 @@ impl ErdDesignerView {
             }
         }
         if !column_renames.is_empty() {
-            let rename = |c: &mut ErdColumn| {
-                if let Some(r) = c.references.as_mut().filter(|r| r.schema == old_table_schema && r.table == table.name) {
-                    if let Some((_, new)) = column_renames.iter().find(|(old, _)| *old == r.column) {
-                        r.column = new.clone();
-                    }
-                }
-            };
-            for c in table.columns.iter_mut() {
-                rename(c);
-            }
+            let edited_key = table_key(&current.schema_name, &table.name);
             for t in next.tables.values_mut() {
                 for c in t.columns.iter_mut() {
-                    rename(c);
+                    if let Some(r) = c.references.as_mut().filter(|r| r.schema == old_table_schema && r.table == table.name) {
+                        if let Some((_, renamed)) = column_renames.iter().find(|(old, _)| *old == r.column) {
+                            r.column = renamed.clone();
+                        }
+                    }
+                }
+            }
+            if let Some(edited) = next.tables.get_mut(&edited_key) {
+                for c in edited.columns.iter_mut() {
+                    if let Some(r) = c.references.as_mut().filter(|r| r.schema == old_table_schema && r.table == table.name) {
+                        if let Some((_, renamed)) = column_renames.iter().find(|(old, _)| *old == r.column) {
+                            r.column = renamed.clone();
+                        }
+                    }
                 }
             }
         }
