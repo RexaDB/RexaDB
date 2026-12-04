@@ -51,23 +51,26 @@ Function .onInit
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/S" $1
-  IfErrors +2 0
-  StrCpy $Silent "1"
-  SetSilent silent
+  ${IfNot} ${Errors}
+    StrCpy $Silent "1"
+    SetSilent silent
+  ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/P" $1
-  IfErrors +2 0
-  StrCpy $Silent "1"
-  SetSilent silent
+  ${IfNot} ${Errors}
+    StrCpy $Silent "1"
+    SetSilent silent
+  ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/RELAUNCH" $1
-  IfErrors 0 relaunch
+  ${IfNot} ${Errors}
+    StrCpy $Relaunch "1"
+  ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/R" $1
-  IfErrors done relaunch
-relaunch:
-  StrCpy $Relaunch "1"
-done:
+  ${IfNot} ${Errors}
+    StrCpy $Relaunch "1"
+  ${EndIf}
 FunctionEnd
 
 Section "Install"
