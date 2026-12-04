@@ -1,8 +1,13 @@
 //! Port of hooks/use-app-update.ts + components/providers/app-update-context.tsx
-//! (read-only part): ask the same manifest the Tauri updater uses
-//! (`plugins.updater.endpoints` in src-tauri/tauri.conf.json) for the latest
-//! release and publish the result as the `rexa_core::update::UpdateState`
-//! global (read by the connections-home update pill and Settings → Advanced).
+//! (read-only part): ask the native update manifest for the latest release and
+//! publish the result as the `rexa_core::update::UpdateState` global (read by
+//! the connections-home update pill and Settings → Advanced).
+//!
+//! Native builds are published by `.github/workflows/native-build.yml` as
+//! `latest-native.json` on a rolling `native-latest` release. The Tauri manifest
+//! (`plugins.updater.endpoints` in src-tauri/tauri.conf.json) is used as a
+//! fallback so older/transitional builds still work, but a Tauri-only release
+//! is never treated as a native update (see `check_for_updates`).
 //! Downloading / installing lives in `update_install.rs`.
 
 use gpui::App;
@@ -11,6 +16,10 @@ use std::time::Duration;
 
 /// `tauri.conf.json` → `plugins.updater.endpoints[0]`.
 pub const UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/latest/download/latest.json";
+/// Native-only manifest (published by the GPUI/native release workflow). Checked
+/// in addition to the shared manifest so native releases can ship without
+/// overwriting the Tauri updater keys.
+pub const NATIVE_UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/download/native-latest/latest-native.json";
 /// The bound on every check (CHECK_TIMEOUT_MS).
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DISMISSED_KEY: &str = "rexa-db-dismissed-update";
@@ -85,8 +94,26 @@ struct Manifest {
 
 async fn fetch_manifest() -> anyhow::Result<Manifest> {
     let client = reqwest::Client::builder().timeout(CHECK_TIMEOUT).user_agent("RexaDB").build()?;
-    let resp = client.get(UPDATE_ENDPOINT).send().await?.error_for_status()?;
-    Ok(resp.json::<Manifest>().await?)
+    let mut last_err: Option<anyhow::Error> = None;
+    let mut fallback: Option<Manifest> = None;
+    let platform = crate::update_install::platform_key();
+    for endpoint in [NATIVE_UPDATE_ENDPOINT, UPDATE_ENDPOINT] {
+        match client.get(endpoint).send().await.and_then(|r| r.error_for_status()) {
+            Ok(resp) => match resp.json::<Manifest>().await {
+                Ok(m) => {
+                    if m.platforms.contains_key(platform) {
+                        return Ok(m);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(m);
+                    }
+                }
+                Err(e) => last_err = Some(e.into()),
+            },
+            Err(e) => last_err = Some(e.into()),
+        }
+    }
+    fallback.ok_or_else(|| last_err.unwrap_or_else(|| anyhow::anyhow!("Update check failed")))
 }
 
 /// checkForUpdates.

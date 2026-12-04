@@ -51,7 +51,7 @@ cat > "$out/latest-linux-$arch.json" <<JSON
   "version": "$version",
   "platforms": {
     "native-linux-$arch": {
-      "url": "https://github.com/RexaDB/RexaDB/releases/download/v$version/$(basename "$image")",
+      "url": "https://github.com/RexaDB/RexaDB/releases/download/${RELEASE_TAG:-native-v$version}/$(basename "$image")",
       "signature": "$signature"
     }
   }
