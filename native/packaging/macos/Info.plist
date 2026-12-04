@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>RexaDB</string>
+  <key>CFBundleName</key><string>RexaDB</string>
+  <key>CFBundleExecutable</key><string>rexadb</string>
+  <key>CFBundleIdentifier</key><string>@IDENTIFIER@</string>
+  <key>CFBundleIconFile</key><string>icon.icns</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <!-- Same prompt text as src-tauri/Info.plist: database connections to LAN hosts. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>RexaDB connects to databases running on devices on your local network.</string>
+  <!-- Database URLs (`open 'postgres://…'`, browser links), as src-tauri/Info.plist; handled in rexa-app open_target.rs. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>com.rexadb.database-url</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>postgres</string>
+        <string>postgresql</string>
+        <string>mysql</string>
+        <string>mariadb</string>
+        <string>mongodb</string>
+        <string>mongodb+srv</string>
+        <string>redis</string>
+        <string>rediss</string>
+        <string>mssql</string>
+        <string>sqlserver</string>
+        <string>clickhouse</string>
+        <string>clickhouses</string>
+        <string>duckdb</string>
+        <string>libsql</string>
+        <string>sqlite</string>
+        <string>oracle</string>
+        <string>trino</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

@@ -1,0 +1,161 @@
+name: Native build (GPUI)
+
+# Manual only: builds the native (Rust/GPUI) app in native/ on macOS, Linux and
+# Windows and uploads the packages as workflow artifacts. Nothing is published
+# to a release; the Tauri release pipeline (build.yml) is untouched.
+on:
+  workflow_dispatch:
+    inputs:
+      duckdb:
+        description: "Embed DuckDB (slow: builds DuckDB from C++ source)"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macOS-arm64
+          - os: macos-15-intel
+            name: macOS-x64
+          - os: ubuntu-22.04
+            name: Linux-x64
+          - os: windows-latest
+            name: Windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native/target
+      FEATURES: ${{ inputs.duckdb && '--features duckdb' || '' }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (native/rust-toolchain.toml)
+        shell: bash
+        run: |
+          cd native
+          rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libdbus-1-dev libzstd-dev pkg-config libfuse2
+
+      - name: Test
+        shell: bash
+        run: cd native && cargo test --workspace
+
+      # ---------- JDBC bridge (bridge.jar + jlinked JRE), as build.yml does ----------
+      # Not checked in; every package below ships it next to the binary.
+      - name: Build Java bridge (Docker)
+        if: runner.os == 'Linux'
+        run: bash resources/java-bridge/build.sh --docker
+
+      - uses: actions/setup-java@v4
+        if: runner.os != 'Linux'
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build Java bridge
+        if: runner.os != 'Linux'
+        shell: bash
+        run: bash resources/java-bridge/build.sh
+
+      - name: Verify Java bridge resources
+        shell: bash
+        run: |
+          JAR="resources/java-bridge/dist/bridge.jar"
+          JRE="resources/java-bridge/dist/jre"
+          JAVA_BIN="$JRE/bin/java"; [ "$RUNNER_OS" = "Windows" ] && JAVA_BIN="$JRE/bin/java.exe"
+          if [ ! -f "$JAVA_BIN" ] && [ -n "$JAVA_HOME" ] && [ -d "$JAVA_HOME/jmods" ]; then
+            echo "JRE missing; running jlink with $JAVA_HOME/jmods"
+            rm -rf "$JRE"
+            jlink --module-path "$JAVA_HOME/jmods" \
+              --add-modules java.base,java.sql,jdk.crypto.ec,java.management \
+              --output "$JRE" \
+              --strip-debug --compress=2 --no-header-files --no-man-pages
+          fi
+          for f in "$JAR" "$JAVA_BIN" "$JRE/lib/modules"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing JDBC bridge resource: $f"
+              ls -la resources/java-bridge/dist/ 2>/dev/null || true
+              exit 1
+            fi
+            echo "found $f ($(wc -c < "$f") bytes)"
+          done
+
+      # ---------- macOS: signed .app, DMG, updater bundle ----------
+      - name: Import Apple signing certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/AppSigning.keychain-db"; KP="runner-keychain-password"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security list-keychains -d user -s "$KC" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" 2>/dev/null || true
+
+      - name: Bundle (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npm install --no-save @tauri-apps/cli >/dev/null
+          args=(--notarize); [ -z "$FEATURES" ] && args+=(--no-duckdb)
+          native/tools/bundle-macos.sh "${args[@]}"
+
+      # ---------- Linux: AppImage ----------
+      - name: Bundle (Linux AppImage)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          npm install --no-save @tauri-apps/cli >/dev/null
+          native/tools/bundle-linux.sh
+
+      # ---------- Windows: portable zip ----------
+      - name: Bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd native
+          cargo build --release -p rexa-app $FEATURES
+          VERSION=$(node -p "require('../src-tauri/tauri.conf.json').version")
+          mkdir -p dist/windows/RexaDB
+          cp target/release/rexadb.exe dist/windows/RexaDB/RexaDB.exe
+          # jdbc.rs looks for bridge.jar and jre/ next to the executable.
+          cp ../resources/java-bridge/dist/bridge.jar dist/windows/RexaDB/
+          cp -a ../resources/java-bridge/dist/jre dist/windows/RexaDB/jre
+          cd dist/windows && 7z a "RexaDB_${VERSION}_x64-portable.zip" RexaDB
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RexaDB-native-${{ matrix.name }}
+          path: |
+            native/dist/**/*.dmg
+            native/dist/**/*.app.tar.gz
+            native/dist/**/*.sig
+            native/dist/**/latest-*.json
+            native/dist/**/*.AppImage
+            native/dist/**/*.zip
+          if-no-files-found: error
