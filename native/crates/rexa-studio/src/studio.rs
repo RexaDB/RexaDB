@@ -114,6 +114,9 @@ pub struct Studio {
     pub tags: Vec<(String, String)>,
     pub lists: crate::sidebar::SideLists,
     pub table_tags: HashMap<String, Vec<String>>,
+    /// Tag state this studio loaded; saves write only the difference so the
+    /// tables page's edits are not overwritten.
+    pub tags_snapshot: persistence::TagState,
 
     // explorer UI state (TablesPanel)
     pub search: Entity<gpui_component::input::InputState>,
@@ -240,6 +243,7 @@ impl Studio {
             databases: Vec::new(),
             current_database: String::new(),
             selected_table: None,
+            tags_snapshot: (tags.clone(), table_tags.clone()),
             tags,
             lists: crate::sidebar::SideLists::load(connection_id),
             table_tags,
@@ -831,10 +835,12 @@ impl Studio {
 
     // ---- tags --------------------------------------------------------------------
 
-    fn save_tags(&self) {
-        if let Err(e) = persistence::save_tags(self.connection_id, &self.tags, &self.table_tags) {
+    fn save_tags(&mut self) {
+        let after = (self.tags.clone(), self.table_tags.clone());
+        if let Err(e) = persistence::save_tags(self.connection_id, &self.tags_snapshot, &after) {
             eprintln!("[rexadb] Failed to save tags: {e:#}");
         }
+        self.tags_snapshot = after;
     }
 
     pub fn add_tag(&mut self, name: &str, color: &str, cx: &mut Context<Self>) {

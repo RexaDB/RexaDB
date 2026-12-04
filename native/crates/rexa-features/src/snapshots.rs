@@ -621,6 +621,7 @@ pub(super) async fn create_snapshot_file(
     connection_id: Option<i64>,
     connection_string: String,
     name: String,
+    max_rows: Option<usize>,
 ) -> anyhow::Result<Value> {
     let kind = driver.kind();
     let engine = supported_engine(kind).ok_or_else(|| {
@@ -842,8 +843,11 @@ pub(super) async fn create_snapshot_file(
                     .join(", ")
             )
         };
-        let query = format!("SELECT {select_cols} FROM {table_ref}{order_clause} LIMIT 500");
-        let result = match driver.execute(&query, 500).await {
+        let query = match max_rows {
+            Some(limit) => format!("SELECT {select_cols} FROM {table_ref}{order_clause} LIMIT {limit}"),
+            None => format!("SELECT {select_cols} FROM {table_ref}{order_clause}"),
+        };
+        let result = match driver.execute(&query, max_rows.unwrap_or(usize::MAX)).await {
             Ok(result) => result,
             Err(error) => {
                 warnings.push(json!({
@@ -961,6 +965,10 @@ pub(super) async fn create_snapshot_file(
             deferred_index_sql.push_str(";\n\n");
         }
         if !json_rows.is_empty() && !col_names.is_empty() {
+            data_sql.push_str(&format!(
+                "-- Data for {schema}.{table} ({} rows)\n",
+                json_rows.len()
+            ));
             for row in json_rows {
                 let values = col_names
                     .iter()
@@ -1127,7 +1135,7 @@ impl Snapshots {
         let id = self.connection_id;
         let connection_string = self.connection_string.clone();
         let task = rexa_core::runtime::spawn(async move {
-            create_snapshot_file(driver, Some(id), connection_string, name).await
+            create_snapshot_file(driver, Some(id), connection_string, name, Some(500)).await
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
