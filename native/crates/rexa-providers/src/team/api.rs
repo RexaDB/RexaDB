@@ -55,19 +55,34 @@ pub fn save_config(url: &str, token: &str, user_id: &str) -> Result<()> {
         STUDIO_CONFIG_KEY,
         &json!({ "studioUrl": url, "studioToken": token, "userId": user_id }).to_string(),
     )?;
-    // Keep the workspace list in sync (ensureActiveWorkspaceInList).
+    // Keep the workspace list in sync (ensureActiveWorkspaceInList). Accepting
+    // an invite for an already-saved URL must refresh that entry's session,
+    // otherwise switching away and back restores the old credentials.
     let mut list = workspaces();
-    if !list
-        .iter()
-        .any(|w| w.get("studioUrl").and_then(Value::as_str) == Some(url.as_str()))
-    {
-        list.push(
-            json!({ "studioUrl": url, "studioToken": token, "userId": user_id, "name": url }),
-        );
-        store.set_setting(WORKSPACE_LIST_KEY, &Value::Array(list).to_string())?;
-    }
+    sync_workspace_list(&mut list, &url, token, user_id);
+    store.set_setting(WORKSPACE_LIST_KEY, &Value::Array(list).to_string())?;
     Ok(())
 }
+
+/// Upsert one `workspace_list` entry (`POST /api/workspaces`): credentials are
+/// replaced in place while the saved `name` is preserved; a new entry is named
+/// after its URL.
+fn sync_workspace_list(list: &mut Vec<Value>, url: &str, token: &str, user_id: &str) {
+    if let Some(entry) = list.iter_mut().find(|w| {
+        w.get("studioUrl")
+            .and_then(Value::as_str)
+            .is_some_and(|saved| trim_url(saved) == url)
+    }) {
+        if let Some(object) = entry.as_object_mut() {
+            object.insert("studioUrl".into(), json!(url));
+            object.insert("studioToken".into(), json!(token));
+            object.insert("userId".into(), json!(user_id));
+        }
+        return;
+    }
+    list.push(json!({ "studioUrl": url, "studioToken": token, "userId": user_id, "name": url }));
+}
+
 
 pub fn trim_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
@@ -230,6 +245,40 @@ mod tests {
     #[test]
     fn trims_trailing_slashes() {
         assert_eq!(trim_url("https://x.dev///"), "https://x.dev");
+    }
+
+    #[test]
+    fn workspace_list_entry_gets_new_session_and_keeps_name() {
+        let mut list = vec![
+            json!({"studioUrl": "https://other.dev", "studioToken": "o", "userId": "o1", "name": "Other"}),
+            json!({"studioUrl": "https://x.dev", "studioToken": "old", "userId": "old-user", "name": "Acme"}),
+        ];
+        sync_workspace_list(&mut list, "https://x.dev", "new", "new-user");
+        assert_eq!(list.len(), 2, "must not add a duplicate entry");
+        let entry = &list[1];
+        assert_eq!(text(entry, "studioToken"), "new");
+        assert_eq!(text(entry, "userId"), "new-user");
+        assert_eq!(text(entry, "name"), "Acme", "the saved name is preserved");
+        assert_eq!(text(entry, "studioUrl"), "https://x.dev");
+    }
+
+    #[test]
+    fn workspace_list_matches_url_ignoring_trailing_slash() {
+        let mut list = vec![json!({"studioUrl": "https://x.dev/", "studioToken": "old", "userId": "o", "name": "Acme"})];
+        sync_workspace_list(&mut list, "https://x.dev", "new", "u2");
+        assert_eq!(list.len(), 1);
+        assert_eq!(text(&list[0], "studioToken"), "new");
+        assert_eq!(text(&list[0], "studioUrl"), "https://x.dev");
+    }
+
+    #[test]
+    fn workspace_list_adds_missing_entry() {
+        let mut list: Vec<Value> = Vec::new();
+        sync_workspace_list(&mut list, "https://new.dev", "t", "u");
+        assert_eq!(
+            list,
+            vec![json!({"studioUrl": "https://new.dev", "studioToken": "t", "userId": "u", "name": "https://new.dev"})]
+        );
     }
 
     #[test]

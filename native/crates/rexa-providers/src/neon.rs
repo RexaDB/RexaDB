@@ -134,11 +134,39 @@ fn is_api_bucket_name(name: &str) -> bool {
     (3..=63).contains(&n) && name.chars().all(|c| edge(c) || c == '.' || c == '-') && name.chars().next().is_some_and(edge) && name.chars().last().is_some_and(edge)
 }
 
-/// `locateNeonCliBinary`
+/// Executable names the `neon` CLI ships under on this platform.
+fn neon_cli_names_for(windows: bool) -> &'static [&'static str] {
+    if windows {
+        &[
+            "neon.exe", "neon.cmd", "neon.bat", "neonctl.exe", "neonctl.cmd", "neonctl.bat",
+        ]
+    } else {
+        &["neon", "neonctl"]
+    }
+}
+
+fn neon_cli_names() -> &'static [&'static str] {
+    neon_cli_names_for(cfg!(windows))
+}
+
+fn locate_in_dirs(dirs: &[std::path::PathBuf]) -> Option<String> {
+    neon_cli_names().iter().find_map(|name| {
+        dirs.iter()
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+}
+
+/// `locateNeonCliBinary`: search `PATH` (semicolon-separated on Windows via
+/// `split_paths`) plus the usual Homebrew/system locations, accepting the
+/// platform's executable names (`.exe`/`.cmd`/`.bat` on Windows).
 fn locate_neon_cli() -> Option<String> {
-    let mut dirs: Vec<String> = std::env::var("PATH").unwrap_or_default().split(':').map(str::to_string).collect();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
     dirs.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
-    ["neon", "neonctl"].iter().find_map(|name| dirs.iter().map(|d| format!("{d}/{name}")).find(|p| std::path::Path::new(p).is_file()))
+    locate_in_dirs(&dirs)
 }
 
 /// `listBucketObjects` → `listNeonObjects`: `neon buckets object list <bucket> --recursive`.
@@ -250,5 +278,32 @@ mod tests {
         let f: Vec<NeonFunction> = list_of(r#"[{"slug":"hello"}]"#, "functions").unwrap();
         assert_eq!(f[0].slug, "hello");
         assert_eq!(object_keys(r#"{"objects":[{"key":"/x/y.png"},"z"]}"#), vec!["x/y.png", "z"]);
+    }
+
+    #[test]
+    fn finds_neon_cli_by_platform_name() {
+        let dir = std::env::temp_dir().join(format!("rexa-neon-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(neon_cli_names()[0]);
+        std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
+        assert_eq!(locate_in_dirs(&[dir.clone()]), Some(exe.to_string_lossy().into_owned()));
+        std::fs::remove_dir_all(&dir).ok();
+
+        let empty = std::env::temp_dir().join(format!("rexa-neon-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(locate_in_dirs(&[empty.clone()]), None);
+        std::fs::remove_dir_all(&empty).ok();
+    }
+
+    #[test]
+    fn resolves_cli_names_per_platform() {
+        assert_eq!(neon_cli_names_for(false), ["neon", "neonctl"].as_slice());
+        assert_eq!(
+            neon_cli_names_for(true),
+            [
+                "neon.exe", "neon.cmd", "neon.bat", "neonctl.exe", "neonctl.cmd", "neonctl.bat"
+            ]
+            .as_slice()
+        );
     }
 }

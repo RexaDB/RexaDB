@@ -91,12 +91,17 @@ pub fn with_db(cs: &str, label: &str) -> String {
     }
 }
 
-/// `quoteRedisArg` (redis-key-details.tsx).
+/// `quoteRedisArg` (redis-key-details.tsx). Redis treats apostrophes and
+/// backslashes specially too, so quote those inputs like `redis_key_command`
+/// does; otherwise `a'b` is read as `ab` and `C:\temp` loses its backslash.
 pub fn quote_arg(raw: &str) -> String {
     if raw.is_empty() {
         return "\"\"".into();
     }
-    if raw.chars().any(|c| c.is_whitespace() || c == '"') {
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+    {
         return format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""));
     }
     raw.to_string()
@@ -213,6 +218,8 @@ mod tests {
         assert_eq!(quote_arg(""), "\"\"");
         assert_eq!(quote_arg("a b"), "\"a b\"");
         assert_eq!(quote_arg("x\"y"), "\"x\\\"y\"");
+        assert_eq!(quote_arg("a'b"), "\"a'b\"");
+        assert_eq!(quote_arg("C:\\temp"), "\"C:\\\\temp\"");
         assert_eq!(quote_arg("plain"), "plain");
         assert_eq!(ttl_seconds("2", "minutes"), Some(120));
         assert_eq!(ttl_seconds("0.1", "seconds"), Some(1));
