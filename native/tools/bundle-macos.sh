@@ -6,7 +6,7 @@
 # Output in native/dist/<arch>/:
 #   RexaDB.app, RexaDB_<ver>_<arch>.dmg,
 #   RexaDB_<ver>_<arch>.app.tar.gz (+ .sig when TAURI_SIGNING_PRIVATE_KEY[_PATH] is set),
-#   latest-darwin-<arch>.json (the platform snippet for latest.json)
+#   latest-darwin-<arch>.json (the platform snippet for latest-native.json)
 #
 # Same formats as the Tauri release (scripts/release-macos.sh), so the native
 # app is delivered through the same updater feed. Nothing is uploaded.
@@ -120,7 +120,7 @@ cat > $out/latest-darwin-$arch.json <<JSON
   "version": "$version",
   "platforms": {
     "native-darwin-$arch": {
-      "url": "https://github.com/RexaDB/RexaDB/releases/download/v$version/${updater:t}",
+      "url": "https://github.com/RexaDB/RexaDB/releases/download/${RELEASE_TAG:-native-v$version}/${updater:t}",
       "signature": "$signature"
     }
   }
