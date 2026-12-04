@@ -161,25 +161,34 @@ fn read_all(connection_id: i64) -> Vec<ErdProject> {
     if read_raw_setting(&legacy_migration_key(connection_id)).as_deref() == Some("1") {
         return projects;
     }
-    if let Some(raw) = read_raw_setting(&legacy_storage_key(connection_id)) {
-        let mut changed = false;
-        for project in legacy_projects(&raw) {
-            if projects.iter().any(|existing| existing.id == project.id) {
-                continue;
-            }
-            projects.push(project);
-            changed = true;
-        }
+    let Some(raw) = read_raw_setting(&legacy_storage_key(connection_id)) else {
         if let Ok(store) = rexa_store::Store::open() {
             let _ = store.set_setting(&legacy_migration_key(connection_id), "1");
-            if changed {
-                let _ = store.set_setting(&key, &serde_json::to_string(&projects).unwrap_or_default());
-            }
-        } else if changed {
-            write_all(connection_id, &projects);
         }
-    } else if let Ok(store) = rexa_store::Store::open() {
-        let _ = store.set_setting(&legacy_migration_key(connection_id), "1");
+        return projects;
+    };
+    let mut changed = false;
+    for project in legacy_projects(&raw) {
+        if projects.iter().any(|existing| existing.id == project.id) {
+            continue;
+        }
+        projects.push(project);
+        changed = true;
+    }
+    if let Ok(store) = rexa_store::Store::open() {
+        let save_projects = !changed || store.set_setting(&key, &serde_json::to_string(&projects).unwrap_or_default()).is_ok();
+        // Only mark migration complete after the migrated projects are
+        // durably saved; otherwise a crash/failure would hide legacy designs.
+        if save_projects {
+            let _ = store.set_setting(&legacy_migration_key(connection_id), "1");
+        }
+    } else if changed {
+        write_all(connection_id, &projects);
+        if read_raw_setting(&key).is_some() {
+            if let Ok(store) = rexa_store::Store::open() {
+                let _ = store.set_setting(&legacy_migration_key(connection_id), "1");
+            }
+        }
     }
     projects
 }
@@ -657,6 +666,8 @@ impl ErdDesignerView {
             }
         }
         if !column_renames.is_empty() {
+            // Update incoming references before saving so renaming a referenced
+            // column does not leave other tables pointing at the old name.
             let edited_key = table_key(&current.schema_name, &table.name);
             for t in next.tables.values_mut() {
                 for c in t.columns.iter_mut() {

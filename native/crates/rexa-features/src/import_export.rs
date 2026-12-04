@@ -236,10 +236,11 @@ impl ImportExport {
                 .map_err(|e| anyhow::anyhow!("{e:#}")),
                 Err(e) => Err(e),
             };
-            let success = matches!(&applied, Ok((_, skipped)) if *skipped == 0);
-            if success {
+            let committed = applied.is_ok();
+            if committed {
                 set_step(&this, 2, cx);
-                // loadInitialDataWithConn → the explorer and open tabs reload.
+                // loadInitialDataWithConn → the explorer and open tabs reload,
+                // even when some rows were skipped and the user sees a warning.
                 cx.update(|cx| rexa_core::emit_studio(StudioEvent::SchemaChanged, cx));
             }
             this.update(cx, |this, cx| {
