@@ -43,9 +43,9 @@ fn resolve_program(program: &str) -> std::path::PathBuf {
     local_cli_path().split(sep).map(|d| std::path::Path::new(d).join(program)).find(|p| p.is_file()).unwrap_or_else(|| program.into())
 }
 
-/// Returns the child, whether it is interactive, and the per-run secret dir
-/// (kept alive until the run ends, then removed).
-fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool, Option<SecretDir>)> {
+/// Returns the child, whether it is interactive, the per-run secret dir (kept
+/// alive until the run ends, then removed) and the prompt to feed on stdin.
+fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool, Option<SecretDir>, Option<String>)> {
     ensure_private_sandbox(&opts.cwd)?;
     let mut opts = opts.clone();
     let secrets = if opts.mcp.is_some() {
@@ -71,7 +71,7 @@ fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool, Opt
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let child = cmd.spawn().map_err(|e| anyhow!("{}: {e}", spec.program))?;
-    Ok((child, spec.interactive, secrets))
+    Ok((child, spec.interactive, secrets, spec.stdin))
 }
 
 /// Run one harness turn to completion, forwarding events. Mirrors the route's
@@ -82,7 +82,7 @@ pub async fn run_harness(provider: &str, opts: HarnessSpawnOptions, tx: Unbounde
         tx.unbounded_send(e).ok();
     };
     // `_secrets` deletes the MCP config files when this function returns.
-    let (mut child, interactive, _secrets) = match spawn(provider, &opts) {
+    let (mut child, interactive, _secrets, stdin_prompt) = match spawn(provider, &opts) {
         Ok(c) => c,
         Err(e) => {
             emit(AgentStreamEvent::error(format!("{e:#}")));
@@ -104,6 +104,13 @@ pub async fn run_harness(provider: &str, opts: HarnessSpawnOptions, tx: Unbounde
     });
     if interactive {
         return run_acp(&mut child, &opts, &tx, &mut cancel).await;
+    }
+    if let Some(prompt) = stdin_prompt {
+        // Long prompts travel over stdin: Windows caps argv at 32k.
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(prompt.as_bytes()).await.ok();
+            stdin.flush().await.ok();
+        }
     }
     drop(child.stdin.take()); // non-interactive CLIs that read stdin would hang otherwise
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;

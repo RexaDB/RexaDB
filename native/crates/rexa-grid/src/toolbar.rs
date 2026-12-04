@@ -909,19 +909,37 @@ impl TableEditor {
         let rls = self.render_rls_button(cx);
         let permission = self.render_permission_filter(window, cx);
         let this = cx.entity().downgrade();
+        let io = cx.entity().downgrade();
         let current = self.auto_refresh_ms;
+        let io_menu = DropdownMenu::new("table-io")
+            .align(Align::End)
+            .trigger(Self::toolbar_btn_solar("table-io-btn", "database", "Import / Export").disabled(preview))
+            .menu(move |m, _, _| {
+                let mut m = m.w(232.).label("Table rows");
+                for (format, label) in [("csv", "CSV"), ("json", "JSON"), ("sql", "SQL inserts")] {
+                    let io = io.clone();
+                    m = m.item(MenuItem::new(format!("Export all filtered rows as {label}")).text_xs().on_select(move |_, cx| {
+                        io.update(cx, |this, cx| this.export_all_data(format, cx)).ok();
+                    }));
+                }
+                let import = io.clone();
+                m.separator().item(MenuItem::new("Import CSV rows…").text_xs().on_select(move |window, cx| {
+                    import.update(cx, |this, cx| this.open_import_csv(window, cx)).ok();
+                }))
+            });
         div()
             .flex()
             .items_center()
             .gap_2()
             // toolbar-global-actions.tsx: Insert (not SpacetimeDB), RLS / permission (Postgres),
-            // realtime, then Refresh + auto-refresh. No import/export here.
+            // realtime, table import/export, then Refresh + auto-refresh.
             .when(self.kind != rexa_drivers::Kind::SpacetimeDb, |d| {
                 d.child(Self::toolbar_btn("insert-btn", IconName::Plus, "Insert").disabled(preview).on_click(cx.listener(|this, _, window, cx| this.open_insert_sheet(window, cx))))
             })
             .children(rls)
             .children(permission)
             .children(crate::realtime::render_realtime_control(self, cx))
+            .child(io_menu)
             .child(
                 div()
                     .flex()

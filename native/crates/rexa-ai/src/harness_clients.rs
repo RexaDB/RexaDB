@@ -92,6 +92,8 @@ pub struct SpawnSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub files: Vec<(PathBuf, String)>,
+    /// Prompt written to stdin (instead of argv, which Windows caps at 32k).
+    pub stdin: Option<String>,
     /// ACP harnesses keep stdin open for JSON-RPC; one-shot CLIs get it closed.
     pub interactive: bool,
 }
@@ -113,6 +115,34 @@ pub fn is_interactive(provider: &str) -> bool {
     matches!(provider, "cursor" | "grok-build")
 }
 
+/// Windows rejects command lines over 32,767 UTF-16 units (`CreateProcess`).
+/// The prompt is the only unbounded argument, so when a CLI has no stdin mode
+/// clip its oldest history before spawning. Keeping the tail leaves the actual
+/// user request intact; the clipped head is the earliest conversation.
+fn prompt_arg(prompt: &str) -> String {
+    if !cfg!(windows) {
+        return prompt.to_string();
+    }
+    // Leave room for the program name and the fixed flags.
+    const BUDGET: usize = 28_000;
+    let units = prompt.encode_utf16().count();
+    if units <= BUDGET {
+        return prompt.to_string();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 0;
+    for ch in prompt.chars().rev() {
+        let width = ch.len_utf16();
+        if used + width > BUDGET {
+            break;
+        }
+        used += width;
+        kept.push(ch);
+    }
+    kept.reverse();
+    format!("(earlier conversation omitted)\n{}", kept.into_iter().collect::<String>())
+}
+
 /// `getHarnessClient(provider).spawn(options)` as a launch spec.
 pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<SpawnSpec> {
     let mut s = SpawnSpec::default();
@@ -132,7 +162,9 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
                 s.files.push((path.clone(), claude_mcp_config_json(mcp)));
                 s.args.extend(["--mcp-config".into(), cwd_str(&path), "--allowedTools".into(), format!("mcp__{}__*", mcp.name)]);
             }
-            s.args.extend(["-p".into(), o.prompt.clone()]);
+            // Claude reads the prompt from stdin when `-p` has no argument.
+            s.args.push("-p".into());
+            s.stdin = Some(o.prompt.clone());
         }
         "opencode" => {
             s.program = bin(o, "opencode");
@@ -174,7 +206,9 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
                 s.args.extend(["-c".into(), format!("{key}.env_vars={}", json!(keys))]);
                 s.env.extend(mcp.env.iter().cloned());
             }
-            s.args.push(o.prompt.clone());
+            // `codex exec -` reads the instructions from stdin.
+            s.args.push("-".into());
+            s.stdin = Some(o.prompt.clone());
         }
         "fx" => {
             s.program = bin(o, "fx");
@@ -184,7 +218,7 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
                 Some("yolo") => s.args.push("--yolo".into()),
                 _ => {}
             }
-            s.args.push(o.prompt.clone());
+            s.args.push(prompt_arg(&o.prompt));
         }
         "pi" => {
             s.program = bin(o, "pi");
@@ -192,7 +226,7 @@ pub fn spawn_spec(provider: &str, o: &HarnessSpawnOptions) -> anyhow::Result<Spa
             if let Some(m) = real_model(o) {
                 s.args.extend(["--model".into(), m.into()]);
             }
-            s.args.push(o.prompt.clone());
+            s.args.push(prompt_arg(&o.prompt));
         }
         "grok-build" => {
             s.program = bin(o, "grok");
@@ -498,12 +532,15 @@ mod tests {
         assert_eq!(&c.args[..3], &["--output-format", "stream-json", "--verbose"]);
         assert!(c.args.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(c.args.windows(2).any(|w| w == ["--allowedTools", "mcp__rexadb__*"]));
-        assert_eq!(c.args[c.args.len() - 2..], ["-p", "hi"]);
+        assert_eq!(c.args[c.args.len() - 1], "-p");
+        assert_eq!(c.stdin.as_deref(), Some("hi"));
         assert!(c.files[0].1.contains("\"mcpServers\""));
 
         let x = spawn_spec("codex", &o).unwrap();
         assert!(x.args.contains(&"mcp_servers.rexadb.env_vars=[\"REXADB_CONNECTION_STRING\"]".to_string()));
         assert!(!x.args.iter().any(|a| a.contains("pg://x")));
+        assert_eq!(x.args[x.args.len() - 1], "-");
+        assert_eq!(x.stdin.as_deref(), Some("hi"));
         assert!(x.env.iter().any(|(k, _)| k == "REXADB_CONNECTION_STRING"));
 
         let oc = spawn_spec("opencode", &o).unwrap();

@@ -190,6 +190,7 @@ impl AiHub {
     pub fn select_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         if self.is_sending {
             self.stop(cx);
+            self.persist_outgoing();
         }
         self.active_chat_id = Some(chat_id.to_string());
         self.load_messages();
@@ -200,11 +201,26 @@ impl AiHub {
     pub fn start_new_chat(&mut self, cx: &mut Context<Self>) {
         if self.is_sending {
             self.stop(cx);
+            self.persist_outgoing();
         }
         self.active_chat_id = Some(random_id());
         self.messages.clear();
         self.steps.clear();
         cx.notify();
+    }
+
+    /// Save the conversation that is about to be replaced. Stopping does not
+    /// wait for the request's final callback (and dropping its task on switch
+    /// cancels that callback), so the messages received so far must be stored
+    /// before `select_chat`/`start_new_chat` swap them out.
+    fn persist_outgoing(&self) {
+        if let Some(id) = self.active_chat_id.clone() {
+            // Drop the still-empty assistant placeholder: if this request's
+            // callback is cancelled by the next send it would otherwise leave
+            // a blank reply in the transcript.
+            let messages: Vec<StoredMessage> = self.messages.iter().filter(|m| !(m.role == "assistant" && m.content.is_empty())).cloned().collect();
+            self.persist(&id, &messages);
+        }
     }
 
     pub fn remove_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) -> std::io::Result<()> {
@@ -318,17 +334,14 @@ impl AiHub {
                 this.cancel = None;
                 let stopped = cancel.load(Ordering::Relaxed);
                 let content = final_assistant_content(&result, stopped, streamed);
+                // The request always saves its own conversation, even if the
+                // user switched chats (or switched back) while it was running.
+                own_messages.push(StoredMessage { id: assistant_id.clone(), chat_id: chat_id.clone(), role: "assistant".into(), content: content.clone(), timestamp: now_ms(), meta_json: None });
+                this.persist(&chat_id, &own_messages);
                 if this.active_chat_id.as_deref() == Some(chat_id.as_str()) {
                     if let Some(m) = this.messages.iter_mut().find(|m| m.id == assistant_id) {
                         m.content = content;
                     }
-                    let msgs = this.messages.clone();
-                    this.persist(&chat_id, &msgs);
-                } else {
-                    // The user switched chats mid-reply: save this request's
-                    // own conversation under its chat.
-                    own_messages.push(StoredMessage { id: assistant_id.clone(), chat_id: chat_id.clone(), role: "assistant".into(), content, timestamp: now_ms(), meta_json: None });
-                    this.persist(&chat_id, &own_messages);
                 }
                 this.pending_approval = None;
                 this.chats = chat_store::list_chats(this.connection_id);
