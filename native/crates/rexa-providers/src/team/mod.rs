@@ -12,7 +12,7 @@ use gpui::{
     SharedString, Subscription, Window,
 };
 use gpui_component::scroll::ScrollableElement;
-use rexa_core::{navigate, Route, StudioEvent};
+use rexa_core::{navigate, Route};
 use rexa_ui::widgets::{InputEvent, InputState};
 use rexa_ui::{
     with_alpha, ActiveTokens, Badge, BadgeVariant, Button, ButtonSize, IconName, Select,
@@ -74,6 +74,7 @@ impl Tab {
 #[derive(Default)]
 struct Loaded {
     roles: Vec<Value>,
+    permissions: Vec<Value>,
     users: Vec<Value>,
     connections: Vec<Value>,
     pending: Vec<Value>,
@@ -89,7 +90,10 @@ async fn fetch(auth: &api::Auth, tab: Tab) -> anyhow::Result<Loaded> {
             out.roles = api::list(&api::get(auth, "/roles").await?);
             out.connections = api::list(&api::get(auth, "/connections").await?);
         }
-        Tab::Roles => out.roles = api::list(&api::get(auth, "/roles").await?),
+        Tab::Roles => {
+            out.roles = api::list(&api::get(auth, "/roles").await?);
+            out.permissions = api::list(&api::get(auth, "/permissions").await?);
+        }
         Tab::Users => {
             out.roles = api::list(&api::get(auth, "/roles").await?);
             out.users = api::list(&api::get(auth, "/users").await?);
@@ -124,6 +128,34 @@ async fn fetch(auth: &api::Auth, tab: Tab) -> anyhow::Result<Loaded> {
     Ok(out)
 }
 
+/// Whether two reads of the workspace config describe the same session.
+fn same_auth(a: Option<&api::Auth>, b: Option<&api::Auth>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            api::trim_url(&a.url) == api::trim_url(&b.url)
+                && a.token == b.token
+                && a.user_id == b.user_id
+        }
+        _ => false,
+    }
+}
+
+/// Body for `POST /roles` (`role-list.tsx` always sends `permissionIds`).
+fn role_body(name: &str, description: &str, permission_ids: &[i64]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "permissionIds": permission_ids,
+    })
+}
+
+/// The one-time token from `POST /invites` (`{ success, data: { token } }`).
+fn invite_token_from(data: &Value) -> Option<String> {
+    let token = api::text(data, "token");
+    (!token.is_empty()).then_some(token)
+}
+
 /// An action that needs an inline confirmation before it runs.
 #[derive(Clone)]
 enum Confirm {
@@ -150,8 +182,13 @@ pub struct TeamScreen {
     loaded: Loaded,
     invite_email: Entity<InputState>,
     invite_role: Option<String>,
+    /// The token returned by the last `POST /invites` (shown once, like the
+    /// Users tab in `components/team/user-list.tsx`).
+    invite_token: Option<String>,
     role_name: Entity<InputState>,
     role_desc: Entity<InputState>,
+    /// Permission ids selected for the role being created.
+    role_perms: Vec<i64>,
     busy: bool,
     confirm: Option<Confirm>,
     generation: u64,
@@ -185,8 +222,10 @@ impl TeamScreen {
             loaded: Loaded::default(),
             invite_email,
             invite_role: None,
+            invite_token: None,
             role_name,
             role_desc,
+            role_perms: Vec::new(),
             busy: false,
             confirm: None,
             generation: 0,
@@ -196,8 +235,33 @@ impl TeamScreen {
         this
     }
 
-    fn reload_auth(&mut self) {
-        self.auth = api::active();
+    /// Re-read the active workspace and rebind the screen when it changed
+    /// (deactivated/forgotten or switched in Settings → Workspace).
+    ///
+    /// Returns the credentials requests must use *now*. When they no longer
+    /// match the ones the screen was loaded with, cached results are dropped
+    /// and any in-flight load is invalidated, so the previous session can
+    /// neither show nor mutate the workspace it used to be connected to.
+    fn sync_auth(&mut self, cx: &mut Context<Self>) -> Option<api::Auth> {
+        let current = api::active().filter(|a| a.is_configured());
+        if !same_auth(self.auth.as_ref(), current.as_ref()) {
+            self.auth = current;
+            self.loaded = Loaded::default();
+            self.error = None;
+            self.confirm = None;
+            self.invite_token = None;
+            self.role_perms.clear();
+            self.busy = false;
+            // Invalidate responses started for the previous session.
+            self.generation = self.generation.wrapping_add(1);
+            if self.auth.is_some() {
+                self.load(cx);
+            } else {
+                self.loading = false;
+                cx.notify();
+            }
+        }
+        self.auth.clone()
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -240,6 +304,19 @@ impl TeamScreen {
         cx: &mut Context<Self>,
         fut: impl std::future::Future<Output = anyhow::Result<Value>> + Send + 'static,
     ) {
+        self.run_mutation_then(label, cx, fut, None);
+    }
+
+    /// [`Self::run_mutation`], with an optional callback that receives the
+    /// response body (e.g. the one-time invite token) and reports whether the
+    /// success toast should still be shown.
+    fn run_mutation_then(
+        &mut self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        fut: impl std::future::Future<Output = anyhow::Result<Value>> + Send + 'static,
+        after: Option<fn(&mut Self, &mut Context<Self>, Value) -> bool>,
+    ) {
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -249,8 +326,10 @@ impl TeamScreen {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(_) => {
-                        rexa_ui::Toast::success(label).show(cx);
+                    Ok(value) => {
+                        if after.is_none_or(|after| after(this, cx, value)) {
+                            rexa_ui::Toast::success(label).show(cx);
+                        }
                     }
                     Err(error) => {
                         let message = format!("{error:#}");
@@ -285,16 +364,35 @@ impl TeamScreen {
             .clone()
             .or_else(|| self.loaded.roles.first().map(|r| api::text(r, "id")))
             .and_then(|id| id.parse().ok());
-        let Some(auth) = self.auth.clone() else {
+        let Some(auth) = self.sync_auth(cx) else {
+            rexa_ui::Toast::error("No workspace is connected").show(cx);
             return;
         };
         let body = json!({ "email": email, "roleId": role_id });
         self.invite_email.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
-        self.run_mutation("Invite created", cx, async move {
-            api::post(&auth, "/invites", body).await
-        });
+        self.invite_token = None;
+        self.run_mutation_then(
+            "Invite created",
+            cx,
+            async move { api::post(&auth, "/invites", body).await },
+            Some(Self::set_invite_token),
+        );
+    }
+
+    /// Keep the one-time invite token so an admin can copy it to their
+    /// teammate (the server stores only its hash and sends no email).
+    fn set_invite_token(&mut self, cx: &mut Context<Self>, data: Value) -> bool {
+        self.invite_token = invite_token_from(&data);
+        if self.invite_token.is_some() {
+            return true;
+        }
+        rexa_ui::Toast::error(
+            "Invite created but the server returned no token. Create a new invite.",
+        )
+        .show(cx);
+        false
     }
 
     fn create_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -304,27 +402,30 @@ impl TeamScreen {
             rexa_ui::Toast::error("Role name is required").show(cx);
             return;
         }
-        let Some(auth) = self.auth.clone() else {
+        if self.role_perms.is_empty() {
+            rexa_ui::Toast::error("Select at least one permission").show(cx);
+            return;
+        }
+        let Some(auth) = self.sync_auth(cx) else {
+            rexa_ui::Toast::error("No workspace is connected").show(cx);
             return;
         };
+        let body = role_body(&name, &description, &self.role_perms);
         self.role_name.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
         self.role_desc.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
+        self.role_perms.clear();
         self.run_mutation("Role created", cx, async move {
-            api::post(
-                &auth,
-                "/roles",
-                json!({ "name": name, "description": description }),
-            )
-            .await
+            api::post(&auth, "/roles", body).await
         });
     }
 
     fn approve(&mut self, connection: String, id: String, cx: &mut Context<Self>) {
-        let Some(auth) = self.auth.clone() else {
+        let Some(auth) = self.sync_auth(cx) else {
+            rexa_ui::Toast::error("No workspace is connected").show(cx);
             return;
         };
         let path = format!("/connections/{connection}/pending-queries/{id}/approve");
@@ -334,7 +435,8 @@ impl TeamScreen {
     }
 
     fn confirmed(&mut self, action: Confirm, cx: &mut Context<Self>) {
-        let Some(auth) = self.auth.clone() else {
+        let Some(auth) = self.sync_auth(cx) else {
+            rexa_ui::Toast::error("No workspace is connected").show(cx);
             return;
         };
         self.confirm = None;
@@ -409,12 +511,11 @@ impl TeamScreen {
                     .icon(IconName::Settings)
                     .label("Workspace settings")
                     .on_click(|_, _, cx| {
-                        rexa_core::emit_studio(
-                            StudioEvent::OpenSettings {
-                                section: Some("workspace".into()),
-                            },
-                            cx,
-                        );
+                        // Only `Studio` handles `StudioEvent::OpenSettings`; on
+                        // this route nothing is listening, so open the
+                        // standalone settings screen like the connections home
+                        // does (its Workspace section manages credentials).
+                        navigate(Route::ConnectionScreen("settings".into()), cx);
                     }),
             )
             .child(
@@ -429,7 +530,7 @@ impl TeamScreen {
                     })
                     .disabled(self.loading)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reload_auth();
+                        this.sync_auth(cx);
                         this.load(cx);
                     })),
             )
@@ -637,6 +738,27 @@ impl TeamScreen {
     fn render_roles(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let roles = self.loaded.roles.clone();
+        let permission_options: Vec<SelectOption> = self
+            .loaded
+            .permissions
+            .iter()
+            .map(|p| {
+                let id = api::text(p, "id");
+                let name = api::text(p, "name");
+                let code = api::text(p, "code");
+                let label = match (name.is_empty(), code.is_empty()) {
+                    (false, false) => format!("{name} ({code})"),
+                    (false, true) => name,
+                    _ => code,
+                };
+                SelectOption::new(id, label)
+            })
+            .collect();
+        let selected_perms: Vec<SharedString> = self
+            .role_perms
+            .iter()
+            .map(|id| SharedString::from(id.to_string()))
+            .collect();
         let mut rows = Vec::new();
         for role in roles {
             let id = api::text(&role, "id");
@@ -724,6 +846,27 @@ impl TeamScreen {
                         div()
                             .flex_1()
                             .child(rexa_ui::TextInput::new(&self.role_desc)),
+                    )
+                    .child(
+                        div().w(px(220.)).child(
+                            rexa_ui::MultiSelect::new("team-role-perms")
+                                .options(permission_options)
+                                .selected(selected_perms)
+                                .placeholder("Permissions")
+                                .search_placeholder("Search permissions…")
+                                .noun("permission", "permissions")
+                                .on_change({
+                                    let entity = cx.entity();
+                                    move |values: std::collections::HashSet<SharedString>, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.role_perms =
+                                                values.iter().filter_map(|v| v.parse().ok()).collect();
+                                            this.role_perms.sort_unstable();
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        ),
                     )
                     .child(
                         Button::new("team-role-create")
@@ -877,6 +1020,79 @@ impl TeamScreen {
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.create_invite(window, cx))),
             );
+        let token_panel = self.invite_token.clone().map(|token| {
+            let copy_token = token.clone();
+            div()
+                .mx_6()
+                .mt_3()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .tw_rounded_lg()
+                .border_1()
+                .border_color(with_alpha(t.primary, 0.2))
+                .bg(with_alpha(t.primary, 0.05))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .tw_text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.primary)
+                        .child(
+                            rexa_ui::widgets::Icon::new(IconName::CircleCheck).size(px(16.)),
+                        )
+                        .child("Invite created! Share this token securely:"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .p_2()
+                                .tw_rounded_sm()
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.background)
+                                .font_family(rexa_ui::MONO)
+                                .tw_text_xs()
+                                .child(token),
+                        )
+                        .child(
+                            Button::new("team-invite-copy")
+                                .outline()
+                                .size(ButtonSize::IconSm)
+                                .icon(IconName::Copy)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copy_token.clone(),
+                                    ));
+                                    rexa_ui::Toast::success("Copied!").show(cx);
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .tw_text_xs()
+                        .text_color(t.muted_foreground)
+                        .child("This token is shown only once."),
+                )
+                .child(
+                    Button::new("team-invite-close")
+                        .outline()
+                        .size(ButtonSize::Sm)
+                        .label("Close")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.invite_token = None;
+                            cx.notify();
+                        })),
+                )
+        });
         div()
             .flex_1()
             .min_h_0()
@@ -884,6 +1100,7 @@ impl TeamScreen {
             .flex()
             .flex_col()
             .child(invite_row)
+            .children(token_panel)
             .child(common::list_table(
                 &[
                     Col::new("User"),
@@ -1379,7 +1596,7 @@ impl TeamScreen {
                         .icon(IconName::Settings)
                         .label("Open workspace settings")
                         .on_click(|_, _, cx| {
-                            rexa_core::emit_studio(StudioEvent::OpenSettings { section: Some("workspace".into()) }, cx);
+                            navigate(Route::ConnectionScreen("settings".into()), cx);
                         }),
                 )
                 .into_any_element();
@@ -1427,6 +1644,11 @@ impl TeamScreen {
 
 impl Render for TeamScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The view is cached per studio tab, so it outlives Settings →
+        // Workspace's Deactivate/Forget (which change the store, not this
+        // entity). Re-check the active workspace before painting: a change
+        // clears the cached results and rejects actions from that session.
+        self.sync_auth(cx);
         let t = cx.tokens().clone();
         let header = self.render_header(cx);
         let tabs = self.render_tabs(cx);
@@ -1831,5 +2053,53 @@ mod tests {
         labels.sort();
         labels.dedup();
         assert_eq!(labels.len(), Tab::ALL.len());
+    }
+
+    #[test]
+    fn role_body_always_includes_permission_ids() {
+        let body = role_body("Analyst", "Reads", &[1, 4]);
+        assert_eq!(
+            body,
+            json!({"name": "Analyst", "description": "Reads", "permissionIds": [1, 4]})
+        );
+    }
+
+    #[test]
+    fn invite_token_is_kept() {
+        assert_eq!(
+            invite_token_from(&json!({"id": 3, "email": "a@b.c", "token": "abc123"})),
+            Some("abc123".to_string())
+        );
+        assert_eq!(invite_token_from(&json!({"id": 3})), None);
+        assert_eq!(invite_token_from(&json!({"token": ""})), None);
+    }
+
+    #[test]
+    fn detects_workspace_session_changes() {
+        let auth = |url: &str, token: &str| api::Auth {
+            url: url.to_string(),
+            token: token.to_string(),
+            user_id: "u1".to_string(),
+        };
+        let a = auth("https://x.dev", "t1");
+        assert!(same_auth(Some(&a), Some(&a)));
+        assert!(same_auth(None, None));
+        // Trailing slashes are not a session change.
+        assert!(same_auth(
+            Some(&a),
+            Some(&auth("https://x.dev/", "t1"))
+        ));
+        // Deactivate / Forget (no active config) and a new token both rebind.
+        assert!(!same_auth(Some(&a), None));
+        assert!(!same_auth(None, Some(&a)));
+        assert!(!same_auth(Some(&a), Some(&auth("https://x.dev", "t2"))));
+        assert!(!same_auth(
+            Some(&a),
+            Some(&api::Auth {
+                url: "https://other.dev".into(),
+                token: "t1".into(),
+                user_id: "u1".into(),
+            })
+        ));
     }
 }
