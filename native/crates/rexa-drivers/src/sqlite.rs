@@ -595,12 +595,25 @@ mod tests {
     #[test]
     fn resolves_paths_like_the_original() {
         assert_eq!(resolve_path(":memory:").unwrap(), None);
-        assert_eq!(resolve_path("sqlite:///tmp/a.db").unwrap(), Some(PathBuf::from("/tmp/a.db")));
-        assert_eq!(resolve_path("sqlite:/tmp/a.db").unwrap(), Some(PathBuf::from("/tmp/a.db")));
-        assert_eq!(resolve_path("file:///tmp/a%20b.db").unwrap(), Some(PathBuf::from("/tmp/a b.db")));
-        assert_eq!(resolve_path("/tmp/x.db?mode=ro").unwrap(), Some(PathBuf::from("/tmp/x.db")));
         assert!(resolve_path("~/x.db").unwrap().unwrap().is_absolute());
         assert!(resolve_path("http://x").is_err());
+
+        // POSIX-looking paths are literal only on Unix. On Windows they have
+        // no drive, so `absolutize` anchors them on the current drive.
+        #[cfg(unix)]
+        {
+            assert_eq!(resolve_path("sqlite:///tmp/a.db").unwrap(), Some(PathBuf::from("/tmp/a.db")));
+            assert_eq!(resolve_path("sqlite:/tmp/a.db").unwrap(), Some(PathBuf::from("/tmp/a.db")));
+            assert_eq!(resolve_path("file:///tmp/a%20b.db").unwrap(), Some(PathBuf::from("/tmp/a b.db")));
+            assert_eq!(resolve_path("/tmp/x.db?mode=ro").unwrap(), Some(PathBuf::from("/tmp/x.db")));
+        }
+
+        #[cfg(windows)]
+        {
+            assert_eq!(resolve_path("file:///C:/tmp/a%20b.db").unwrap(), Some(PathBuf::from("C:/tmp/a b.db")));
+            assert_eq!(resolve_path("C:/tmp/x.db?mode=ro").unwrap(), Some(PathBuf::from("C:/tmp/x.db")));
+            assert!(resolve_path("sqlite:/tmp/a.db").unwrap().unwrap().is_absolute());
+        }
     }
 
     #[tokio::test]

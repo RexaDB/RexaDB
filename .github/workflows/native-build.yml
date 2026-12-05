@@ -302,6 +302,24 @@ jobs:
           node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));j.platforms=Object.fromEntries(Object.entries(j.platforms).sort());fs.writeFileSync(process.argv[1],JSON.stringify(j,null,2)+'\n');" "$TMP_JSON"
           cp "$TMP_JSON" latest-native.json
 
+          # Tauri's updater (already installed on users' machines) reads
+          # releases/latest/download/latest.json and looks for the Tauri
+          # platform keys. Publish the same native artifacts under those keys
+          # too, so existing Tauri installs update themselves into the native
+          # app instead of needing a manual reinstall. The native-* keys stay
+          # for the native updater / builds that already know about them.
+          node -e "
+            const fs=require('fs');
+            const j=JSON.parse(fs.readFileSync('latest-native.json','utf8'));
+            for (const [k,v] of Object.entries({...j.platforms})) {
+              if (k.startsWith('native-')) j.platforms[k.slice('native-'.length)] = v;
+            }
+            j.platforms=Object.fromEntries(Object.entries(j.platforms).sort());
+            fs.writeFileSync('latest.json', JSON.stringify(j,null,2)+'\n');
+          "
+          echo "latest.json platforms:"
+          node -e "console.log(Object.keys(require('./latest.json').platforms).join('\n'))"
+
           COUNT=$(node -e "console.log(Object.keys(require('./latest-native.json').platforms).length)")
           echo "latest-native.json has $COUNT platform(s):"
           node -e "console.log(Object.keys(require('./latest-native.json').platforms).join('\n'))"
@@ -311,26 +329,27 @@ jobs:
           fi
 
           : > SHA256SUMS-native.txt
-          for f in "${FILES[@]}" latest-native.json; do
+          for f in "${FILES[@]}" latest-native.json latest.json; do
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")" >> SHA256SUMS-native.txt
           done
           sort -k2 -o SHA256SUMS-native.txt SHA256SUMS-native.txt
 
-          # Publish the versioned release. --latest=false keeps GitHub's
-          # "latest" release on the Tauri channel so its latest.json URL keeps working.
+          # Publish the versioned release (never as GitHub's "latest"; the
+          # rolling native-latest release below is the updater pointer).
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$REPO" --clobber "${FILES[@]}" latest-native.json SHA256SUMS-native.txt
+            gh release upload "$TAG" --repo "$REPO" --clobber "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
           else
             gh release create "$TAG" --repo "$REPO" \
               --title "RexaDB Native ${VERSION}" --generate-notes --latest=false \
               --target "$GITHUB_SHA" \
-              "${FILES[@]}" latest-native.json SHA256SUMS-native.txt
+              "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
           fi
 
-          # Stable pointer the app checks: a non-"latest" release that only holds
-          # the native manifest (separate from Tauri's latest.json). Refuse to
-          # roll it back when an older tag (or an out-of-order rerun) finishes
-          # after a newer release.
+          # Stable pointer both updaters check. It is also GitHub's "latest"
+          # release, so the Tauri endpoint
+          # (releases/latest/download/latest.json) reaches it and installed
+          # Tauri apps see the native update. Refuse to roll it back when an
+          # older tag (or an out-of-order rerun) finishes after a newer release.
           POINTER_DIR=$(mktemp -d)
           OLD_VERSION=""
           if gh release view native-latest --repo "$REPO" >/dev/null 2>&1; then
@@ -353,13 +372,15 @@ jobs:
 
           if [ -n "$OLD_VERSION" ] && [ "$NEWER" != "1" ]; then
             echo "::warning::native-latest already points at $OLD_VERSION; keeping it instead of $VERSION"
+            gh release edit native-latest --repo "$REPO" --latest
           elif gh release view native-latest --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload native-latest --repo "$REPO" --clobber latest-native.json
+            gh release upload native-latest --repo "$REPO" --clobber latest-native.json latest.json
+            gh release edit native-latest --repo "$REPO" --latest
           else
             gh release create native-latest --repo "$REPO" \
               --title "RexaDB Native (latest manifest)" \
               --notes "Updater manifest for native (GPUI) releases." \
-              --latest=false --target "$GITHUB_SHA" latest-native.json
+              --latest --target "$GITHUB_SHA" latest-native.json latest.json
           fi
 
           echo "Native release $TAG published."
