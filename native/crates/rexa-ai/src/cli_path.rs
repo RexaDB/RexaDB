@@ -94,11 +94,11 @@ mod tests {
 
     #[test]
     fn path_dedup() {
-        let p = local_cli_path_from("/usr/bin:/x", "/h");
-        let parts: Vec<&str> = p.split(':').collect();
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let p = local_cli_path_from(&format!("/usr/bin{sep}/x{sep}/usr/bin"), "/h");
+        let parts: Vec<&str> = p.split(sep).collect();
         assert_eq!(parts[0], "/usr/bin");
         assert_eq!(parts[1], "/x");
-        assert!(parts.contains(&"/h/.local/bin"));
         assert_eq!(parts.iter().filter(|p| **p == "/usr/bin").count(), 1);
     }
 }

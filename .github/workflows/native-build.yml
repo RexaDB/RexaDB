@@ -1,8 +1,9 @@
 name: Native build (GPUI)
 
-# Manual only: builds the native (Rust/GPUI) app in native/ on macOS, Linux and
-# Windows and uploads the packages as workflow artifacts. Nothing is published
-# to a release; the Tauri release pipeline (build.yml) is untouched.
+# Builds the native (Rust/GPUI) app on macOS, Linux and Windows and uploads
+# packages as workflow artifacts. On native-v* tags it also publishes them to a
+# GitHub Release and merges native updater snippets into latest-native.json (using
+# native-* platform keys, which coexist with the Tauri updater entries).
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +11,12 @@ on:
         description: "Embed DuckDB (slow: builds DuckDB from C++ source)"
         type: boolean
         default: true
+      publish_release:
+        description: "Publish a GitHub Release for this run (uses package version)"
+        type: boolean
+        default: false
+  push:
+    tags: ["native-v*"]
 
 jobs:
   build:
@@ -29,9 +36,10 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/native/target
-      FEATURES: ${{ inputs.duckdb && '--features duckdb' || '' }}
+      FEATURES: ${{ (github.event_name == 'push' || inputs.duckdb) && '--features duckdb' || '' }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'native-v') && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -133,20 +141,78 @@ jobs:
           npm install --no-save @tauri-apps/cli >/dev/null
           native/tools/bundle-linux.sh
 
-      # ---------- Windows: portable zip ----------
+      # ---------- Windows: portable zip + NSIS installer (updater-compatible) ----------
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
       - name: Bundle (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          set -euo pipefail
           cd native
           cargo build --release -p rexa-app $FEATURES
           VERSION=$(node -p "require('../src-tauri/tauri.conf.json').version")
-          mkdir -p dist/windows/RexaDB
-          cp target/release/rexadb.exe dist/windows/RexaDB/RexaDB.exe
+
+          # Keep staging outside native/dist so only the final zip/installer are
+          # collected as artifacts (not the whole unpacked app + JRE).
+          APP="build/windows-app/RexaDB"
+          STAGE="build/windows-nsis"
+          rm -rf build/windows-app "$STAGE"
+          mkdir -p "$APP" "$STAGE" dist/windows
+          cp target/release/rexadb.exe "$APP/RexaDB.exe"
           # jdbc.rs looks for bridge.jar and jre/ next to the executable.
-          cp ../resources/java-bridge/dist/bridge.jar dist/windows/RexaDB/
-          cp -a ../resources/java-bridge/dist/jre dist/windows/RexaDB/jre
-          cd dist/windows && 7z a "RexaDB_${VERSION}_x64-portable.zip" RexaDB
+          cp ../resources/java-bridge/dist/bridge.jar "$APP/"
+          cp -a ../resources/java-bridge/dist/jre "$APP/jre"
+          (cd build/windows-app && 7z a "../../dist/windows/RexaDB_${VERSION}_x64-portable.zip" RexaDB)
+
+          # NSIS installer (updater-compatible .exe). Build from a staging dir so
+          # script-relative paths resolve predictably.
+          cp -r "$APP" "$STAGE/RexaDB"
+          cp packaging/windows/installer.nsi "$STAGE/installer.nsi"
+          ICON="$(cygpath -m "$GITHUB_WORKSPACE/src-tauri/icons/icon.ico")"
+          MAKENSIS="$(command -v makensis || true)"
+          [ -n "$MAKENSIS" ] || MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          (cd "$STAGE" && "$MAKENSIS" -DVERSION="$VERSION" -DSOURCE_DIR="RexaDB" -DOUT_FILE="RexaDB_${VERSION}_x64-setup.exe" -DICON_FILE="$ICON" installer.nsi)
+          mv "$STAGE/RexaDB_${VERSION}_x64-setup.exe" "dist/windows/RexaDB_${VERSION}_x64-setup.exe"
+
+      - name: Sign Windows updater bundle
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::warning::TAURI_PRIVATE_KEY is not set; the Windows updater bundle is unsigned and will be skipped by the native update feed."
+            exit 0
+          fi
+          npm install --no-save @tauri-apps/cli >/dev/null
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          EXE="native/dist/windows/RexaDB_${VERSION}_x64-setup.exe"
+          printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" > "$RUNNER_TEMP/rexadb-sign-key"
+          export TAURI_SIGNING_PRIVATE_KEY_PATH="$RUNNER_TEMP/rexadb-sign-key"
+          unset TAURI_SIGNING_PRIVATE_KEY
+          "$GITHUB_WORKSPACE/node_modules/.bin/tauri" signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$EXE"
+          SIGNATURE=$(cat "${EXE}.sig")
+          # The native release uses its own tag so it never becomes the repo's
+          # "latest" release (that would shadow Tauri's latest.json).
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != native-v* ]]; then TAG="native-v${VERSION}"; fi
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$EXE")"
+          mkdir -p native/dist/windows
+          cat > "native/dist/windows/latest-windows-x86_64.json" <<JSON
+          {
+            "version": "$VERSION",
+            "platforms": {
+              "native-windows-x86_64": {
+                "url": "$URL",
+                "signature": "$SIGNATURE"
+              }
+            }
+          }
+          JSON
+          echo "Generated native Windows updater snippet"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -158,4 +224,163 @@ jobs:
             native/dist/**/latest-*.json
             native/dist/**/*.AppImage
             native/dist/**/*.zip
+            native/dist/**/*.exe
           if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/native-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    needs: build
+    # Serialize publication so two tags cannot race while updating the rolling
+    # native-latest manifest.
+    concurrency:
+      group: native-latest-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      # Use the workflow token (not a PAT): creating the tag/release with a PAT
+      # would re-trigger the tag-push workflow and rebuild everything.
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish native release assets + updater manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          REPO="${{ github.repository }}"
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != native-v* ]]; then
+            TAG="native-v${VERSION}"
+          elif [[ "$TAG" != "native-v${VERSION}" ]]; then
+            echo "::error::Tag $TAG does not match version $VERSION in src-tauri/tauri.conf.json"
+            exit 1
+          fi
+
+          echo "Publishing native release $TAG (version $VERSION)"
+
+          FILES=()
+          while IFS= read -r f; do FILES+=("$f"); done < <(
+            find artifacts \( -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.AppImage" \
+                              -o -name "*.zip" -o -name "*.exe" -o -name "*.sig" \) -type f | sort
+          )
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::No build artifacts found"
+            exit 1
+          fi
+          printf 'artifact: %s\n' "${FILES[@]}"
+
+          # Merge the per-platform native snippets into one manifest. Entries
+          # without a signature are skipped: the app verifies every download
+          # against the updater public key and would reject them anyway.
+          TMP_JSON=$(mktemp)
+          node -e "const fs=require('fs');fs.writeFileSync(process.argv[1],JSON.stringify({version:'$VERSION',notes:'RexaDB native $VERSION',pub_date:new Date().toISOString().replace(/\.\d{3}Z$/,'Z'),platforms:{}},null,2)+'\n');" "$TMP_JSON"
+          while IFS= read -r snip; do
+            [ -f "$snip" ] || continue
+            node -e "
+              const fs=require('fs');
+              const dst=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));
+              const src=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+              for (const [k,v] of Object.entries(src.platforms||{})) {
+                if (!k.startsWith('native-')) continue;
+                if (!v || !v.url || !v.signature) { console.error('skipping unsigned '+k); continue; }
+                dst.platforms[k]=v;
+              }
+              fs.writeFileSync(process.argv[1], JSON.stringify(dst,null,2)+'\n');
+            " "$TMP_JSON" "$snip"
+            echo "merged $snip"
+          done < <(find artifacts -name 'latest-*.json' -type f | sort)
+
+          node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));j.platforms=Object.fromEntries(Object.entries(j.platforms).sort());fs.writeFileSync(process.argv[1],JSON.stringify(j,null,2)+'\n');" "$TMP_JSON"
+          cp "$TMP_JSON" latest-native.json
+
+          # Tauri's updater (already installed on users' machines) reads
+          # releases/latest/download/latest.json and looks for the Tauri
+          # platform keys. Publish the same native artifacts under those keys
+          # too, so existing Tauri installs update themselves into the native
+          # app instead of needing a manual reinstall. The native-* keys stay
+          # for the native updater / builds that already know about them.
+          node -e "
+            const fs=require('fs');
+            const j=JSON.parse(fs.readFileSync('latest-native.json','utf8'));
+            for (const [k,v] of Object.entries({...j.platforms})) {
+              if (k.startsWith('native-')) j.platforms[k.slice('native-'.length)] = v;
+            }
+            j.platforms=Object.fromEntries(Object.entries(j.platforms).sort());
+            fs.writeFileSync('latest.json', JSON.stringify(j,null,2)+'\n');
+          "
+          echo "latest.json platforms:"
+          node -e "console.log(Object.keys(require('./latest.json').platforms).join('\n'))"
+
+          COUNT=$(node -e "console.log(Object.keys(require('./latest-native.json').platforms).length)")
+          echo "latest-native.json has $COUNT platform(s):"
+          node -e "console.log(Object.keys(require('./latest-native.json').platforms).join('\n'))"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No signed native platform assets were produced (check the TAURI_PRIVATE_KEY secret)"
+            exit 1
+          fi
+
+          : > SHA256SUMS-native.txt
+          for f in "${FILES[@]}" latest-native.json latest.json; do
+            printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")" >> SHA256SUMS-native.txt
+          done
+          sort -k2 -o SHA256SUMS-native.txt SHA256SUMS-native.txt
+
+          # Publish the versioned release (never as GitHub's "latest"; the
+          # rolling native-latest release below is the updater pointer).
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
+          else
+            gh release create "$TAG" --repo "$REPO" \
+              --title "RexaDB Native ${VERSION}" --generate-notes --latest=false \
+              --target "$GITHUB_SHA" \
+              "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
+          fi
+
+          # Stable pointer both updaters check. It is also GitHub's "latest"
+          # release, so the Tauri endpoint
+          # (releases/latest/download/latest.json) reaches it and installed
+          # Tauri apps see the native update. Refuse to roll it back when an
+          # older tag (or an out-of-order rerun) finishes after a newer release.
+          POINTER_DIR=$(mktemp -d)
+          OLD_VERSION=""
+          if gh release view native-latest --repo "$REPO" >/dev/null 2>&1; then
+            if ! gh release download native-latest --repo "$REPO" \
+                   --pattern latest-native.json --dir "$POINTER_DIR" --clobber >/dev/null; then
+              echo "::error::native-latest exists but its manifest could not be read; refusing to overwrite it"
+              exit 1
+            fi
+            OLD_VERSION=$(node -e "const fs=require('fs');try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],'utf8')).version||''))}catch(e){}" "$POINTER_DIR/latest-native.json")
+          fi
+
+          NEWER=$(node -e "
+            const parts=(v)=>String(v).trim().replace(/^v/,'').split('.').map((n)=>parseInt(n,10)||0);
+            const a=parts(process.argv[1]);
+            const b=parts(process.argv[2]);
+            let cmp=0;
+            for (let i=0;i<Math.max(a.length,b.length);i++){cmp=(a[i]||0)-(b[i]||0);if(cmp!==0)break;}
+            process.stdout.write(cmp>=0?'1':'0');
+          " "$VERSION" "$OLD_VERSION")
+
+          if [ -n "$OLD_VERSION" ] && [ "$NEWER" != "1" ]; then
+            echo "::warning::native-latest already points at $OLD_VERSION; keeping it instead of $VERSION"
+            gh release edit native-latest --repo "$REPO" --latest
+          elif gh release view native-latest --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload native-latest --repo "$REPO" --clobber latest-native.json latest.json
+            gh release edit native-latest --repo "$REPO" --latest
+          else
+            gh release create native-latest --repo "$REPO" \
+              --title "RexaDB Native (latest manifest)" \
+              --notes "Updater manifest for native (GPUI) releases." \
+              --latest --target "$GITHUB_SHA" latest-native.json latest.json
+          fi
+
+          echo "Native release $TAG published."

@@ -1,13 +1,16 @@
 //! Port of the download / install half of hooks/use-app-update.ts (the Tauri
 //! updater plugin's `update.download()` + `update.install()` + `relaunch()`).
 //!
-//! Same release feed and the same artifact formats the Tauri build publishes
-//! in `latest.json`, so a native release can be shipped through the existing
-//! pipeline:
-//! - `darwin-aarch64` / `darwin-x86_64`: `RexaDB.app.tar.gz` — the running
-//!   `.app` bundle is swapped in place.
-//! - `linux-x86_64`: an AppImage — replaces the file at `$APPIMAGE`.
-//! - `windows-x86_64`: the NSIS setup — run passively (`/P /R`), then exit.
+//! Native builds are published by `.github/workflows/native-build.yml` as
+//! `latest-native.json` (with `native-*` platform keys) on a rolling
+//! `native-latest` release. The artifact formats are the same ones the Tauri
+//! build uses:
+//! - `native-darwin-aarch64` / `native-darwin-x86_64`: `RexaDB.app.tar.gz` —
+//!   the running `.app` bundle is swapped in place.
+//! - `native-linux-x86_64`: an AppImage — replaces the file at `$APPIMAGE`.
+//! - `native-windows-x86_64`: the NSIS setup — run passively (`/P /R`), then exit.
+//!   Only the installed copy (`%LOCALAPPDATA%\RexaDB`) self-updates; a portable
+//!   zip gets a clear error instead of silently installing a second copy.
 //!
 //! Every artifact must carry a minisign signature that verifies against the
 //! updater public key from `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`);
@@ -20,13 +23,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Manifest requests must answer quickly; the asset download itself keeps the
+/// long client timeout.
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// `plugins.updater.pubkey` (base64 of the minisign public key file).
 pub fn updater_pubkey() -> String {
     let conf: serde_json::Value = serde_json::from_str(include_str!("../../../../src-tauri/tauri.conf.json")).unwrap_or_default();
     conf.pointer("/plugins/updater/pubkey").and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
-/// The native build's platform key in `latest.json`: `native-{os}-{arch}`.
+/// The native build's platform key in the native manifest: `native-{os}-{arch}`.
 /// Deliberately NOT Tauri's `{os}-{arch}`: the shared feed also lists the Tauri
 /// app's artifacts, which must never be installed over the native app.
 pub fn platform_key() -> &'static str {
@@ -46,7 +53,7 @@ pub struct PlatformAsset {
     pub signature: String,
 }
 
-/// The parts of `latest.json` the installer needs.
+/// The parts of the native manifest the installer needs.
 #[derive(serde::Deserialize, Clone, Debug)]
 pub struct FullManifest {
     pub version: String,
@@ -142,15 +149,65 @@ fn install_windows(data: &[u8], url: &str) -> Result<Staged> {
     Ok(Staged::WindowsInstaller(path))
 }
 
+/// The installer always targets `%LOCALAPPDATA%\RexaDB`. A portable zip can live
+/// anywhere (possibly read-only), and installing a second copy elsewhere would
+/// leave the running one stale, so refuse to self-update it.
+#[cfg(windows)]
+fn ensure_installed_copy() -> Result<()> {
+    let exe = std::env::current_exe().context("locating the running executable")?;
+    let dir = exe.parent().context("locating the running executable")?;
+    let expected = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("RexaDB"));
+    let installed = expected.as_deref().is_some_and(|p| same_dir(dir, p));
+    if !installed {
+        bail!(
+            "This portable copy cannot update itself. Install RexaDB with the setup .exe to enable \
+             automatic updates."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_installed_copy() -> Result<()> {
+    Ok(())
+}
+
 /// Download + verify + stage. `progress` receives 0..=100 (or u32::MAX when the size is unknown).
+async fn fetch_asset(client: &reqwest::Client) -> Result<PlatformAsset> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for endpoint in [crate::update::NATIVE_UPDATE_ENDPOINT, crate::update::UPDATE_ENDPOINT] {
+        let fetched = tokio::time::timeout(MANIFEST_TIMEOUT, async {
+            let resp = client.get(endpoint).send().await?.error_for_status()?;
+            Ok::<_, reqwest::Error>(resp.json::<FullManifest>().await?)
+        })
+        .await;
+        match fetched {
+            Ok(Ok(manifest)) => {
+                if let Some(asset) = manifest.platforms.get(platform_key()).cloned() {
+                    return Ok(asset);
+                }
+                last_err = Some(anyhow!("No update is published for this platform ({}).", platform_key()));
+            }
+            Ok(Err(e)) => last_err = Some(e.into()),
+            Err(_) => last_err = Some(anyhow!("Update check timed out")),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("No update is published for this platform ({}).", platform_key())))
+}
+
 pub async fn download_and_install(progress: Arc<AtomicU32>) -> Result<()> {
+    // Fail before downloading anything if this copy cannot self-update.
+    ensure_installed_copy()?;
     let client = reqwest::Client::builder().user_agent("RexaDB").timeout(Duration::from_secs(15 * 60)).build()?;
-    let manifest: FullManifest = client.get(crate::update::UPDATE_ENDPOINT).send().await?.error_for_status()?.json().await?;
-    let asset = manifest
-        .platforms
-        .get(platform_key())
-        .cloned()
-        .ok_or_else(|| anyhow!("No update is published for this platform ({}).", platform_key()))?;
+    let asset = fetch_asset(&client).await?;
     let mut resp = client.get(&asset.url).send().await?.error_for_status()?;
     let total = resp.content_length().unwrap_or(0);
     let mut data = Vec::with_capacity(total as usize);
