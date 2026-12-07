@@ -13,7 +13,7 @@ use crate::format::{format_query, FormatSettings};
 use crate::monaco_input::{MonacoEvent, MonacoSqlInput};
 use crate::results_grid::ResultsGrid;
 use crate::sql_text::{editor_badge, get_sql_ai_prompt, is_sql_ai_prompt, split_sql_statements};
-use crate::store::{now_millis, random_id, uid, Folder, HistoryEntry, Snippet, SnippetVersion, SqlStore};
+use crate::store::{now_millis, random_id, uid, record_query_history, Folder, QueryCaller, Snippet, SnippetVersion, SqlStore};
 use crate::suggestions::SchemaEntry;
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context,
@@ -184,6 +184,18 @@ impl SqlEditor {
             StudioEvent::SchemaChanged => this.load_schema(cx),
             _ => {}
         }));
+        let settings_model = rexa_settings::model::SettingsModel::global(cx);
+        let result_tabs_enabled = settings_model.read(cx).bool("resultTabsEnabled");
+        subs.push(cx.subscribe(&settings_model, |this, model, event: &rexa_settings::model::SettingsChanged, cx| {
+            if matches!(event.key.as_str(), "resultTabsEnabled" | "*") {
+                this.result_tabs_enabled = model.read(cx).bool("resultTabsEnabled");
+                if !this.result_tabs_enabled {
+                    this.result_tabs.clear();
+                    this.active_result_tab = None;
+                }
+                cx.notify();
+            }
+        }));
         let studio = settings.studio.clone();
         let mut this = SqlEditor {
             session,
@@ -221,7 +233,7 @@ impl SqlEditor {
             folders,
             latest_version_query: None,
             format_settings: FormatSettings::from_studio(&studio),
-            result_tabs_enabled: studio["resultTabsEnabled"].as_bool().unwrap_or(true),
+            result_tabs_enabled,
             slash_ai_trigger: studio["slashAiTrigger"].as_bool().unwrap_or(true),
             auto_save_queries: studio["autoSaveQueries"].as_bool().unwrap_or(false),
             settings,
@@ -441,7 +453,6 @@ impl SqlEditor {
         cx.notify();
         let driver = self.session.driver.clone();
         let connection_id = self.connection_id;
-        let connection_name = self.session.connection.name.clone();
         cx.spawn(async move |this, cx| {
             for sql in statements {
                 let query_id = format!("{}-{}", now_millis(), random_id(10));
@@ -464,47 +475,7 @@ impl SqlEditor {
                 let (d, s, q) = (driver.clone(), sql.clone(), query_id.clone());
                 let res = runtime::spawn(async move { d.execute_cancellable(&s, DEFAULT_ROW_LIMIT, &q).await }).await;
                 let elapsed = started.elapsed();
-                let entry = match &res {
-                    Ok(r) => HistoryEntry {
-                        id: uid(),
-                        connection_id: Some(connection_id),
-                        query: sql.clone(),
-                        executed_at: now_millis(),
-                        duration: if r.elapsed.is_zero() { elapsed.as_millis() as i64 } else { r.elapsed.as_millis() as i64 },
-                        status: "success".into(),
-                        error: None,
-                        rows_count: Some(r.rows.len() as i64),
-                        caller: "user".into(),
-                        executed_by: Some("local".into()),
-                        executed_by_name: Some("Local".into()),
-                        params: None,
-                        connection_name: Some(connection_name.clone()),
-                    },
-                    Err(e) => HistoryEntry {
-                        id: uid(),
-                        connection_id: Some(connection_id),
-                        query: sql.clone(),
-                        executed_at: now_millis(),
-                        duration: elapsed.as_millis() as i64,
-                        status: "error".into(),
-                        error: Some(format!("{e:#}")),
-                        rows_count: None,
-                        caller: "user".into(),
-                        executed_by: Some("local".into()),
-                        executed_by_name: Some("Local".into()),
-                        params: None,
-                        connection_name: Some(connection_name.clone()),
-                    },
-                };
-                // `addHistoryEntry`: written straight to the app DB.
-                let e2 = entry.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        if let Ok(s) = SqlStore::open() {
-                            s.insert_history(connection_id, &e2).ok();
-                        }
-                    })
-                    .detach();
+                record_query_history(connection_id, sql.clone(), QueryCaller::User, elapsed, res.as_ref(), cx);
                 let keep_going = this
                     .update(cx, |this, cx| {
                         if this.request_id != request_id {
@@ -521,7 +492,7 @@ impl SqlEditor {
                             }
                             Err(e) => (None, Some(format!("{e:#}")), elapsed.as_secs_f64() * 1000.),
                         };
-                        if !suppress_tab {
+                        if !suppress_tab && this.result_tabs_enabled {
                             let tab = ResultTab {
                                 id: format!("result-{}-{}", now_millis(), random_id(6)),
                                 label: format!("Result {}", this.result_tabs.len() + 1),
@@ -821,7 +792,7 @@ impl SqlEditor {
         let c2 = content.clone();
         rexa_ui::open_dialog(cx, move |_, cx| {
             let n = c2.read(cx).versions.len();
-            Dialog::new().max_w(if n <= 3 { 380. } else { 420. }).header(div()).child(c2.clone())
+            Dialog::new().max_w(if n <= 3 { 380. } else { 420. }).hide_close().child(c2.clone())
         });
         let _ = window;
     }
@@ -877,7 +848,7 @@ impl SqlEditor {
 
 /// The primary toolbar buttons: `h-8 text-xs px-3 font-semibold gap-2`
 /// on the raised default button look.
-fn primary_button(id: &'static str, icon: IconName, label: String, kbd: String, disabled: bool, t: &Tokens) -> gpui::Stateful<gpui::Div> {
+fn primary_button(id: &'static str, icon: Option<IconName>, label: String, kbd: String, disabled: bool, t: &Tokens) -> gpui::Stateful<gpui::Div> {
     let fg = t.var("--primary-foreground").unwrap_or(gpui::white());
     let (bg, hover) = if t.dark { (sheen(t.primary, 0.0525), sheen(with_alpha(t.primary, 0.9), 0.08)) } else { (t.primary, with_alpha(t.primary, 0.9)) };
     div()
@@ -898,7 +869,7 @@ fn primary_button(id: &'static str, icon: IconName, label: String, kbd: String, 
         .whitespace_nowrap()
         .when(disabled, |d| d.opacity(0.5))
         .when(!disabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
-        .child(Icon::new(icon).size(px(14.)))
+        .children(icon.map(|icon| Icon::new(icon).size(px(14.))))
         .child(label)
         .child(div().ml_1().opacity(0.6).tw_text_xs().child(kbd))
 }
@@ -935,7 +906,7 @@ impl SqlEditor {
         let run: AnyElement = if self.ai_mode {
             primary_button(
                 "gen-ai",
-                IconName::WandSparkles,
+                None,
                 if self.generating { "Generating...".into() } else { "Generate Snippet".into() },
                 shortcut("Cmd+Enter"),
                 self.generating,
@@ -944,12 +915,12 @@ impl SqlEditor {
             .on_click(cx.listener(|this, _, w, cx| this.handle_generate_ai_snippet(w, cx)))
             .into_any_element()
         } else if self.has_selection {
-            primary_button("run-sel", IconName::Play, "Run Selected".into(), shortcut("Cmd+Shift+Enter"), false, &t)
+            primary_button("run-sel", Some(IconName::Play), "Run Selected".into(), shortcut("Cmd+Shift+Enter"), false, &t)
                 .on_click(cx.listener(|this, _, w, cx| this.handle_run_selected(w, cx)))
                 .into_any_element()
         } else {
             let label = if is_mongo { "Run Shell" } else if is_redis { "Run Command" } else { "Run Query" };
-            primary_button("run", IconName::Play, label.into(), shortcut("Cmd+Enter"), false, &t)
+            primary_button("run", Some(IconName::Play), label.into(), shortcut("Cmd+Enter"), false, &t)
                 .on_click(cx.listener(|this, _, w, cx| this.handle_run(w, cx)))
                 .into_any_element()
         };
@@ -1000,7 +971,7 @@ impl SqlEditor {
             .child(vrule(&t))
             .when(!is_redis, |d| {
                 d.child(
-                    ghost_icon("format", IconName::WandSparkles, format!("Format {badge}"), false, cx.listener(|this, _, w, cx| this.handle_format(w, cx)))
+                    ghost_icon("format", IconName::Code, format!("Format {badge}"), false, cx.listener(|this, _, w, cx| this.handle_format(w, cx)))
                         .id("format-tt"),
                 )
             })
@@ -1708,8 +1679,10 @@ impl Render for VersionHistoryDialog {
                     .gap_2()
                     .tw_text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(history_icon(16.))
-                    .child(tight(format!("Version History: {}", self.snippet.name))),
+                    .child(div().flex_shrink_0().child(history_icon(16.)))
+                    .child(div().min_w_0().flex_1().truncate().child(tight(format!("Version History: {}", self.snippet.name))))
+                    .child(Button::new("version-history-close").ghost().size(ButtonSize::IconSm).icon(IconName::X)
+                        .on_click(|_, _, cx| rexa_ui::close_top(cx))),
             )
             .child(div().tw_text_sm().text_color(t.muted_foreground).child("Previous versions of this snippet. Restoring creates a backup first."));
         let body: AnyElement = if self.loading {

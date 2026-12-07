@@ -410,6 +410,12 @@ impl Studio {
                     self.open_tab(tab, preview, cx);
                 }
             }
+            StudioEvent::CloseSqlSheet { window_id } => {
+                if *window_id == window.window_handle().window_id() && self.sql_sheet_open {
+                    self.sql_sheet_open = false;
+                    cx.notify();
+                }
+            }
             StudioEvent::CloseTab(spec) => {
                 if let Some(id) = self.tabs.iter().find(|t| tabs::spec_matches(spec, t)).map(|t| t.id.clone()) {
                     self.close_tab(&id, cx);
@@ -418,6 +424,7 @@ impl Studio {
             StudioEvent::SchemaChanged => {
                 self.load_schemas(cx);
             }
+            StudioEvent::QueryHistoryChanged { .. } => {}
             StudioEvent::NotesChanged { connection_id } if *connection_id == self.connection_id => {
                 self.lists.notes = crate::sidebar::SideLists::load(self.connection_id).notes;
                 cx.notify();

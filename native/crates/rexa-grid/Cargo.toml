@@ -17,6 +17,7 @@ rexa-core = { path = "../rexa-core" }
 # open_add_column_sheet (the grid's "+" header).
 rexa-schema = { path = "../rexa-schema" }
 rexa-ai = { path = "../rexa-ai" }
+rexa-sql = { path = "../rexa-sql" }
 # SettingsModel: live grid settings (SettingsChanged).
 rexa-settings = { path = "../rexa-settings" }
 rexa-store.workspace = true

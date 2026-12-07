@@ -20,6 +20,7 @@ chrono = "0.4"
 regex = "1"
 rand = "0.8"
 rexa-ui = { path = "../rexa-ui" }
+rexa-settings = { path = "../rexa-settings" }
 rexa-core = { path = "../rexa-core" }
 rexa-store.workspace = true
 rexa-drivers.workspace = true

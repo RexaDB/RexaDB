@@ -19,7 +19,9 @@ pub struct AnalyticsView {
 impl AnalyticsView {
     pub fn new(session: Arc<Session>, spec: TabSpec, cx: &mut Context<Self>) -> Self {
         let sub = cx.subscribe(&rexa_core::studio_bus(cx), move |this, _, event: &StudioEvent, cx| {
-            if matches!(event, StudioEvent::TabCommand { tab, command } if *tab == this.spec && command == "REFRESH_CURRENT_TAB") {
+            if matches!(event, StudioEvent::TabCommand { tab, command } if *tab == this.spec && command == "REFRESH_CURRENT_TAB")
+                || matches!(event, StudioEvent::QueryHistoryChanged { connection_id } if *connection_id == this.connection_id)
+            {
                 this.reload(cx);
             }
         });

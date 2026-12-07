@@ -10,7 +10,7 @@ use crate::results_grid::{CellRenderer, ResultsGrid};
 use crate::store::{now_millis, HistoryEntry, SqlStore};
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, Entity, FontWeight, SharedString, Subscription, Window};
 use gpui_component::Icon;
-use rexa_core::{Session, TabSpec};
+use rexa_core::{Session, StudioEvent, TabSpec};
 use rexa_drivers::{Cell, ColumnMeta, QueryResult};
 use rexa_ui::widgets::InputState;
 use rexa_ui::{tw, with_alpha, ActiveTokens, Badge, BadgeVariant, Button, ButtonSize, IconName, TextInput, Tokens, Tw, MONO};
@@ -106,10 +106,17 @@ impl QueryHistoryView {
             g.cell_renderer = Some(log_cell_renderer());
             g
         });
-        let subs = vec![cx.observe(&search, |this, _, cx| {
-            this.page = 0;
-            this.refresh_grid(cx);
-        })];
+        let subs = vec![
+            cx.observe(&search, |this, _, cx| {
+                this.page = 0;
+                this.refresh_grid(cx);
+            }),
+            cx.subscribe(&rexa_core::studio_bus(cx), |this, _, event: &StudioEvent, cx| {
+                if matches!(event, StudioEvent::QueryHistoryChanged { connection_id } if *connection_id == this.connection_id) {
+                    this.load(cx);
+                }
+            }),
+        ];
         let mut this = QueryHistoryView {
             connection_id: session.connection.id,
             connection_name: session.connection.name.clone(),
@@ -180,11 +187,17 @@ impl QueryHistoryView {
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
-        if let Ok(s) = SqlStore::open() {
-            s.clear_history(self.connection_id).ok();
+        match SqlStore::open().and_then(|store| store.clear_history(self.connection_id)) {
+            Ok(()) => {
+                self.page = 0;
+                self.history.clear();
+                self.refresh_grid(cx);
+                rexa_core::emit_studio(StudioEvent::QueryHistoryChanged { connection_id: self.connection_id }, cx);
+            }
+            Err(error) => {
+                rexa_ui::toast::error(format!("Could not clear query history: {error:#}"), cx);
+            }
         }
-        self.history.clear();
-        self.refresh_grid(cx);
     }
 }
 
@@ -239,7 +252,7 @@ fn log_cell_renderer() -> CellRenderer {
 }
 
 fn segmented(t: &Tokens) -> gpui::Div {
-    div().flex().items_center().tw_rounded_lg().border_1().border_color(t.studio_border).bg(with_alpha(t.studio_bg, 0.7)).p(px(2.))
+    div().flex().items_center().tw_rounded_lg().border_1().border_color(t.border).bg(with_alpha(t.studio_bg, 0.7)).p(px(2.))
 }
 
 fn seg_button(id: impl Into<SharedString>, active: bool, t: &Tokens) -> gpui::Stateful<gpui::Div> {
@@ -267,7 +280,7 @@ impl Render for QueryHistoryView {
             .h(px(56.))
             .flex_shrink_0()
             .border_b_1()
-            .border_color(t.studio_border)
+            .border_color(t.border)
             .flex()
             .items_center()
             .justify_between()

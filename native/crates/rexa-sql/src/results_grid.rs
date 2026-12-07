@@ -11,7 +11,8 @@
 //! is drawn but has no menu. Cmd+C copies the selected cell.
 
 use gpui::{
-    div, prelude::*, px, uniform_list, App, ClipboardItem, Context, FocusHandle, Focusable, FontWeight,
+    div, point, prelude::*, px, uniform_list, AnyElement, App, Bounds, ClipboardItem, Context, Element, ElementId,
+    FocusHandle, Focusable, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, ScrollHandle,
     Hsla, ListHorizontalSizingBehavior, MouseButton, Rgba, ScrollStrategy, SharedString, UniformListScrollHandle,
     Window,
 };
@@ -162,7 +163,6 @@ impl Render for ResultsGrid {
         let widths = self.widths.clone();
         let total_width: f32 =
             ROW_MARKER_WIDTH + widths.iter().sum::<f32>() + if self.show_add_column { ADD_COLUMN_WIDTH } else { 0. };
-        let scroll_x = self.scroll.0.borrow().base_handle.offset().x;
         let all_selected = !result.rows.is_empty() && self.selected_rows.len() == result.rows.len();
 
         let header_cell = |w: f32| {
@@ -181,7 +181,6 @@ impl Render for ResultsGrid {
             .flex_shrink_0()
             .h(px(HEADER_HEIGHT))
             .w(px(total_width))
-            .ml(scroll_x)
             .bg(g.bg_header)
             .child(
                 header_cell(ROW_MARKER_WIDTH)
@@ -406,10 +405,77 @@ impl Render for ResultsGrid {
             .overflow_hidden()
             .bg(g.bg_cell)
             .font_family(rexa_ui::SANS)
-            .child(div().w_full().overflow_hidden().flex_shrink_0().child(header))
+            .child(div().w_full().overflow_hidden().flex_shrink_0().child(ResultsHeader {
+                header: header.into_any_element(),
+                scroll: self.scroll.0.borrow().base_handle.clone(),
+            }))
             .child(body)
-            // Re-render as the list scrolls so the header follows horizontally.
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            // Prepaint the list first while keeping the header inside the grid's clip.
+            .with_dynamic_prepaint_order(|_, _| [1, 0].into_iter().collect())
             .tw_text_xs()
+    }
+}
+
+/// Prepaint after the list clamps its offset, so rows and header use the same
+/// horizontal position in every frame, including at the scroll limits.
+struct ResultsHeader {
+    header: AnyElement,
+    scroll: ScrollHandle,
+}
+
+impl IntoElement for ResultsHeader {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for ResultsHeader {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.header.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let offset = point(self.scroll.offset().x, px(0.));
+        window.with_element_offset(offset, |window| self.header.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.header.paint(window, cx);
     }
 }

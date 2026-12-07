@@ -1101,7 +1101,13 @@ impl WorkflowEditor {
                 let p0 = this.nodes.iter().find(|n| s(n, "id") == ia).and_then(pos).unwrap_or((0., 0.));
                 this.drag = Some(Drag::Node { id: ia.clone(), start: p, pos0: p0, moved: false });
             }))
-            .child(canvas(move |b, _, _| { heights.borrow_mut().insert(hid.clone(), f32::from(b.size.height) / z); }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(canvas(move |b, window, _| {
+                let height = f32::from(b.size.height) / z;
+                let previous = heights.borrow_mut().insert(hid.clone(), height);
+                if previous.is_none_or(|previous| (previous - height).abs() > 0.01) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             // target handle
             .child(div().absolute().left(zp(-3.) - px(1.)).top(gpui::relative(0.5)).mt(zp(-4.)).size(zp(8.)).rounded_full().bg(t.muted_foreground))
             .child(
@@ -1260,8 +1266,8 @@ impl WorkflowEditor {
         let dst = self.nodes.iter().find(|n| s(n, "id") == s(e, "target"))?;
         let z = self.zoom;
         let (a, b) = (pos(src).unwrap_or((0., 0.)), pos(dst).unwrap_or((0., 0.)));
-        let sp = (self.pan.0 + (a.0 + CARD_W + 3.) * z, self.pan.1 + (a.1 + self.height_of(s(src, "id")) / 2.) * z);
-        let tp = (self.pan.0 + (b.0 - 3.) * z, self.pan.1 + (b.1 + self.height_of(s(dst, "id")) / 2.) * z);
+        let sp = (self.pan.0 + (a.0 + CARD_W + 3.) * z, self.pan.1 + a.1 * z);
+        let tp = (self.pan.0 + (b.0 - 3.) * z, self.pan.1 + b.1 * z);
         let src_color = node_def(s(src, "type")).map(|d| hex(s(d, "color"))).unwrap_or(tw("zinc-500"));
         let color = match self.statuses.get(s(src, "id")) {
             Some(Status::Success) => hex("#22c55e"),
@@ -1285,17 +1291,18 @@ impl WorkflowEditor {
         let mut edges = vec![];
         for e in &self.edges {
             if let Some((a, b, color)) = self.edge_points(e) {
-                edges.push((s(e, "id").to_string(), a, b, color));
+                edges.push((s(e, "id").to_string(), s(e, "source").to_string(), Some(s(e, "target").to_string()), a, b, color));
             }
         }
         if let Some(Drag::Connect { source, at }) = &self.drag {
             if let Some(src) = self.nodes.iter().find(|n| s(n, "id") == source) {
                 let p = pos(src).unwrap_or((0., 0.));
-                let sp = (pan.0 + (p.0 + CARD_W + 3.) * z, pan.1 + (p.1 + self.height_of(source) / 2.) * z);
-                edges.push((String::new(), sp, *at, t.muted_foreground));
+                let sp = (pan.0 + (p.0 + CARD_W + 3.) * z, pan.1 + p.1 * z);
+                edges.push((String::new(), source.clone(), None, sp, *at, t.muted_foreground));
             }
         }
         let paint_edges = edges.clone();
+        let heights = self.heights.clone();
         let bg_canvas = canvas(
             move |b, _, _| vp.set(b),
             move |b, _, window, _| {
@@ -1313,7 +1320,12 @@ impl WorkflowEditor {
                     }
                     y += gap;
                 }
-                for (_, a, bb, color) in &paint_edges {
+                // Every node has reported its current height by the paint phase.
+                let heights = heights.borrow();
+                let center_offset = |id: &str| heights.get(id).copied().unwrap_or(170.) * z / 2.;
+                for (_, source, target, mut a, mut bb, color) in &paint_edges {
+                    a.1 += center_offset(source);
+                    bb.1 += target.as_deref().map_or(0., center_offset);
                     // getBezierPath (Right → Left), curvature 0.25.
                     let off = |d: f32| if d >= 0. { 0.5 * d } else { 0.25 * 25. * (-d).sqrt() };
                     let c1 = (a.0 + off(bb.0 - a.0), a.1);
@@ -1345,8 +1357,10 @@ impl WorkflowEditor {
             root = root.child(self.render_card(&n, cx));
         }
         // Edge × buttons at the bezier midpoint.
-        for (id, a, b, _) in edges.into_iter().filter(|e| !e.0.is_empty()) {
-            let mid = ((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
+        for (id, source, target, a, b, _) in edges {
+            let Some(target) = target else { continue };
+            let center_offset = (self.height_of(&source) + self.height_of(&target)) * z / 2.;
+            let mid = ((a.0 + b.0) / 2., (a.1 + b.1 + center_offset) / 2.);
             let this = cx.entity().downgrade();
             root = root.child(
                 div()

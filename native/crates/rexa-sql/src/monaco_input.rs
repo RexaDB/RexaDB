@@ -236,7 +236,6 @@ impl Render for MonacoSqlInput {
             let sel = (!r.is_empty()).then(|| s.text().slice(r).to_string().encode_utf16().count());
             (pos.line + 1, pos.character + 1, sel)
         };
-        let empty = self.state.read(cx).value().trim().is_empty();
         let lh = self.line_height();
         let entity = cx.entity();
 

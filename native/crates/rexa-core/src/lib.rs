@@ -194,7 +194,9 @@ impl Registry {
 pub enum StudioEvent {
     OpenTab(TabSpec),
     CloseTab(TabSpec),
+    CloseSqlSheet { window_id: gpui::WindowId },
     SchemaChanged,
+    QueryHistoryChanged { connection_id: i64 },
     /// A connection's note collection changed (native notes autosave / creation).
     NotesChanged { connection_id: i64 },
     /// A connection's workflow collection changed in the native editor.

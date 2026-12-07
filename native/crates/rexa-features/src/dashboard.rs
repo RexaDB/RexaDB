@@ -13,7 +13,7 @@ use gpui::{
     canvas, div, img, prelude::*, px, AnyElement, AnyView, App, AppContext, Bounds, Context, Entity, FontWeight, Hsla, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Subscription, Task, Window,
 };
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::input::{Enter, InputEvent, InputState, TextareaState};
 use rexa_core::{runtime, Registry, Session, TabSpec};
 use rexa_drivers::{QueryResult, DEFAULT_ROW_LIMIT};
 use rexa_ui::{
@@ -1827,7 +1827,7 @@ impl Dashboard {
                     .border_1()
                     .border_color(with_alpha(t.studio_border, 0.8))
                     .overflow_hidden()
-                    .child(div().bg(with_alpha(t.background, 0.3)).font_family(rexa_ui::MONO).child(TextArea::new(&cfg.query).min_h(if tall { 256. } else { 112. })))
+                    .child(div().bg(with_alpha(t.background, 0.3)).font_family(rexa_ui::MONO).child(gpui_component::input::Textarea::new(&cfg.query).appearance(false).h(px(if tall { 256. } else { 112. }))))
                     .child(
                         div()
                             .border_t_1()
@@ -2021,13 +2021,14 @@ fn labeled_switch(label: &'static str, id: &'static str, checked: bool, t: &rexa
         .into_any_element()
 }
 
-/// `TintColorPicker`: swatch trigger + a popover grid (`grid-cols-8 gap-1`) of "none" + 13 tints.
+/// Preset swatches and a custom RGB hex color.
 fn tint_picker(id: SharedString, value: Option<String>, size_px: f32, on_change: impl Fn(Option<String>, &mut App) + 'static, t: &rexa_ui::Tokens) -> AnyElement {
     let on_change = Rc::new(on_change);
     let current = value.clone();
     let border = with_alpha(t.studio_border, 0.8);
     let bg = t.studio_bg;
     let fg = t.foreground;
+    let label_color = t.muted_foreground;
     let trigger = {
         let base = div().size(px(size_px)).rounded(px(10.)).border_1().flex().items_center().justify_center().cursor_pointer();
         match value {
@@ -2035,13 +2036,19 @@ fn tint_picker(id: SharedString, value: Option<String>, size_px: f32, on_change:
             None => base.bg(tw("gray-500")).border_color(border).child(gpui::svg().path("icons/x.svg").size(px((size_px * 0.66).max(8.))).text_color(gpui::white())),
         }
     };
+    let custom_id = rexa_ui::popup::sub_id(&id.clone().into(), current.as_deref().unwrap_or("custom-tint"));
+    let grid_width = 7. * 16. + 6. * 4.;
     Popover::new(id)
+        .w(None)
         .align(rexa_ui::Align::Start)
         .side_offset(6.)
         .p(6.)
         .trigger(trigger)
-        .content(move |ctl, _, _| {
-            let mut grid = div().bg(bg).flex().flex_wrap().w(px(8. * 16. + 7. * 4.)).gap_1();
+        .content(move |ctl, window, cx| {
+            let custom = window.use_keyed_state(custom_id.clone(), cx, |window, cx| {
+                InputState::new(window, cx).placeholder("#RRGGBB").default_value(current.clone().unwrap_or_default())
+            });
+            let mut grid = div().bg(bg).flex().flex_wrap().w(px(grid_width)).gap_1();
             let (oc, ctl2) = (on_change.clone(), ctl.clone());
             grid = grid.child(
                 div()
@@ -2079,7 +2086,34 @@ fn tint_picker(id: SharedString, value: Option<String>, size_px: f32, on_change:
                         }),
                 );
             }
-            grid
+            let oc = on_change.clone();
+            let ctl = ctl.clone();
+            let custom_input = custom.clone();
+            let apply = move |window: &mut Window, cx: &mut App| {
+                let value = custom.read(cx).value();
+                let value = value.trim();
+                let hex = value.strip_prefix('#').unwrap_or(value);
+                if hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    oc(Some(format!("#{}", hex.to_ascii_lowercase())), cx);
+                    ctl.close(window, cx);
+                } else {
+                    rexa_ui::toast::error("Enter a six-digit hex color.", cx);
+                }
+            };
+            div().id("tint-options").flex().flex_col().gap_2().w(px(grid_width))
+                .capture_action({
+                    let apply = apply.clone();
+                    move |_: &Enter, window, cx| {
+                        apply(window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+                .child(grid)
+                .child(div().tw_text_xs().text_color(label_color).child("Custom color"))
+                .child(div().flex().items_center().gap_1()
+                    .child(div().min_w_0().flex_1().child(TextInput::new(&custom_input).h(24.)))
+                    .child(Button::new("apply-custom-tint").ghost().size(ButtonSize::IconSm).icon(IconName::Check)
+                        .on_click(move |_, window, cx| apply(window, cx))))
         })
         .into_any_element()
 }
@@ -2160,10 +2194,9 @@ impl Render for Dashboard {
                         },
                     ))
                     .child(
-                        // `h-8 gap-2 pl-2.5 pr-3`: the /AI.svg mark (brightness-0, inverted in dark).
                         Button::new("dash-ai")
                             .outline()
-                            .child(div().flex().items_center().gap_2().ml(px(-2.)).tw_text_xs().child(div().size_4().flex().items_center().justify_center().child(gpui::svg().path("brand/ai.svg").size_4().text_color(if t.dark { gpui::white() } else { gpui::black() }))).child("Edit With AI"))
+                            .child(div().tw_text_xs().child("Edit With AI"))
                             .on_click(move |_, _, cx| {
                                 rexa_core::emit_studio(rexa_core::StudioEvent::OpenTab(TabSpec::View { view: "ai-chat".into(), params: Value::Null }), cx);
                             }),

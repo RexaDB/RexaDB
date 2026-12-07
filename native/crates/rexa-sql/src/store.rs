@@ -29,6 +29,56 @@ pub struct HistoryEntry {
     pub connection_name: Option<String>,
 }
 
+pub enum QueryCaller {
+    User,
+    System,
+}
+
+/// Persist completed queries in the local store, independently of the driver.
+/// Notify open history views after the write finishes, even if the source tab closes.
+pub fn record_query_history(
+    connection_id: i64,
+    sql: String,
+    caller: QueryCaller,
+    elapsed: std::time::Duration,
+    result: Result<&rexa_drivers::QueryResult, &anyhow::Error>,
+    cx: &gpui::AsyncApp,
+) {
+    let (duration, status, error, rows_count) = match result {
+        Ok(result) => (
+            if result.elapsed.is_zero() { elapsed } else { result.elapsed },
+            "success",
+            None,
+            Some(result.rows.len() as i64),
+        ),
+        Err(error) => (elapsed, "error", Some(format!("{error:#}")), None),
+    };
+    let entry = HistoryEntry {
+        id: format!("{}-{}", now_millis(), random_id(16)),
+        connection_id: Some(connection_id),
+        query: sql,
+        executed_at: now_millis(),
+        duration: duration.as_millis() as i64,
+        status: status.into(),
+        error,
+        rows_count,
+        caller: match caller { QueryCaller::User => "user", QueryCaller::System => "system" }.into(),
+        executed_by: Some("local".into()),
+        executed_by_name: Some("Local".into()),
+        params: None,
+        connection_name: None,
+    };
+    cx.spawn(async move |cx| {
+        let saved = cx.background_executor().spawn(async move {
+            SqlStore::open()?.insert_history(connection_id, &entry)
+        }).await;
+        match saved {
+            Ok(()) => cx.update(|cx| rexa_core::emit_studio(rexa_core::StudioEvent::QueryHistoryChanged { connection_id }, cx)),
+            Err(error) => eprintln!("Could not save query history for connection {connection_id}: {error:#}"),
+        }
+    }).detach();
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snippet {
     pub id: String,
@@ -87,8 +137,8 @@ impl SqlStore {
 
     pub fn open_path(path: &std::path::Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
         let store = SqlStore { db };
         store.ensure_tables()?;
         Ok(store)
@@ -192,10 +242,11 @@ impl SqlStore {
     /// `insertHistoryEntry` (`skipDuplicates`).
     pub fn insert_history(&self, connection_id: i64, e: &HistoryEntry) -> Result<()> {
         self.db.execute(
-            "INSERT OR IGNORE INTO query_history
+            "INSERT INTO query_history
                (id, connection_id, query, executed_at, duration, status, error, rows_count, caller,
                 executed_by, executed_by_name, params)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO NOTHING",
             params![
                 e.id,
                 connection_id,

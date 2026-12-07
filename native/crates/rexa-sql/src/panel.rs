@@ -6,7 +6,7 @@ use crate::snippet_browser::{SnippetBrowser, SnippetBrowserEvent};
 use crate::sql_editor::SqlEditor;
 use crate::sql_text::editor_label;
 use gpui::{div, prelude::*, px, Context, Entity, FontWeight, Subscription, Window};
-use rexa_core::{Session, StudioEvent, TabSpec};
+use rexa_core::{Session, StudioEvent};
 use rexa_ui::{with_alpha, ActiveTokens, Button, ButtonSize, IconName, Tw};
 use std::sync::Arc;
 
@@ -17,7 +17,6 @@ enum ViewMode {
 }
 
 pub struct SqlEditorPanel {
-    view_key: String,
     db_type: String,
     editor: Entity<SqlEditor>,
     browser: Entity<SnippetBrowser>,
@@ -40,7 +39,7 @@ impl SqlEditorPanel {
                 cx.notify();
             }
         })];
-        SqlEditorPanel { view_key, db_type, editor, browser, mode: ViewMode::Editor, _subs: subs }
+        SqlEditorPanel { db_type, editor, browser, mode: ViewMode::Editor, _subs: subs }
     }
 }
 
@@ -61,7 +60,6 @@ impl Render for SqlEditorPanel {
                 .when(active, |d| d.border_color(t.foreground).text_color(t.foreground))
                 .when(!active, |d| d.border_color(gpui::transparent_black()).text_color(t.muted_foreground).hover(|s| s.text_color(t.foreground)))
         };
-        let view_key = self.view_key.clone();
         div()
             .flex()
             .size_full()
@@ -102,8 +100,9 @@ impl Render for SqlEditorPanel {
                                     .when(count > 0, |d| d.child(div().ml(px(6.)).tw_text_xs().text_color(with_alpha(t.muted_foreground, 0.6)).child(format!("({count})")))),
                             ),
                     )
-                    .child(div().ml_auto().child(Button::new("panel-close").ghost().size(ButtonSize::Icon).icon(IconName::X).on_click(move |_, _, cx| {
-                        rexa_core::emit_studio(StudioEvent::CloseTab(TabSpec::View { view: view_key.clone(), params: serde_json::Value::Null }), cx);
+                    .child(div().ml_auto().child(Button::new("panel-close").ghost().size(ButtonSize::Icon).icon(IconName::X).on_click(|_, window, cx| {
+                        let window_id = window.window_handle().window_id();
+                        rexa_core::emit_studio(StudioEvent::CloseSqlSheet { window_id }, cx);
                     }))),
             )
             .child(div().flex().min_h_0().flex_1().overflow_hidden().map(|d| match self.mode {

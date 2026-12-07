@@ -22,7 +22,7 @@ use rexa_ui::widgets::InputState;
 use rexa_ui::{ActiveTokens, Button, Dialog, TextArea, Toast};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Small RFC-4180 style parser for pasted CSV (quoted commas, quotes, CRLF, and newlines).
 fn parse_csv(input: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
@@ -539,9 +539,10 @@ impl TableEditor {
             self.count_unavailable = false;
         }
         let driver = self.driver.clone();
-        let rows_query = query.clone();
-        let rows_preview = preview.clone();
-        let rows_task = runtime::spawn(crate::permissions::read_table(driver, rows_query, rows_preview));
+        let connection_id = self.connection_id();
+        let rows_sql = rexa_drivers::grid::build_select_sql(self.kind, &query);
+        let rows_started = Instant::now();
+        let rows_task = runtime::spawn(crate::permissions::read_table(driver, query.clone(), preview.clone()));
         // Fast mode: the count runs beside the rows and lands later; otherwise rows wait for it.
         let need_count = cached_count.is_none() || !fast;
         let count_task = need_count.then(|| {
@@ -564,6 +565,7 @@ impl TableEditor {
                 }
             }
             let result = rows_task.await;
+            record_table_read(connection_id, rows_sql, rows_started, &result, cx);
             this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return;
@@ -641,10 +643,14 @@ impl TableEditor {
         self.loading_more = true;
         self.load_more_error = None;
         let driver = self.driver.clone();
+        let connection_id = self.connection_id();
+        let sql = rexa_drivers::grid::build_select_sql(self.kind, &query);
+        let started = Instant::now();
         let task = runtime::spawn(crate::permissions::read_table(driver, query, self.access.context.clone()));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            record_table_read(connection_id, sql, started, &result, cx);
             this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return;
@@ -1642,4 +1648,22 @@ impl TableEditor {
                     })),
             )
     }
+}
+
+fn record_table_read(
+    connection_id: i64,
+    fallback_sql: String,
+    started: Instant,
+    result: &anyhow::Result<rexa_drivers::TablePage>,
+    cx: &gpui::AsyncApp,
+) {
+    let sql = result.as_ref().map_or(fallback_sql, |page| page.query.clone());
+    rexa_sql::store::record_query_history(
+        connection_id,
+        sql,
+        rexa_sql::store::QueryCaller::System,
+        started.elapsed(),
+        result.as_ref().map(|page| &page.result),
+        cx,
+    );
 }

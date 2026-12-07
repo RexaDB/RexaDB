@@ -10,8 +10,8 @@
 
 use crate::charts::{self, Cartesian, CursorKind, Curve, Domain, Marks, Pattern, Series, Ticks, TipStyle, TipTokens};
 use crate::dashboard::{run_widget_query, s, to_num, RunState};
-use gpui::{div, img, prelude::*, px, AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, Hsla, SharedString, Subscription, Window};
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui::{div, img, prelude::*, px, AnyElement, AnyView, App, AppContext, Context, Entity, Focusable, FontWeight, Hsla, SharedString, Subscription, Window};
+use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp, TextareaState};
 use rexa_core::{runtime, Registry, Session, TabSpec};
 use rexa_ui::{tw, white, with_alpha, ActiveTokens, Button, ButtonSize, Dialog, IconName, Kbd, Select, SelectOption, TextArea, TextInput, Tooltip, Tw};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -225,7 +225,7 @@ fn locate_block(old: &str, new: &str, start: Option<usize>, text: &str) -> Optio
     }
 }
 
-/// `parseSlashToken`: a `/query` right before the caret (here: the end of the text).
+/// A widget command token at the end of the text before the caret.
 fn slash_token(text: &str) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
     let mut i = bytes.len();
@@ -509,9 +509,7 @@ fn note_widget_body(w: &Value, st: Option<&RunState>, t: &rexa_ui::Tokens) -> An
 enum Insert {
     End,
     At(usize),
-    Composer,
-    Pending,
-    Block(usize),
+    Draft { owner: String, offset: usize },
 }
 
 pub struct NoteEditor {
@@ -526,6 +524,8 @@ pub struct NoteEditor {
     pending: Option<(usize, String, Entity<TextareaState>)>,
     slash: Option<(String, usize, String)>,
     slash_active: usize,
+    slash_scroll: gpui::ScrollHandle,
+    note_scroll: gpui::ScrollHandle,
     runs: HashMap<String, RunState>,
     insert: Insert,
     picker: Option<(String, Entity<InputState>, Entity<TextareaState>)>,
@@ -568,12 +568,7 @@ impl NoteEditor {
             cx.subscribe_in(&composer, window, |this, st, e: &InputEvent, window, cx| match e {
                 InputEvent::Change => this.refresh_slash("composer", st, cx),
                 InputEvent::PressEnter { secondary: true, .. } => this.append_composer(window, cx),
-                InputEvent::Blur => {
-                    if this.slash.as_ref().is_some_and(|s| s.0 == "composer") {
-                        this.slash = None;
-                        cx.notify();
-                    }
-                }
+                InputEvent::Blur => this.dismiss_slash("composer", cx),
                 _ => {}
             }),
         ];
@@ -589,6 +584,8 @@ impl NoteEditor {
             pending: None,
             slash: None,
             slash_active: 0,
+            slash_scroll: gpui::ScrollHandle::new(),
+            note_scroll: gpui::ScrollHandle::new(),
             runs: HashMap::new(),
             insert: Insert::End,
             picker: None,
@@ -683,13 +680,27 @@ impl NoteEditor {
     // ---- slash menu ----
 
     fn refresh_slash(&mut self, owner: &str, st: &Entity<TextareaState>, cx: &mut Context<Self>) {
-        let text = st.read(cx).value().to_string();
-        let token = slash_token(&text);
+        let input = st.read(cx);
+        let text = input.value();
+        let selection = input.selected_range();
+        let token = if selection.is_empty() {
+            text.get(..selection.end).and_then(slash_token)
+        } else {
+            None
+        };
         if token.as_ref().map(|t| &t.1) != self.slash.as_ref().filter(|s| s.0 == owner).map(|s| &s.2) {
             self.slash_active = 0;
+            self.slash_scroll.scroll_to_top_of_item(0);
         }
         self.slash = token.map(|(start, q)| (owner.to_string(), start, q));
         cx.notify();
+    }
+
+    fn dismiss_slash(&mut self, owner: &str, cx: &mut Context<Self>) {
+        if self.slash.as_ref().is_some_and(|s| s.0 == owner) {
+            self.slash = None;
+            cx.notify();
+        }
     }
 
     fn slash_rows(&self) -> Vec<usize> {
@@ -715,39 +726,96 @@ impl NoteEditor {
         match owner {
             "composer" => Some(self.composer.clone()),
             "pending" => self.pending.as_ref().map(|p| p.2.clone()),
-            _ => self.editing.as_ref().map(|e| e.1.clone()),
+            _ => self.editing.as_ref().and_then(|(ix, state)| {
+                (owner.strip_prefix("block-").and_then(|ix| ix.parse::<usize>().ok()) == Some(*ix))
+                    .then(|| state.clone())
+            }),
         }
     }
 
     fn pick_slash(&mut self, cmd: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((owner, start, _)) = self.slash.take() else { return };
+        let Some((owner, start, query)) = self.slash.take() else { return };
+        cx.notify();
         let Some(state) = self.owner_state(&owner) else { return };
-        let text = state.read(cx).value().to_string();
-        let before = text[..start.min(text.len())].to_string();
+        let input = state.read(cx);
+        let text = input.value();
+        let selection = input.selected_range();
+        let end = selection.end;
+        if !selection.is_empty()
+            || text.get(..end).and_then(slash_token) != Some((start, query))
+        {
+            return;
+        }
         let (_, label, _, action, _) = SLASH[cmd];
         if action == "picker" {
-            state.update(cx, |s, cx| s.set_value(before.clone(), window, cx));
-            self.insert = match owner.as_str() {
-                "composer" => Insert::Composer,
-                "pending" => Insert::Pending,
-                _ => Insert::Block(self.editing.as_ref().map_or(0, |e| e.0)),
-            };
+            state.update(cx, |s, cx| {
+                s.set_selected_range(start..end, cx);
+                s.replace("", window, cx);
+            });
+            self.insert = Insert::Draft { owner, offset: start };
             self.open_picker(window, cx);
             return;
         }
         let w = Self::make_widget(action, label);
-        let embed = format!("\n[[widget:{}]]\n", s(&w, "id"));
         self.add_widget(w.clone(), cx);
-        let next = format!("{before}{embed}");
-        if owner.starts_with("block") {
-            if let Some((ix, _)) = self.editing.take() {
-                self.commit_block(ix, next, cx);
+        let embed = format!("\n[[widget:{}]]\n", s(&w, "id"));
+        self.replace_draft(&owner, &state, start..end, &embed, window, cx);
+        self.open_editor(&w, window, cx);
+    }
+
+    fn replace_draft(
+        &mut self,
+        owner: &str,
+        state: &Entity<TextareaState>,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if owner.starts_with("block-") {
+            if let Some((ix, _)) = &self.editing {
+                let mut text = state.read(cx).value().to_string();
+                text.replace_range(range, replacement);
+                self.commit_block(*ix, text, cx);
             }
         } else {
-            state.update(cx, |s, cx| s.set_value(next, window, cx));
+            state.update(cx, |s, cx| {
+                s.set_selected_range(range, cx);
+                s.replace(replacement.to_string(), window, cx);
+            });
         }
-        // Open the visual editor so title/query get configured immediately.
-        self.open_editor(&w, window, cx);
+    }
+
+    fn handle_slash_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((owner, _, _)) = &self.slash else { return };
+        if !self.owner_state(owner).is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window))
+        {
+            return;
+        }
+        let rows = self.slash_rows();
+        match key {
+            "escape" => self.slash = None,
+            "up" | "down" if !rows.is_empty() => {
+                self.slash_active = if key == "up" {
+                    (self.slash_active + rows.len() - 1) % rows.len()
+                } else {
+                    (self.slash_active + 1) % rows.len()
+                };
+                self.slash_scroll.scroll_to_item(self.slash_active);
+            }
+            "enter" => {
+                if let Some(&cmd) = rows.get(self.slash_active) {
+                    self.pick_slash(cmd, window, cx);
+                } else {
+                    self.slash = None;
+                    cx.notify();
+                    return;
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     // ---- blocks ----
@@ -811,6 +879,7 @@ impl NoteEditor {
         let owner = format!("block-{ix}");
         let sub = cx.subscribe_in(&st, window, move |this, st, e: &InputEvent, _, cx| match e {
             InputEvent::Change => this.refresh_slash(&owner, st, cx),
+            InputEvent::Blur => this.dismiss_slash(&owner, cx),
             InputEvent::PressEnter { secondary: true, .. } => {
                 if let Some((ix, st)) = this.editing.clone() {
                     let text = st.read(cx).value().to_string();
@@ -876,6 +945,7 @@ impl NoteEditor {
         let st = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 30).placeholder("Write a new block…  ( / for widgets )"));
         let sub = cx.subscribe_in(&st, window, |this, st, e: &InputEvent, _, cx| match e {
             InputEvent::Change => this.refresh_slash("pending", st, cx),
+            InputEvent::Blur => this.dismiss_slash("pending", cx),
             InputEvent::PressEnter { secondary: true, .. } => this.save_pending(cx),
             _ => {}
         });
@@ -923,19 +993,12 @@ impl NoteEditor {
                 let at = offset.min(base.len());
                 self.set_content(format!("{}\n{embed}{}", &base[..at], &base[at..]), cx);
             }
-            Insert::Composer => {
-                let v = self.composer.read(cx).value().to_string();
-                self.composer.update(cx, |s, cx| s.set_value(format!("{v}\n{embed}"), window, cx));
-            }
-            Insert::Pending => {
-                if let Some((_, _, st)) = &self.pending {
-                    let v = st.read(cx).value().to_string();
-                    st.update(cx, |s, cx| s.set_value(format!("{v}\n{embed}"), window, cx));
+            Insert::Draft { owner, offset } => {
+                if let Some(state) = self.owner_state(&owner) {
+                    let text = state.read(cx).value();
+                    let at = if text.is_char_boundary(offset) { offset } else { text.len() };
+                    self.replace_draft(&owner, &state, at..at, &format!("\n{embed}"), window, cx);
                 }
-            }
-            Insert::Block(ix) => {
-                let draft = self.editing.as_ref().map(|e| e.1.read(cx).value().to_string()).unwrap_or_default();
-                self.commit_block(ix, format!("{draft}\n{embed}"), cx);
             }
             Insert::End => {
                 let base = self.pin_orphans(&self.content(), "");
@@ -1028,17 +1091,23 @@ impl NoteEditor {
         self.insert_embed(&id, window, cx);
     }
 
-    fn render_slash_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_slash_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (owner, _, query) = self.slash.as_ref()?;
+        let editor = self.owner_state(owner)?;
         let t = cx.tokens().clone();
         let rows = self.slash_rows();
         let this = cx.entity().downgrade();
-        let q = self.slash.as_ref().map(|s| s.2.clone()).unwrap_or_default();
-        div()
-            .absolute()
-            .left_2()
-            .bottom(px(-4.))
+        let q = query.clone();
+        let panel = div()
+            .id("slash-menu")
+            .flex()
+            .flex_col()
             .w_64()
             .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .overflow_hidden()
             .rounded(px(10.))
             .border_1()
@@ -1050,6 +1119,8 @@ impl NoteEditor {
             } else {
                 div()
                     .id("slash-rows")
+                    .track_scroll(&self.slash_scroll)
+                    .min_h_0()
                     .max_h_64()
                     .overflow_y_scroll()
                     .p_1()
@@ -1076,8 +1147,91 @@ impl NoteEditor {
                     }))
                     .into_any_element()
             })
-            .child(div().border_t_1().border_color(t.border).px(px(10.)).py_1().text_size(px(11.)).line_height(px(16.)).text_color(t.muted_foreground).child("↑↓ navigate · Enter insert · Esc dismiss"))
-            .into_any_element()
+            .child(div().flex_shrink_0().border_t_1().border_color(t.border).px(px(10.)).py_1().text_size(px(11.)).line_height(px(16.)).text_color(t.muted_foreground).child("↑↓ navigate · Enter insert · Esc dismiss"));
+        Some(gpui::deferred(SlashMenuPlacement {
+            editor,
+            viewport: self.note_scroll.clone(),
+            panel: Some(panel),
+            content: None,
+            preferred_height: px(if rows.is_empty() { 59. } else { (rows.len() as f32 * 44. + 8.).min(256.) + 27. }),
+        }).priority(1).into_any_element())
+    }
+}
+
+/// Deferred placement reads the textarea's caret after the current frame lays it out.
+struct SlashMenuPlacement {
+    editor: Entity<TextareaState>,
+    viewport: gpui::ScrollHandle,
+    panel: Option<gpui::Stateful<gpui::Div>>,
+    content: Option<AnyElement>,
+    preferred_height: gpui::Pixels,
+}
+
+impl IntoElement for SlashMenuPlacement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for SlashMenuPlacement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        (window.request_layout(gpui::Style { position: gpui::Position::Absolute, ..Default::default() }, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<gpui::Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let input = self.editor.read(cx);
+        if !input.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(geometry) = input.prepaint_caret_geometry() else { return };
+        let caret = geometry.cursor_bounds();
+        let top = caret.top() + geometry.scroll_offset().y;
+        let bottom = top + geometry.line_height();
+        let viewport = self.viewport.bounds();
+        if top < viewport.top() || bottom > viewport.bottom() {
+            return;
+        }
+
+        let gap = px(6.);
+        let margin = px(8.);
+        let below = viewport.bottom() - margin - bottom - gap;
+        let above = top - viewport.top() - margin - gap;
+        let open_above = below < self.preferred_height && above > below;
+        let available_height = if open_above { above } else { below };
+        let width = px(256.).min(viewport.size.width - margin * 2.);
+        if available_height < px(50.) || width <= px(0.) {
+            return;
+        }
+
+        let Some(panel) = self.panel.take() else { return };
+        let mut panel = panel.w(width).max_h(available_height).into_any_element();
+        let size = panel.layout_as_root(gpui::size(
+            gpui::AvailableSpace::Definite(width),
+            gpui::AvailableSpace::Definite(available_height),
+        ), window, cx);
+        let x = caret.left().clamp(viewport.left() + margin, viewport.right() - margin - size.width);
+        let y = if open_above { top - gap - size.height } else { bottom + gap };
+        panel.prepaint_at(gpui::point(x, y), window, cx);
+        self.content = Some(panel);
+    }
+
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<gpui::Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some(content) = &mut self.content {
+            content.paint(window, cx);
+        }
     }
 }
 
@@ -1194,7 +1348,7 @@ impl Render for NoteEditor {
             }
             match part {
                 Part::Md { text, .. } => {
-                    if let Some((ix, st)) = self.editing.clone().filter(|e| e.0 == i) {
+                    if let Some((_, st)) = self.editing.clone().filter(|e| e.0 == i) {
                         let (save, cancel) = (this.clone(), this.clone());
                         col = col.child(
                             div()
@@ -1205,7 +1359,6 @@ impl Render for NoteEditor {
                                 .bg(white(0.02))
                                 .p_2()
                                 .child(div().font_family(rexa_ui::MONO).text_size(px(13.)).child(gpui_component::input::Textarea::new(&st).appearance(false)))
-                                .when(self.slash.as_ref().is_some_and(|s| s.0 == format!("block-{ix}")), |d| d.child(self.render_slash_menu(cx)))
                                 .child(
                                     div()
                                         .flex()
@@ -1328,7 +1481,6 @@ impl Render for NoteEditor {
                 .border_color(t.border)
                 .p_2()
                 .child(div().font_family(rexa_ui::MONO).text_size(px(13.)).child(gpui_component::input::Textarea::new(&self.composer).appearance(false)))
-                .when(self.slash.as_ref().is_some_and(|s| s.0 == "composer"), |d| d.child(self.render_slash_menu(cx)))
                 .child(
                     div()
                         .flex()
@@ -1345,6 +1497,15 @@ impl Render for NoteEditor {
 
         let dialogs = self.render_dialogs(window, cx);
         div()
+            .id("note-editor")
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.handle_slash_key("escape", window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.handle_slash_key("up", window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.handle_slash_key("down", window, cx)))
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.secondary && !action.shift {
+                    this.handle_slash_key("enter", window, cx);
+                }
+            }))
             .relative()
             .size_full()
             .flex()
@@ -1352,7 +1513,8 @@ impl Render for NoteEditor {
             .overflow_hidden()
             .bg(t.studio_bg)
             .text_color(t.foreground)
-            .child(div().id("note-scroll").flex_1().min_h_0().overflow_y_scroll().px_6().py_5().child(col))
+            .child(div().id("note-scroll").track_scroll(&self.note_scroll).flex_1().min_h_0().overflow_y_scroll().px_6().py_5().child(col))
+            .children(self.render_slash_menu(cx))
             .children(dialogs)
             .into_any_element()
     }
@@ -1372,7 +1534,6 @@ impl NoteEditor {
             .bg(white(0.02))
             .p_2()
             .child(div().font_family(rexa_ui::MONO).text_size(px(13.)).child(gpui_component::input::Textarea::new(&st).appearance(false)))
-            .when(self.slash.as_ref().is_some_and(|s| s.0 == "pending"), |d| d.child(self.render_slash_menu(cx)))
             .child(
                 div()
                     .flex()
