@@ -17,12 +17,13 @@ use rusqlite::{params, Connection, OpenFlags};
 /// `ProviderLogo` (components/shared/provider-logo.tsx): SpacetimeDB / Supabase / Neon
 /// as their SVG marks (Supabase at 78%, Neon at 72% of the box), unknown types as a muted
 /// lucide Server, everything else as the LOGO_MAP image, `object-contain rounded-sm`.
-pub fn provider_logo(kind: &str, size: f32) -> AnyElement {
+pub fn provider_logo(kind: &str, size: f32, tokens: &rexa_ui::Tokens) -> AnyElement {
     let key = if kind.is_empty() { "postgres".to_string() } else { kind.to_lowercase() };
+    if let Some(mark) = rexa_ui::provider_logo::database_provider_mark(&key, size, tokens) {
+        return mark;
+    }
     let boxed = |inner: AnyElement| div().size(px(size)).flex_shrink_0().flex().items_center().justify_center().child(inner).into_any_element();
     match key.as_str() {
-        // fill="currentColor": inherits the row's text color.
-        "spacetimedb" => return gpui::svg().path("brand/spacetimedb.svg").size(px(size)).flex_shrink_0().into_any_element(),
         "supabase" | "supabase-mgmt" => return boxed(img("brand/supabase.svg").size(px(size * 0.78)).into_any_element()),
         "neon" => return boxed(img("brand/neon.svg").size(px(size * 0.72)).into_any_element()),
         _ => {}
@@ -35,7 +36,6 @@ pub fn provider_logo(kind: &str, size: f32) -> AnyElement {
         "redis" => "providers/redis.png",
         "sqlite" | "rqlite" | "valtown" => "providers/sqlite.png",
         "turso" => "providers/Turso.png",
-        "d1" | "cloudflare-d1" | "starbase" | "starbasedb" => "providers/cloudflare.svg",
         "clickhouse" => "providers/clickhouse.png",
         "sqlserver" | "mssql" => "providers/sqlserver.png",
         "redshift" => "providers/redshift.png",

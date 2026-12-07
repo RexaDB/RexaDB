@@ -5,7 +5,7 @@
 //! the same row. Also the "Slash AI Trigger" card of settings-view.tsx.
 
 use crate::model::SettingsModel;
-use gpui::{div, img, prelude::*, px, AnyElement, AppContext, Context, Entity, FontWeight, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, AppContext, Context, Entity, FontWeight, SharedString, Window};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::Icon;
 use rexa_ui::{with_alpha, ActiveTokens, Button, ButtonSize, IconName, PasswordInput, Select, SelectOption, Switch, TextInput, Tw};
@@ -35,20 +35,45 @@ pub fn label_for(id: &str) -> String {
         "kilo" => "Kilo Code",
         "ollama" => "Ollama",
         "exa" => "Exa (web search)",
-        other => other,
+        other => catalog().iter().find(|entry| entry.id == other).map_or(other, |entry| entry.name.as_str()),
     }
     .to_string()
 }
 
-fn logo_for(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "openai" => "providers/openai.svg",
-        "anthropic" => "providers/anthropic_black.svg",
-        "google" => "providers/google.svg",
-        "openrouter" => "providers/openrouter_light.svg",
-        "kilo" => "providers/kilo.svg",
-        "ollama" => "providers/ollama-logo-black-light-svg.svg",
-        _ => return None,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogProvider {
+    id: String,
+    name: String,
+    base_url: Option<String>,
+    models: Vec<CatalogModel>,
+}
+
+#[derive(serde::Deserialize)]
+struct CatalogModel {
+    id: String,
+    name: String,
+}
+
+fn catalog() -> &'static [CatalogProvider] {
+    static CATALOG: std::sync::OnceLock<Vec<CatalogProvider>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut entries: Vec<CatalogProvider> =
+            serde_json::from_str(include_str!("../../../assets/ai-provider-catalog.json"))
+                .expect("bundled Pi provider catalog");
+        for id in PINNED {
+            if !entries.iter().any(|entry| entry.id == *id) {
+                entries.push(CatalogProvider {
+                    id: id.to_string(),
+                    name: label_for(id),
+                    base_url: default_providers().into_iter().find(|(key, _)| key == id)
+                        .and_then(|(_, url)| url.map(str::to_string)),
+                    models: Vec::new(),
+                });
+            }
+        }
+        entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
+        entries
     })
 }
 
@@ -107,47 +132,69 @@ pub struct AiSection {
     keys: HashMap<String, Entity<InputState>>,
     drafts: HashMap<String, Entity<InputState>>,
     base_urls: HashMap<String, Entity<InputState>>,
-    _subs: Vec<gpui::Subscription>,
+    provider_subs: HashMap<String, Vec<gpui::Subscription>>,
+    query: Entity<InputState>,
+    _query_sub: gpui::Subscription,
+    show_catalog: bool,
+    catalog_columns: std::rc::Rc<std::cell::Cell<u16>>,
 }
 
 impl AiSection {
     pub fn new(model: Entity<SettingsModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = load_settings();
-        let mut this = Self { model, settings, open: None, keys: HashMap::new(), drafts: HashMap::new(), base_urls: HashMap::new(), _subs: Vec::new() };
-        let mut ids: Vec<&str> = PINNED.to_vec();
-        ids.push("exa");
-        for id in ids {
-            let key = this.settings["providers"][id]["apiKey"].as_str().unwrap_or("").to_string();
-            let s = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-...").default_value(key));
-            let pid = id.to_string();
-            this._subs.push(cx.subscribe(&s, move |this, s, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    let v = s.read(cx).value().to_string();
-                    this.update_provider(&pid, "apiKey", Value::from(v), cx);
-                }
-            }));
-            this.keys.insert(id.to_string(), s);
-            let d = cx.new(|cx| InputState::new(window, cx).placeholder("model-id"));
-            let pid = id.to_string();
-            this._subs.push(cx.subscribe(&d, move |this, s, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    let v = s.read(cx).value().trim().to_string();
-                    this.add_model(&pid, v, cx);
-                }
-            }));
-            this.drafts.insert(id.to_string(), d);
-            let base = this.settings["providers"][id]["baseUrl"].as_str().unwrap_or("").to_string();
-            let b = cx.new(|cx| InputState::new(window, cx).default_value(base));
-            let pid = id.to_string();
-            this._subs.push(cx.subscribe(&b, move |this, s, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    let v = s.read(cx).value().to_string();
-                    this.update_provider(&pid, "baseUrl", Value::from(v), cx);
-                }
-            }));
-            this.base_urls.insert(id.to_string(), b);
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search providers…"));
+        let _query_sub = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let mut this = Self {
+            model, settings, open: None, keys: HashMap::new(), drafts: HashMap::new(),
+            base_urls: HashMap::new(), provider_subs: HashMap::new(),
+            query, _query_sub, show_catalog: false,
+            catalog_columns: std::rc::Rc::new(std::cell::Cell::new(1)),
+        };
+        for id in PINNED.iter().copied().chain(["exa"]) {
+            this.init_provider_fields(id, window, cx);
         }
         this
+    }
+
+    fn init_provider_fields(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keys.contains_key(id) {
+            return;
+        }
+
+        let key = self.settings["providers"][id]["apiKey"].as_str().unwrap_or("").to_string();
+        let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-...").default_value(key));
+        let key_sub = cx.subscribe(&key, move |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = state.read(cx).value().to_string();
+                this.update_provider(id, "apiKey", Value::from(value), cx);
+            }
+        });
+        self.keys.insert(id.to_string(), key);
+
+        let draft = cx.new(|cx| InputState::new(window, cx).placeholder("model-id"));
+        let draft_sub = cx.subscribe_in(&draft, window, move |this, state, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let value = state.read(cx).value().trim().to_string();
+                state.update(cx, |input, cx| input.set_value("", window, cx));
+                this.add_model(id, value, cx);
+            }
+        });
+        self.drafts.insert(id.to_string(), draft);
+
+        let base = self.settings["providers"][id]["baseUrl"].as_str().unwrap_or("").to_string();
+        let base = cx.new(|cx| InputState::new(window, cx).placeholder("Provider default").default_value(base));
+        let base_sub = cx.subscribe(&base, move |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = state.read(cx).value().to_string();
+                this.update_provider(id, "baseUrl", Value::from(value), cx);
+            }
+        });
+        self.base_urls.insert(id.to_string(), base);
+        self.provider_subs.insert(id.to_string(), vec![key_sub, draft_sub, base_sub]);
     }
 
     fn update_settings(&mut self, next: Value, cx: &mut Context<Self>) {
@@ -189,9 +236,8 @@ impl AiSection {
 
     fn avatar(id: &str, label: &str, cx: &gpui::App) -> AnyElement {
         let t = cx.tokens();
-        match logo_for(id) {
-            // `dark:invert` for monochrome marks is not emulated.
-            Some(src) => img(src).size(px(20.)).into_any_element(),
+        match rexa_ui::provider_logo::ai_provider_logo(id, 20., t) {
+            Some(logo) => logo,
             None => div()
                 .size_5()
                 .flex()
@@ -237,85 +283,220 @@ impl AiSection {
                     .child(div().tw_text_xs().text_color(t.muted_foreground).child(count)),
             )
             .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size_4().text_color(t.muted_foreground));
-        let mut item = div().tw_rounded_lg().border_1().border_color(t.border).bg(t.card).overflow_hidden().child(header);
-        if open {
-            let mut list = div().flex().flex_wrap().gap(px(6.));
-            for m in models {
-                let mm = m.clone();
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .tw_rounded_md()
-                        .border_1()
-                        .border_color(t.border)
-                        .px_2()
-                        .py(px(2.))
-                        .tw_text_xs()
-                        .font_family(rexa_ui::MONO)
-                        .child(m.clone())
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("rm-model-{id}-{m}")))
-                                .cursor_pointer()
-                                .text_color(t.muted_foreground)
-                                .hover(|s| s.text_color(t.foreground))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let models: Vec<Value> = this.settings["providers"][id]["models"]
-                                        .as_array()
-                                        .cloned()
-                                        .unwrap_or_default()
-                                        .into_iter()
-                                        .filter(|v| v.as_str() != Some(mm.as_str()))
-                                        .collect();
-                                    this.update_provider(id, "models", Value::Array(models), cx);
-                                }))
-                                .child(Icon::new(IconName::X).size_3()),
-                        ),
-                );
-            }
-            let draft = self.drafts[id].clone();
-            let d2 = draft.clone();
-            item = item.child(
+        div().tw_rounded_lg().border_1().border_color(t.border).bg(t.card).overflow_hidden()
+            .child(header)
+            .children(open.then(|| self.provider_editor(id, false, cx)))
+            .into_any_element()
+    }
+
+    fn provider_editor(&self, id: &'static str, full: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens().clone();
+        let cfg = &self.settings["providers"][id];
+        let models = cfg["models"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let entry = catalog().iter().find(|entry| entry.id == id);
+        let mut list = div().flex().flex_wrap().gap(px(6.));
+        for m in models {
+            let mm = m.to_string();
+            list = list.child(
                 div()
-                    .border_t_1()
-                    .border_color(t.border)
-                    .px_4()
-                    .pb_4()
-                    .pt_3()
                     .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(div().flex().flex_col().gap(px(6.)).child(Self::label("API Key", cx)).child(PasswordInput::new(SharedString::from(format!("ai-key-{id}")), &self.keys[id])))
+                    .items_center()
+                    .gap_1()
+                    .tw_rounded_md()
+                    .border_1()
+                    .border_color(t.border)
+                    .px_2()
+                    .py(px(2.))
+                    .tw_text_xs()
+                    .font_family(rexa_ui::MONO)
+                    .child(m.to_string())
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(Self::label("Models", cx))
-                            .child(list)
-                            .child(
-                                div().flex().gap_2().child(div().flex_1().child(TextInput::new(&draft))).child(
-                                    Button::new(SharedString::from(format!("ai-add-{id}"))).outline().icon(IconName::Plus).label("Add Model").on_click(cx.listener(move |this, _, w, cx| {
-                                        let v = d2.read(cx).value().trim().to_string();
-                                        d2.update(cx, |s, cx| s.set_value("", w, cx));
-                                        this.add_model(id, v, cx);
-                                    })),
-                                ),
-                            ),
-                    )
-                    .when(id == "openrouter" || id == "ollama", |d| {
-                        d.child(div().flex().flex_col().gap(px(6.)).child(Self::label("Base URL", cx)).child(TextInput::new(&self.base_urls[id])))
-                    }),
+                            .id(SharedString::from(format!("rm-model-{id}-{m}")))
+                            .cursor_pointer()
+                            .text_color(t.muted_foreground)
+                            .hover(|s| s.text_color(t.foreground))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let models: Vec<Value> = this.settings["providers"][id]["models"]
+                                    .as_array()
+                                    .cloned()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|v| v.as_str() != Some(mm.as_str()))
+                                    .collect();
+                                this.update_provider(id, "models", Value::Array(models), cx);
+                            }))
+                            .child(Icon::new(IconName::X).size_3()),
+                    ),
             );
         }
-        item.into_any_element()
+        let draft = self.drafts[id].clone();
+        let d2 = draft.clone();
+        div()
+            .when(!full, |d| d.border_t_1().border_color(t.border).px_4().pb_4().pt_3())
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().flex().flex_col().gap(px(6.)).child(Self::label("API Key", cx)).child(PasswordInput::new(SharedString::from(format!("ai-key-{id}")), &self.keys[id])))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(Self::label("Models", cx))
+                    .child(list)
+                    .children(entry.filter(|entry| !entry.models.is_empty()).map(|entry| {
+                        let entity = cx.entity();
+                        Select::with_search(SharedString::from(format!("ai-catalog-model-{id}")))
+                            .w_full()
+                            .placeholder("Choose a model")
+                            .options(entry.models.iter().filter(|model| {
+                                !cfg["models"].as_array().is_some_and(|selected| selected.iter().any(|m| m.as_str() == Some(&model.id)))
+                            }).map(|model| SelectOption::new(model.id.clone(), model.name.clone())))
+                            .on_change(move |value, _, cx| entity.update(cx, |this, cx| {
+                                this.add_model(id, value.to_string(), cx);
+                            }))
+                    }))
+                    .child(
+                        div().flex().gap_2().child(div().flex_1().child(TextInput::new(&draft))).child(
+                            Button::new(SharedString::from(format!("ai-add-{id}"))).outline().icon(IconName::Plus).label("Add Model").on_click(cx.listener(move |this, _, w, cx| {
+                                let v = d2.read(cx).value().trim().to_string();
+                                d2.update(cx, |s, cx| s.set_value("", w, cx));
+                                this.add_model(id, v, cx);
+                            })),
+                        ),
+                    ),
+            )
+            .when(full || id == "openrouter" || id == "ollama", |d| {
+                d.child(div().flex().flex_col().gap(px(6.))
+                    .child(Self::label("Base URL", cx))
+                    .child(TextInput::new(&self.base_urls[id])))
+            })
+            .when(full && !PINNED.contains(&id), |d| {
+                d.child(Button::new("ai-remove-provider").outline().label("Remove provider")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut next = this.settings.clone();
+                        if let Some(providers) = next["providers"].as_object_mut() {
+                            providers.remove(id);
+                        }
+                        this.provider_subs.remove(id);
+                        this.keys.remove(id);
+                        this.drafts.remove(id);
+                        this.base_urls.remove(id);
+                        this.update_settings(next, cx);
+                        rexa_ui::close_top(cx);
+                    })))
+            })
+    }
+
+    fn open_provider_dialog(&self, id: &'static str, cx: &mut Context<Self>) {
+        let settings = cx.entity();
+        let editor = cx.new(|cx: &mut Context<ProviderDialog>| {
+            let subscription = cx.observe(&settings, |_, _, cx| cx.notify());
+            ProviderDialog { settings, id, _subscription: subscription }
+        });
+        rexa_ui::open_dialog(cx, move |_, cx| {
+            let t = cx.tokens();
+            let label = label_for(id);
+            rexa_ui::Dialog::new().max_w(384.)
+                .header(div().flex().items_center().gap_2()
+                    .child(Self::avatar(id, &label, cx))
+                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(label)))
+                .child(editor.clone())
+        });
+    }
+
+    fn providers_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens().clone();
+        let back = Button::new("ai-providers-back").ghost().icon(IconName::ArrowLeft).label("Back")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_catalog = false;
+                cx.notify();
+            }));
+        let mut page = div().flex().flex_col().gap_4().child(
+            div().flex().items_center().gap_2()
+                .child(back)
+                .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Providers")),
+        );
+        let query = self.query.read(cx).value().trim().to_lowercase();
+        let columns = self.catalog_columns.clone();
+        let view = cx.entity_id();
+        let measure = gpui::canvas(
+            move |bounds, window, _| {
+                let rem = f32::from(window.rem_size());
+                let gap = rem * 0.75;
+                let width = f32::from(bounds.size.width);
+                let count = ((width + gap) / (rem * 9.5 + gap)).floor().clamp(1., 6.) as u16;
+                if columns.replace(count) != count {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        ).absolute().inset_0();
+        let mut cards = div().grid().grid_cols(self.catalog_columns.get()).gap_3().w_full();
+        let mut found = false;
+        for entry in catalog() {
+            let id = entry.id.as_str();
+            let label = label_for(id);
+            if !label.to_lowercase().contains(&query) && !id.contains(&query) {
+                continue;
+            }
+            found = true;
+            let config = &self.settings["providers"][id];
+            let count = config["models"].as_array().map_or(0, Vec::len);
+            cards = cards.child(div()
+                .id(SharedString::from(format!("ai-catalog-provider-{id}")))
+                .min_w_0().p_3().tw_rounded_lg().border_1().border_color(t.border)
+                .bg(t.card).hover(|style| style.bg(t.muted)).cursor_pointer()
+                .child(Self::avatar(id, &label, cx))
+                .child(div().mt_2().tw_text_sm().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+                .child(div().tw_text_xs().text_color(t.muted_foreground).child(match count {
+                    0 => "Not configured".to_string(),
+                    1 => "1 model".to_string(),
+                    n => format!("{n} models"),
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.settings["providers"][id].is_null() {
+                        let mut next = this.settings.clone();
+                        next["providers"][id] = json!({"apiKey": "", "models": [], "baseUrl": entry.base_url});
+                        this.update_settings(next, cx);
+                    }
+                    this.init_provider_fields(id, window, cx);
+                    this.open_provider_dialog(id, cx);
+                })));
+        }
+        page = page.child(TextInput::new(&self.query))
+            .child(div().relative().w_full().child(measure).child(cards));
+        if !found {
+            page = page.child(div().tw_text_sm().text_color(t.muted_foreground).child("No providers match your search."));
+        }
+        page.into_any_element()
+    }
+}
+
+struct ProviderDialog {
+    settings: Entity<AiSection>,
+    id: &'static str,
+    _subscription: gpui::Subscription,
+}
+
+impl Render for ProviderDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = self.settings.update(cx, |settings, cx| {
+            settings.provider_editor(self.id, true, cx).into_any_element()
+        });
+        div().id("ai-provider-dialog-fields")
+            .max_h(window.viewport_size().height * 0.7)
+            .overflow_y_scroll()
+            .child(editor)
     }
 }
 
 impl Render for AiSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.show_catalog {
+            return self.providers_page(cx);
+        }
         let t = cx.tokens().clone();
         let s = self.settings.clone();
         let providers = s["providers"].as_object().cloned().unwrap_or_default();
@@ -362,7 +543,7 @@ impl Render for AiSection {
                                     .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child("Configure provider access and permissions.")),
                             )
                             .child(Button::new("ai-configure").outline().size(ButtonSize::Sm).label("Configure providers").icon_end(IconName::ArrowRight).on_click(cx.listener(|this, _, _, cx| {
-                                this.open = Some("openai".into());
+                                this.show_catalog = true;
                                 cx.notify();
                             }))),
                     )
@@ -445,6 +626,7 @@ impl Render for AiSection {
                     .child(crate::rows::title_block("Slash AI Trigger", "Type / in an empty editor to activate AI mode.", None, cx))
                     .child(Switch::new("slash-ai").checked(slash).on_change(move |v, _, cx| m.update(cx, |m, cx| m.set("slashAiTrigger", v, cx)))),
             )
+            .into_any_element()
     }
 }
 

@@ -5,6 +5,8 @@
 //! observe it.
 
 use crate::agent::{self, AgentEvent, ApprovalQuestion, ChatRequest};
+use crate::agents_chat::{stream_agents_chat, AgentsChatRequest};
+use crate::provider_types::AgentStreamEvent;
 use crate::chat_store::{self, now_ms, random_id, StoredChat, StoredMessage};
 use crate::db_tools::{self, CatalogTable, DbCtx};
 use crate::settings;
@@ -13,6 +15,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Task};
 use rexa_core::Session;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,6 +38,9 @@ pub struct AiHub {
     pub current_provider: String,
     pub current_model: String,
     cancel: Option<Arc<AtomicBool>>,
+    local_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    local_models: Vec<settings::ModelOption>,
+    local_models_task: Option<Task<()>>,
     _task: Option<Task<()>>,
     _catalog_task: Option<Task<()>>,
 }
@@ -105,11 +111,15 @@ impl AiHub {
             current_provider: String::new(),
             current_model: String::new(),
             cancel: None,
+            local_cancel: None,
+            local_models: Vec::new(),
+            local_models_task: None,
             _task: None,
             _catalog_task: None,
         };
         hub.auto_select_model();
         hub.load_catalog(cx);
+        hub.refresh_local_models(cx);
         hub
     }
 
@@ -139,7 +149,40 @@ impl AiHub {
     }
 
     pub fn models(&self) -> Vec<settings::ModelOption> {
-        settings::configured_models(&self.settings)
+        let mut models = settings::configured_models(&self.settings);
+        models.extend(self.local_models.iter().cloned());
+        models
+    }
+
+    pub fn local_models_loading(&self) -> bool {
+        self.local_models_task.is_some()
+    }
+
+    pub fn refresh_local_models(&mut self, cx: &mut Context<Self>) {
+        if self.local_models_loading() {
+            return;
+        }
+        let task = rexa_core::runtime::spawn(async {
+            let mut result = crate::agents_api::refresh_agent_providers().await;
+            if result.error.is_some() {
+                result = crate::agents_api::detect_agent_providers().await;
+            }
+            Ok(settings::local_cli_models(&result.providers))
+        });
+        self.local_models_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.local_models_task = None;
+                if let Ok(models) = result {
+                    this.local_models = models;
+                    if !this.is_sending {
+                        this.auto_select_model();
+                    }
+                }
+                cx.notify();
+            }).ok();
+        }));
+        cx.notify();
     }
 
     /// Auto-select the first actual model once settings load.
@@ -151,6 +194,9 @@ impl AiHub {
         if let Some(first) = models.first() {
             self.current_provider = first.provider.clone();
             self.current_model = first.model.clone();
+        } else {
+            self.current_provider.clear();
+            self.current_model.clear();
         }
     }
 
@@ -258,7 +304,16 @@ impl AiHub {
         } else {
             self.current_provider.clone()
         };
-        let cfg = settings::provider_config(&self.settings, &provider, &self.current_model)?;
+        let local_provider = provider.strip_prefix("cli:");
+        let cfg = if local_provider.is_some() {
+            anyhow::ensure!(
+                self.local_models.iter().any(|m| m.provider == provider && m.model == self.current_model),
+                "Refresh local CLIs and select an available model."
+            );
+            None
+        } else {
+            Some(settings::provider_config(&self.settings, &provider, &self.current_model)?)
+        };
         let chat_id = self.active_chat_id.clone().unwrap_or_else(random_id);
         let history: Vec<(String, String)> =
             self.messages.iter().filter(|m| m.role == "user" || m.role == "assistant").filter(|m| !m.content.is_empty()).map(|m| (m.role.clone(), history_text(m))).collect();
@@ -279,26 +334,59 @@ impl AiHub {
         self.cancel = Some(cancel.clone());
 
         let session = self.session.clone();
-        let db = DbCtx {
-            driver: session.driver.clone(),
-            db_type: db_type_of(&session),
-            connection_name: Some(session.connection.name.clone()),
-            default_namespace: Some(session.driver.kind().default_schema(&session.connection.connection_string)).filter(|s| !s.is_empty()),
-            allow_read: true,
-            allow_write: false,
-        };
-        let req = ChatRequest {
-            provider: cfg,
-            permission_mode: settings::permission_mode(&self.settings).to_string(),
-            db,
-            exa_api_key: settings::exa_api_key(&self.settings),
-            schema_context: self.catalog.clone(),
-            history,
-            prompt: trimmed,
-            ask_user: true,
-        };
+        let permission_mode = settings::permission_mode(&self.settings);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<AgentEvent>();
-        let run = rexa_core::runtime::spawn(agent::run_chat(req, tx, cancel.clone()));
+        let run: std::pin::Pin<Box<dyn Future<Output = anyhow::Result<String>>>> = if let Some(cfg) = cfg {
+            let db = DbCtx {
+                driver: session.driver.clone(),
+                db_type: db_type_of(&session),
+                connection_name: Some(session.connection.name.clone()),
+                default_namespace: Some(session.driver.kind().default_schema(&session.connection.connection_string)).filter(|s| !s.is_empty()),
+                allow_read: true,
+                allow_write: false,
+            };
+            let req = ChatRequest {
+                provider: cfg,
+                permission_mode: permission_mode.to_string(),
+                db,
+                exa_api_key: settings::exa_api_key(&self.settings),
+                schema_context: self.catalog.clone(),
+                history,
+                prompt: trimmed,
+                ask_user: true,
+            };
+            Box::pin(rexa_core::runtime::spawn(agent::run_chat(req, tx, cancel.clone())))
+        } else {
+            let (stop, stop_rx) = tokio::sync::watch::channel(false);
+            self.local_cancel = Some(stop);
+            let mut mode = crate::app_modes::plan_mode();
+            mode.allow_sql_read = permission_mode == "schema_with_data";
+            let req = AgentsChatRequest {
+                provider: local_provider.unwrap_or_default().to_string(),
+                model: Some(self.current_model.clone()).filter(|m| m != "default"),
+                mode: None,
+                app_mode: mode,
+                prompt: trimmed,
+                history,
+                connection_id: session.connection.id,
+                connection_string: String::new(),
+                connection_name: session.connection.name.clone(),
+                db_type: db_type_of(&session),
+                schema_context: self.catalog.clone(),
+                driver: session.driver.clone(),
+            };
+            let vault = rexa_core::credential_vault(cx);
+            Box::pin(rexa_core::runtime::spawn(async move {
+                let conn = session.connection.clone();
+                let connection_string = tokio::task::spawn_blocking(move || {
+                    rexa_store::resolve_credentials(&conn, vault.as_deref()).map(|c| c.connection_string)
+                }).await??;
+                if *stop_rx.borrow() {
+                    return Ok(String::new());
+                }
+                run_local_chat(AgentsChatRequest { connection_string, ..req }, tx, stop_rx).await
+            }))
+        };
         self._task = Some(cx.spawn(async move |this, cx| {
             let mut streamed = String::new();
             while let Some(ev) = rx.next().await {
@@ -332,6 +420,7 @@ impl AiHub {
                 this.is_sending = false;
                 this.last_elapsed = this.sending_since.take().map(|s| s.elapsed());
                 this.cancel = None;
+                this.local_cancel = None;
                 let stopped = cancel.load(Ordering::Relaxed);
                 let content = final_assistant_content(&result, stopped, streamed);
                 // The request always saves its own conversation, even if the
@@ -359,6 +448,9 @@ impl AiHub {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
+        }
+        if let Some(stop) = &self.local_cancel {
+            let _ = stop.send(true);
         }
         if let Some((id, _)) = self.pending_approval.take() {
             agent::resolve_pending_approval(&id, json!([]));
@@ -425,6 +517,45 @@ impl AiHub {
         }
         self.reload_settings(cx);
     }
+}
+
+async fn run_local_chat(
+    req: AgentsChatRequest,
+    tx: futures::channel::mpsc::UnboundedSender<AgentEvent>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<String> {
+    let (events, mut incoming) = futures::channel::mpsc::unbounded::<AgentStreamEvent>();
+    let consume = async move {
+        let mut text = String::new();
+        let mut error = None;
+        while let Some(event) = incoming.next().await {
+            let content = event.content.or(event.message).unwrap_or_default();
+            match event.kind.as_str() {
+                "text_delta" | "assistant_delta" => {
+                    text.push_str(&content);
+                    let _ = tx.unbounded_send(AgentEvent::Delta(content));
+                }
+                "tool_start" => {
+                    let label = event.label.unwrap_or_else(|| format!("Using {}", event.tool.as_deref().unwrap_or("tool")));
+                    let _ = tx.unbounded_send(AgentEvent::Step(label));
+                }
+                "warning" => {
+                    let _ = tx.unbounded_send(AgentEvent::Step(content));
+                }
+                "error" => error = Some(content),
+                "done" | "assistant_done" if !content.is_empty() => text = content,
+                _ => {}
+            }
+        }
+        if let Some(error) = error {
+            anyhow::bail!("{error}");
+        }
+        anyhow::ensure!(!text.trim().is_empty(), "The local CLI returned no response. Check its sign-in and usage limits.");
+        Ok(text)
+    };
+    let (result, text) = futures::join!(stream_agents_chat(req, events, cancel), consume);
+    result?;
+    text
 }
 
 #[cfg(test)]

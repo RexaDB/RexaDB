@@ -20,6 +20,7 @@ pub mod menu;
 pub mod overlays;
 pub mod popover;
 pub mod popup;
+pub mod provider_logo;
 pub mod select;
 pub mod scroll_area;
 pub mod separator;

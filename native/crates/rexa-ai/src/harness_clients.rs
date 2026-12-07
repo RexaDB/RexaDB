@@ -265,7 +265,11 @@ fn str_or_json(v: &Value) -> String {
 
 /// `parseLineAll` of each JSONL harness.
 pub fn parse_line_all(provider: &str, line: &str) -> Vec<AgentStreamEvent> {
-    let Ok(msg) = serde_json::from_str::<Value>(line) else { return fallback(line) };
+    let Ok(msg) = serde_json::from_str::<Value>(line) else {
+        // Codex exec --json emits replies as structured agent_message events.
+        // Plain stdout diagnostics should never become assistant text.
+        return if provider == "codex" { Vec::new() } else { fallback(line) };
+    };
     match provider {
         "claude-code" => parse_claude(&msg),
         "opencode" => parse_opencode(&msg),
@@ -367,6 +371,11 @@ fn parse_codex(msg: &Value) -> Vec<AgentStreamEvent> {
         "turn.completed" => return vec![AgentStreamEvent::done()],
         "turn.failed" | "error" => {
             let m = msg["error"]["message"].as_str().or(msg["message"].as_str()).unwrap_or("Codex turn failed");
+            if t == "error" && m.starts_with("Codex is ignoring ")
+                && m.contains("unrecognized configuration setting")
+            {
+                return vec![AgentStreamEvent { message: Some(m.into()), ..AgentStreamEvent::new("warning") }];
+            }
             return vec![AgentStreamEvent::error(m)];
         }
         _ => {}
@@ -574,6 +583,11 @@ mod tests {
         let ev = parse_line_all("codex", r#"{"type":"item.completed","item":{"id":"i","type":"command_execution","command":"ls -a","exit_code":1,"aggregated_output":"e"}}"#);
         assert_eq!(ev[0].label.as_deref(), Some("Running ls"));
         assert_eq!(ev[1].is_error, Some(true));
+        assert!(parse_line_all("codex", "Check for typos or deprecated settings.").is_empty());
+        let warning = parse_line_all("codex", r#"{"type":"error","message":"Codex is ignoring 1 unrecognized configuration setting."}"#);
+        assert_eq!(warning[0].kind, "warning");
+        let reply = parse_line_all("codex", r#"{"type":"item.completed","item":{"type":"agent_message","text":"Hello"}}"#);
+        assert_eq!(reply[0].content.as_deref(), Some("Hello"));
         assert_eq!(parse_line_all("codex", r#"{"type":"turn.failed","error":{"message":"boom"}}"#)[0].content.as_deref(), Some("boom"));
         assert_eq!(parse_line_all("pi", r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"d"}}"#)[0].content.as_deref(), Some("d"));
         let a = acp_session_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "x", "status": "completed", "kind": "read", "content": [{"text": "a"}]}));

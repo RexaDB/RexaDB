@@ -6576,6 +6576,7 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-postgres",
+ "tokio-tungstenite",
  "tokio-util",
  "url",
 ]

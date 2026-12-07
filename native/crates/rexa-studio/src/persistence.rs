@@ -314,15 +314,10 @@ pub fn global_settings() -> GlobalStudioSettings {
         noise_bg_color: v.get("noiseBgColor").and_then(|x| x.as_str()).unwrap_or("#000000").to_string(),
         noise_bg_blend_mode: v.get("noiseBgBlendMode").and_then(|x| x.as_str()).unwrap_or("overlay").to_string(),
         noise_bg_translucent: b("noiseBgTranslucent", false),
-        command_menu_sections: v
-            .get("commandMenuSections")
-            .and_then(|a| a.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| Some((s.get("id")?.as_str()?.to_string(), s.get("isVisible")?.as_bool()?)))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        command_menu_sections: rexa_settings::model::command_menu_sections(v.get("commandMenuSections"))
+            .iter()
+            .filter_map(|section| Some((section["id"].as_str()?.to_string(), section["isVisible"].as_bool()?)))
+            .collect(),
     }
 }
 

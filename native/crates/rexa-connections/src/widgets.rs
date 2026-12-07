@@ -5,7 +5,7 @@
 //! provider-logo rendering (shared/provider-logo.tsx).
 
 use crate::providers;
-use gpui::{div, img, prelude::*, px, svg, AnyElement, App, Entity, FontWeight, Focusable, ObjectFit, SharedString, Window};
+use gpui::{div, img, prelude::*, px, AnyElement, App, Entity, FontWeight, Focusable, ObjectFit, SharedString, Window};
 use gpui_component::input::{Input, InputState};
 use rexa_ui::controls::INPUT_PX;
 use rexa_ui::theme::with_alpha;
@@ -121,11 +121,12 @@ pub fn segmented(
     row.into_any_element()
 }
 
-/// `<ProviderLogo type=…>` / the card logo: SpacetimeDB is a currentColor SVG.
+/// `<ProviderLogo type=…>` / the card logo.
 pub fn provider_logo(provider: &str, size: f32, cx: &App) -> AnyElement {
-    let t = cx.tokens();
+    if let Some(mark) = rexa_ui::provider_logo::database_provider_mark(provider, size, cx.tokens()) {
+        return mark;
+    }
     match provider {
-        "spacetimedb" => svg().path("brand/spacetimedb.svg").size(px(size)).text_color(t.foreground).into_any_element(),
         "supabase" | "supabase-mgmt" => img("brand/supabase.svg").size(px(size)).into_any_element(),
         "neon" => img("brand/neon.svg").size(px(size)).into_any_element(),
         _ => {

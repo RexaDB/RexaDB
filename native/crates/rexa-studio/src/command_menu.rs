@@ -221,6 +221,10 @@ impl Studio {
                     .collect(),
             });
         }
+        groups.sort_by_key(|group| {
+            self.settings.command_menu_sections.iter().position(|(id, _)| id == group.id)
+                .unwrap_or(usize::MAX)
+        });
         groups
     }
 

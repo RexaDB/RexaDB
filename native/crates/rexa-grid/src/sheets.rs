@@ -9,6 +9,7 @@ use crate::cells;
 use crate::view::{SheetKind, TableEditor};
 use gpui::{div, prelude::*, px, AnyElement, Bounds, Context, Entity, FontWeight, Hsla, Pixels, Rgba, SharedString, Window};
 
+use gpui_component::scroll::ScrollableElement;
 use rexa_core::runtime;
 use rexa_drivers::{QueryResult, TableRef};
 use rexa_ui::widgets::InputState;
@@ -560,42 +561,44 @@ impl TableEditor {
             let row = &res.rows[0];
             div()
                 .id("fk-preview-table")
-                .overflow_x_scroll()
-                .child(
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_nowrap()
+                .children(res.columns.iter().enumerate().map(|(i, name)| {
+                    let meta = res.column_type(i);
+                    let cell = row.get(i).cloned().unwrap_or(rexa_drivers::Cell::Null);
+                    let shape = cells::value_shape(self.kind, &meta);
                     div()
                         .flex()
-                        .children(res.columns.iter().enumerate().map(|(i, name)| {
-                            let meta = res.column_type(i);
-                            let cell = row.get(i).cloned().unwrap_or(rexa_drivers::Cell::Null);
-                            let shape = cells::value_shape(self.kind, &meta);
+                        .flex_col()
+                        .flex_shrink_0()
+                        .border_r_1()
+                        .border_color(t.studio_border)
+                        .child(
                             div()
+                                .px_3()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(t.studio_border)
+                                .bg(with_alpha(t.muted, 0.3))
                                 .flex()
                                 .flex_col()
-                                .flex_shrink_0()
-                                .border_r_1()
-                                .border_color(t.studio_border)
-                                .child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .border_b_1()
-                                        .border_color(t.studio_border)
-                                        .bg(with_alpha(t.muted, 0.3))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                                        .child(div().tw_text_xs().text_color(t.muted_foreground).child(meta.type_name.clone())),
-                                )
-                                .child(
-                                    div().px_3().py_2().max_w(px(300.)).overflow_hidden().whitespace_nowrap().tw_text_xs().border_b_1().border_color(t.studio_border).child(match cells::serialize_cell(&cell, shape) {
-                                        None => div().italic().text_color(with_alpha(t.muted_foreground, 0.3)).child("NULL"),
-                                        Some(v) if matches!(shape, cells::ValueShape::Json | cells::ValueShape::Array(_)) => div().font_family(rexa_ui::MONO).text_color(with_alpha(tw("blue-400"), 0.8)).child(v),
-                                        Some(v) => div().text_color(t.var("--studio-cell-text").unwrap_or(t.foreground)).child(v),
-                                    }),
-                                )
-                        })),
-                )
+                                .gap(px(2.))
+                                .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                                .child(div().tw_text_xs().text_color(t.muted_foreground).child(meta.type_name.clone())),
+                        )
+                        .child(
+                            div().px_3().py_2().whitespace_nowrap().tw_text_xs().border_b_1().border_color(t.studio_border).child(match cells::serialize_cell(&cell, shape) {
+                                None => div().italic().text_color(with_alpha(t.muted_foreground, 0.3)).child("NULL"),
+                                Some(v) if matches!(shape, cells::ValueShape::Json | cells::ValueShape::Array(_)) => div().font_family(rexa_ui::MONO).text_color(with_alpha(tw("blue-400"), 0.8)).child(v),
+                                Some(v) => div().text_color(t.var("--studio-cell-text").unwrap_or(t.foreground)).child(v),
+                            }),
+                        )
+                }))
+                .pb_2()
+                .overflow_x_scrollbar()
+                .id(SharedString::from(format!("fk-preview-scroll-{}-{}", p.row, p.col)))
                 .into_any_element()
         } else {
             div().flex().items_center().justify_center().p_8().tw_text_xs().text_color(t.muted_foreground).child(p.error.clone().unwrap_or_else(|| "Record not found".into())).into_any_element()

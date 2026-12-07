@@ -20,18 +20,26 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_postgres::config::{ChannelBinding, SslMode};
+use tokio_postgres::NoTls;
 use tokio_postgres::{CancelToken, Client, SimpleQueryMessage};
 
 const MAX_CONNECTIONS: usize = 6;
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct PostgresDriver {
     config: tokio_postgres::Config,
-    tls: MakeTlsConnector,
+    transport: Transport,
     init_sql: Option<String>,
     idle: Mutex<Vec<Client>>,
     permits: Arc<Semaphore>,
     running: Mutex<HashMap<String, CancelToken>>,
     _tunnel: Option<crate::ssh::Tunnel>,
+}
+
+enum Transport {
+    Tcp(MakeTlsConnector),
+    Neon(url::Url),
 }
 
 /// A checked-out connection; returned to the pool on drop unless closed.
@@ -141,9 +149,27 @@ impl PostgresDriver {
     pub async fn connect(connection_string: &str, opts: &ConnectOptions) -> Result<Self> {
         let (cs, tunnel) = crate::ssh::start_if_needed(connection_string, 5432).await?;
         let (cs, tls) = normalize(&cs);
-        let mut config: tokio_postgres::Config = cs.parse().context("invalid Postgres connection string")?;
+        let config = cs.parse().context("invalid Postgres connection string")?;
+        Self::open(config, Transport::Tcp(build_tls(&tls)?), opts, tunnel).await
+    }
+
+    pub(crate) async fn connect_neon(uri: &str, opts: &ConnectOptions) -> Result<Self> {
+        let endpoint = crate::neon_websocket::endpoint(uri)?;
+        let (uri, _) = normalize(uri);
+        let mut config: tokio_postgres::Config = uri.parse().context("Invalid Neon PostgreSQL connection details")?;
+        // As in the Neon serverless driver, TLS terminates at the WebSocket.
+        config.ssl_mode(SslMode::Disable).channel_binding(ChannelBinding::Disable);
+        Self::open(config, Transport::Neon(endpoint), opts, None).await
+    }
+
+    async fn open(
+        mut config: tokio_postgres::Config,
+        transport: Transport,
+        opts: &ConnectOptions,
+        tunnel: Option<crate::ssh::Tunnel>,
+    ) -> Result<Self> {
         if config.get_connect_timeout().is_none() {
-            config.connect_timeout(Duration::from_secs(15));
+            config.connect_timeout(DEFAULT_CONNECT_TIMEOUT);
         }
         let mut init = Vec::new();
         if opts.read_only {
@@ -154,7 +180,7 @@ impl PostgresDriver {
         }
         let driver = PostgresDriver {
             config,
-            tls: build_tls(&tls)?,
+            transport,
             init_sql: (!init.is_empty()).then(|| init.join("; ")),
             idle: Mutex::new(Vec::new()),
             permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
@@ -167,14 +193,32 @@ impl PostgresDriver {
     }
 
     async fn new_client(&self) -> Result<Client> {
-        let (client, connection) = self.config.connect(self.tls.clone()).await.map_err(describe).context("connecting to Postgres")?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        if let Some(init) = &self.init_sql {
-            client.batch_execute(init).await.map_err(describe)?;
-        }
-        Ok(client)
+        // tokio-postgres applies connect_timeout to the TCP socket only.
+        // Bound TLS negotiation and authentication too, including silent proxies.
+        let timeout = self.config.get_connect_timeout().copied().unwrap_or(DEFAULT_CONNECT_TIMEOUT);
+        let startup = async {
+            let client = match &self.transport {
+                Transport::Tcp(tls) => {
+                    let (client, connection) = self.config.connect(tls.clone()).await.map_err(describe)?;
+                    tokio::spawn(connection);
+                    client
+                }
+                Transport::Neon(endpoint) => {
+                    let stream = crate::neon_websocket::connect(endpoint).await?;
+                    let (client, connection) = self.config.connect_raw(stream, NoTls).await.map_err(describe)?;
+                    tokio::spawn(connection);
+                    client
+                }
+            };
+            if let Some(init) = &self.init_sql {
+                client.batch_execute(init).await.map_err(describe)?;
+            }
+            Ok::<_, anyhow::Error>(client)
+        };
+        tokio::time::timeout(timeout, startup)
+            .await
+            .with_context(|| format!("Postgres connection setup timed out after {} seconds", timeout.as_secs()))?
+            .context("connecting to Postgres")
     }
 
     async fn conn(&self) -> Result<Conn<'_>> {
@@ -327,7 +371,17 @@ impl Driver for PostgresDriver {
         let token = self.running.lock().unwrap().get(id).cloned();
         match token {
             Some(t) => {
-                t.cancel_query(self.tls.clone()).await.map_err(describe)?;
+                match &self.transport {
+                    Transport::Tcp(tls) => t.cancel_query(tls.clone()).await.map_err(describe)?,
+                    Transport::Neon(endpoint) => {
+                        tokio::time::timeout(DEFAULT_CONNECT_TIMEOUT, async {
+                            let stream = crate::neon_websocket::connect(endpoint).await?;
+                            t.cancel_query_raw(stream, NoTls).await.map_err(describe)
+                        })
+                        .await
+                        .context("Neon query cancellation timed out")??;
+                    }
+                }
                 Ok(true)
             }
             None => Ok(false),
@@ -454,6 +508,32 @@ pub(crate) fn describe(err: tokio_postgres::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::normalize;
+
+    #[tokio::test]
+    async fn times_out_when_server_accepts_tcp_but_stalls_tls() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 8];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47]);
+            // Keep the socket open without replying to SSLRequest.
+            assert_eq!(socket.read(&mut request).await.unwrap(), 0);
+        });
+        let uri = format!("postgres://test@{address}/test?sslmode=require&connect_timeout=1");
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            super::PostgresDriver::connect(&uri, &super::ConnectOptions::default()),
+        )
+        .await
+        .expect("connection must finish before the test deadline");
+        let err = result.err().expect("TLS negotiation should time out");
+        assert!(err.to_string().contains("Postgres connection setup timed out"));
+        server.await.unwrap();
+    }
 
     #[test]
     fn sslmode_follows_libpq_semantics() {

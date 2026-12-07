@@ -73,6 +73,31 @@ pub fn configured_models(settings: &Value) -> Vec<ModelOption> {
     out
 }
 
+/// Local subscription models use the CLI's own sign-in, separate from API keys.
+pub fn local_cli_models(providers: &[crate::provider_types::AgentProvider]) -> Vec<ModelOption> {
+    let mut options = Vec::new();
+    for cli in providers.iter().filter(|p| p.id != "rexadb" && p.available && p.status == "installed") {
+        let provider = format!("cli:{}", cli.id);
+        let mut add = |model: &str, label: &str| {
+            options.push(ModelOption {
+                key: format!("{provider}:{model}"),
+                name: format!("{} · {label}", cli.name),
+                tag: "Local CLI".into(),
+                provider: provider.clone(),
+                model: model.into(),
+            });
+        };
+        add("default", "CLI default");
+        // Tauri delegates model choice to CLI configuration for the other harnesses.
+        if matches!(cli.id.as_str(), "codex" | "claude-code" | "opencode" | "pi") {
+            for model in cli.models.iter().flatten().filter(|model| model.id != "default") {
+                add(&model.id, &model.label);
+            }
+        }
+    }
+    options
+}
+
 /// `hasAnyConfiguredModels`.
 pub fn has_any_models(settings: &Value) -> bool {
     settings["providers"].as_object().is_some_and(|p| p.iter().any(|(id, c)| usable(id, c)))
@@ -150,6 +175,27 @@ mod tests {
                 "exa": {"apiKey": "e", "models": ["x"]}
             }
         })
+    }
+
+    #[test]
+    fn local_picker_lists_signed_in_cli_defaults_and_selectable_models() {
+        use crate::provider_types::{AgentModel, AgentProvider};
+        let provider = |id: &str, status: &str| AgentProvider {
+            id: id.into(),
+            name: id.into(),
+            available: true,
+            status: status.into(),
+            models: Some(vec![AgentModel::new("default", "Default"), AgentModel::new("model", "Model")]),
+            ..AgentProvider::default()
+        };
+        let models = local_cli_models(&[
+            provider("claude-code", "installed"),
+            provider("grok-build", "installed"),
+            provider("codex", "auth-required"),
+            provider("rexadb", "installed"),
+        ]);
+        let keys: Vec<&str> = models.iter().map(|model| model.key.as_str()).collect();
+        assert_eq!(keys, ["cli:claude-code:default", "cli:claude-code:model", "cli:grok-build:default"]);
     }
 
     #[test]

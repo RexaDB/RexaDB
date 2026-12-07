@@ -260,7 +260,7 @@ fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, sub_open: boo
                 .when(compact != Compact::Off, |r| {
                     r.gap_2().tw_text_xs().when(compact == Compact::Muted, |r| r.text_color(t.muted_foreground))
                 })
-                .children(logo.as_deref().map(|k| crate::sidebar::provider_logo(k, 14.)))
+                .children(logo.as_deref().map(|k| crate::sidebar::provider_logo(k, 14., &t)))
                 .children(icon.map(|i| {
                     let size = if compact != Compact::Off { 14. } else { icon_size };
                     i.el(size, if *tone == Tone::Normal { t.muted_foreground } else { color })

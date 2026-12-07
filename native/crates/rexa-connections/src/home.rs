@@ -1321,8 +1321,8 @@ impl ConnectionsScreen {
                 .child(emoji.to_string())
                 .into_any_element();
         }
-        if provider == "spacetimedb" {
-            return svg().path("brand/spacetimedb.svg").size(px(size)).text_color(t.foreground).into_any_element();
+        if let Some(mark) = rexa_ui::provider_logo::database_provider_mark(provider, size, t) {
+            return mark;
         }
         let logo = providers::card(provider).map_or_else(|| providers::logo_for(provider), |c| c.logo);
         img(logo).size(px(size)).rounded(px(t.radius)).object_fit(ObjectFit::Contain).into_any_element()

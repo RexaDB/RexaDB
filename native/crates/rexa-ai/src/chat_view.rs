@@ -17,7 +17,7 @@ use crate::agent::ApprovalQuestion;
 use crate::hub::AiHub;
 use crate::markdown::{self, Block, InlineKind, SqlToken};
 use gpui::{
-    div, img, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString, StyledText,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString, StyledText,
     Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -58,6 +58,8 @@ pub struct AiChat {
     dismissed: bool,
     plus_open: bool,
     model_open: bool,
+    model_anchor: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    composer_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     active_row: usize,
     attachments: Vec<String>,
     approvals: HashMap<String, ApprovalState>,
@@ -91,23 +93,13 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("compare", "/compare", "Compare schemas"),
 ];
 
-fn provider_logo(provider: &str) -> Option<&'static str> {
-    Some(match provider {
-        "openai" => "providers/openai.svg",
-        "anthropic" => "providers/anthropic_black.svg",
-        "google" => "providers/google.svg",
-        "openrouter" => "providers/openrouter_light.svg",
-        "ollama" => "providers/ollama-logo-black-light-svg.svg",
-        "kilo" => "providers/kilo.svg",
-        _ => return None,
-    })
-}
-
 /// `ProviderBadge`.
 fn provider_badge(provider: &str, size: f32, t: &Tokens) -> AnyElement {
-    match provider_logo(provider) {
-        // `dark:invert` for monochrome logos is not emulated.
-        Some(src) => img(src).size(px(size)).flex_shrink_0().into_any_element(),
+    if let Some(cli) = provider.strip_prefix("cli:") {
+        return crate::provider_icons::provider_icon(cli, size, t.dark);
+    }
+    match rexa_ui::provider_logo::ai_provider_logo(provider, size, t) {
+        Some(logo) => logo,
         None => div()
             .flex()
             .flex_shrink_0()
@@ -165,6 +157,8 @@ impl AiChat {
             dismissed: false,
             plus_open: false,
             model_open: false,
+            model_anchor: Default::default(),
+            composer_bounds: Default::default(),
             active_row: 0,
             attachments: Vec::new(),
             approvals: HashMap::new(),
@@ -369,10 +363,12 @@ impl AiChat {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w_0()
                             .flex_col()
                             .gap_1()
-                            .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(title))
-                            .child(div().tw_text_xs().text_color(t.muted_foreground).child(desc)),
+                            .child(div().whitespace_normal().tw_text_sm().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(title))
+                            .child(div().whitespace_normal().tw_text_xs().text_color(t.muted_foreground).child(desc)),
                     )
             };
             let (d2, h2) = (draft.clone(), hub.clone());
@@ -1223,13 +1219,14 @@ impl AiChat {
             let hub = self.hub.read(cx);
             let models = hub.models();
             let selected = hub.selected_model_key();
+            let composer = self.composer_bounds.get();
+            let trigger = self.model_anchor.get();
+            let width = composer.size.width.min(px(320.));
+            let right = trigger.right().max(composer.left() + width).min(composer.right());
+            let anchor = gpui::Bounds::new(gpui::point(right, composer.top()), gpui::size(px(0.), px(0.)));
             let mut list = div()
                 .id("ai-model-menu")
-                .absolute()
-                .left_0()
-                .bottom(gpui::relative(1.))
-                .mb_2()
-                .w_80()
+                .w(width)
                 .max_h(px(260.))
                 .overflow_y_scroll()
                 .rounded(px(10.))
@@ -1248,7 +1245,7 @@ impl AiChat {
                         .flex_col()
                         .items_center()
                         .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child("No models available"))
-                        .child(div().mt_1().text_size(px(11.)).line_height(px(16.)).text_color(t.muted_foreground).child("Add an API provider in AI Settings. Local CLI agents require the desktop app.")),
+                        .child(div().mt_1().text_size(px(11.)).line_height(px(16.)).text_color(t.muted_foreground).child("Sign in to a supported local CLI or add an API provider in AI Settings.")),
                 );
             }
             for m in models {
@@ -1271,12 +1268,21 @@ impl AiChat {
                             this.hub.update(cx, |h, cx| h.select_model(&p, &md, cx));
                             this.draft.update(cx, |s, cx| s.focus(window, cx));
                         }))
-                        .child(provider_badge(&m.tag, 14., &t))
+                        .child(provider_badge(&m.provider, 14., &t))
                         .child(truncate(div().flex_1().min_w_0()).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(m.name.clone()))
                         .child(div().flex_shrink_0().text_size(px(11.)).text_color(t.muted_foreground).child(m.tag.clone()))
                         .child(div().flex_shrink_0().text_color(t.foreground).when(!on, |d| d.invisible()).child(Icon::new(IconName::Check).size(px(13.)))),
                 );
             }
+            let loading = hub.local_models_loading();
+            list = list.child(div().my_1().border_t_1().border_color(t.border)).child(
+                Button::new("refresh-local-models").ghost().size(ButtonSize::Sm)
+                    .label(if loading { "Detecting local CLIs…" } else { "Refresh local CLIs" })
+                    .disabled(loading)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hub.update(cx, |hub, cx| hub.refresh_local_models(cx));
+                    })),
+            );
             list = list.child(div().my_1().border_t_1().border_color(t.border)).child(
                 div()
                     .id("model-settings")
@@ -1299,7 +1305,9 @@ impl AiChat {
                     .child(Icon::new(IconName::Plus).size(px(13.)))
                     .child("AI Settings…"),
             );
-            out.push(list.into_any_element());
+            out.push(rexa_ui::popup::floating(
+                anchor, rexa_ui::Side::Top, rexa_ui::Align::End, 8., 0., list,
+            ));
         }
         out
     }
@@ -1319,7 +1327,7 @@ impl AiChat {
         let measured_text = if draft.is_empty() { "Write a message...".to_string() } else { draft.clone() };
         let text_w = text_width(cx, &measured_text, 13., FontWeight::NORMAL);
         // px-2 + logo 14 + gap 6 + label + gap 6 + chevron 11 + px-2.
-        let model_w = text_width(cx, &model_label, 12., FontWeight::MEDIUM) + 16. + 14. + 6. + 6. + 11.;
+        let model_w = text_width(cx, &model_label, 12., FontWeight::MEDIUM).min(150.) + 16. + 14. + 6. + 6. + 11.;
         let controls_w = self.controls_w.get();
         let inline_w = controls_w - (28. * 2. + model_w) - 12.;
         let wide = draft.contains('\n') || (controls_w > 0. && text_w + 8. > inline_w);
@@ -1346,8 +1354,24 @@ impl AiChat {
                 cx.notify();
             }))
             .child(Icon::new(IconName::Plus).size(px(16.)));
+        let anchor = self.model_anchor.clone();
+        let picker_open = self.model_open;
+        let chat = cx.entity().downgrade();
+        let model_bounds = gpui::canvas(
+            move |bounds, _, cx| {
+                if anchor.replace(bounds) != bounds && picker_open {
+                    let chat = chat.clone();
+                    cx.defer(move |cx| {
+                        chat.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        ).absolute().inset_0();
         let model_btn = div()
             .id("ai-model")
+            .relative()
+            .child(model_bounds)
             .flex()
             .flex_shrink_0()
             .h_7()
@@ -1367,8 +1391,8 @@ impl AiChat {
                     cx.notify();
                 }
             }))
-            .children(model.as_ref().map(|m| provider_badge(&m.tag, 14., &t)))
-            .child(div().text_color(if model.is_some() { t.foreground } else { with_alpha(t.muted_foreground, 0.7) }).child(model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Select model".into())))
+            .children(model.as_ref().map(|m| provider_badge(&m.provider, 14., &t)))
+            .child(truncate(div().max_w(px(150.))).text_color(if model.is_some() { t.foreground } else { with_alpha(t.muted_foreground, 0.7) }).child(model_label))
             .child(div().text_color(with_alpha(t.muted_foreground, 0.6)).child(Icon::new(IconName::ChevronDown).size(px(11.))));
         let action = if streaming {
             div()
@@ -1486,6 +1510,7 @@ impl AiChat {
         div()
             .relative()
             .w_full()
+            .child(rexa_ui::popup::bounds_tracker(self.composer_bounds.clone()))
             .capture_key_down(cx.listener(Self::on_key))
             .children(menus)
             .child(

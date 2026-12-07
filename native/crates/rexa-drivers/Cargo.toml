@@ -28,6 +28,7 @@ tokio-postgres = "0.7"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
 tokio-native-tls = "0.3"
+tokio-tungstenite = { version = "0.26.2", features = ["native-tls"] }
 mysql_async = { version = "0.36", default-features = false, features = ["minimal", "native-tls-tls"] }
 dirs = "6"
 base64 = "0.22"

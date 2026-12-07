@@ -196,7 +196,7 @@ impl Studio {
                 let items = this.connection_menu_items();
                 this.open_menu("dd:header-connections", gpui::point(b.left(), b.bottom() + px(6.)), 224., items, cx);
             }))
-            .children(self.connection.as_ref().map(|c| crate::sidebar::provider_logo(&c.kind, 14.)))
+            .children(self.connection.as_ref().map(|c| crate::sidebar::provider_logo(&c.kind, 14., &t)))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(conn_name))
             .child(icons::lucide("chevrons-up-down").el(12., t.muted_foreground).opacity(0.5));
 

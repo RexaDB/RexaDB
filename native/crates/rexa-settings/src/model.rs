@@ -16,6 +16,35 @@ pub const AUTO_UPDATE_CHECKS_STORAGE_KEY: &str = "rexa-db-auto-update-checks";
 pub const DEFAULT_ICON_THEME_ID: &str = "lucide";
 pub const DEFAULT_DARK_THEME_ID: &str = "rexadb-dark";
 
+const COMMAND_MENU_SECTIONS: &[(&str, &str)] = &[
+    ("create", "Create"),
+    ("navigation", "Navigation"),
+    ("connections", "Connections"),
+    ("tables", "Tables"),
+    ("functions", "Functions"),
+    ("schemas", "Schemas"),
+];
+
+/// Keep customized order and visibility, and add sections missing from older settings.
+pub fn command_menu_sections(saved: Option<&Value>) -> Vec<Value> {
+    let mut remaining = COMMAND_MENU_SECTIONS.to_vec();
+    let mut sections = Vec::new();
+    for section in saved.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(index) = remaining.iter().position(|(id, _)| section["id"].as_str() == Some(*id)) {
+            let (id, name) = remaining.remove(index);
+            sections.push(serde_json::json!({
+                "id": id,
+                "name": name,
+                "isVisible": section["isVisible"].as_bool().unwrap_or(true),
+            }));
+        }
+    }
+    sections.extend(remaining.into_iter().map(|(id, name)| {
+        serde_json::json!({"id": id, "name": name, "isVisible": true})
+    }));
+    sections
+}
+
 /// Field defaults of useGlobalStudioSettings (the `useState` initial values).
 pub fn studio_default(key: &str) -> Value {
     use serde_json::json;
@@ -30,7 +59,7 @@ pub fn studio_default(key: &str) -> Value {
         "sqlEditorEngine" => json!("monaco"),
         "tuiMode" => json!(false),
         "tuiTheme" => json!("auto"),
-        "commandMenuSections" => json!([]),
+        "commandMenuSections" => Value::Array(command_menu_sections(None)),
         "agentProvider" => json!("openai"),
         "agentModel" | "agentApiKey" => json!(""),
         "glassmorphicHeaders" | "gridAnimations" | "sleekSelection" | "colorizedPills" | "relativeDates"
@@ -178,6 +207,9 @@ impl SettingsModel {
     // ---- studio settings --------------------------------------------------------------
 
     pub fn value(&self, key: &str) -> Value {
+        if key == "commandMenuSections" {
+            return Value::Array(command_menu_sections(self.studio.get(key)));
+        }
         match self.studio.get(key) {
             Some(v) if !v.is_null() => v.clone(),
             _ => studio_default(key),
@@ -378,6 +410,25 @@ pub fn studio_str(key: &str, cx: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_menu_restores_missing_sections_and_keeps_custom_order() {
+        let saved = serde_json::json!([
+            {"id": "tables", "isVisible": false},
+            {"id": "navigation", "isVisible": true},
+            {"id": "tables", "isVisible": true},
+        ]);
+        let restored = super::command_menu_sections(Some(&saved));
+        assert_eq!(restored.len(), super::COMMAND_MENU_SECTIONS.len());
+        assert_eq!(restored[0]["id"], "tables");
+        assert_eq!(restored[0]["isVisible"], false);
+        assert_eq!(restored[1]["id"], "navigation");
+        assert_eq!(restored[2]["id"], "create");
+        assert_eq!(
+            super::command_menu_sections(Some(&serde_json::json!([]))),
+            super::command_menu_sections(None)
+        );
+    }
 
     #[test]
     fn defaults_and_fast_table_loading() {

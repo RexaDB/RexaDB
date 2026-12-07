@@ -9,6 +9,7 @@ use url::Url;
 
 const ACCOUNTS_KEY: &str = "rexadb-neon-cli-profiles";
 const NEON_API: &str = "https://console.neon.tech/api/v2";
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Parsed `neon-cli://profile/project/branch/db?role=` pointer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,21 +82,10 @@ pub async fn resolve_pointer(pointer: &str) -> Result<String> {
     })?;
     let token = profile_access_token(&pointer.profile).await?;
 
-    let mut endpoint = Url::parse(&format!("{NEON_API}/"))?;
-    endpoint
-        .path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("Invalid Neon API endpoint"))?
-        .push("projects")
-        .push(&pointer.project_id)
-        .push("connection_uri");
-    endpoint
-        .query_pairs_mut()
-        .append_pair("database_name", &pointer.database)
-        .append_pair("role_name", &pointer.role)
-        .append_pair("branch_id", &pointer.branch_id)
-        .append_pair("pooled", "true");
+    let endpoint = connection_uri_url(&pointer)?;
     let response = reqwest::Client::new()
         .get(endpoint)
+        .timeout(REQUEST_TIMEOUT)
         .bearer_auth(token)
         .send()
         .await?;
@@ -118,6 +108,24 @@ pub async fn resolve_pointer(pointer: &str) -> Result<String> {
             anyhow::anyhow!("Neon API did not return a valid PostgreSQL connection URI")
         })?;
     Ok(dsn.to_string())
+}
+
+fn connection_uri_url(pointer: &NeonPointer) -> Result<Url> {
+    let mut endpoint = Url::parse(&format!("{NEON_API}/"))?;
+    endpoint
+        .path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Invalid Neon API endpoint"))?
+        .pop_if_empty()
+        .push("projects")
+        .push(&pointer.project_id)
+        .push("connection_uri");
+    endpoint
+        .query_pairs_mut()
+        .append_pair("database_name", &pointer.database)
+        .append_pair("role_name", &pointer.role)
+        .append_pair("branch_id", &pointer.branch_id)
+        .append_pair("pooled", "true");
+    Ok(endpoint)
 }
 
 fn realtime_path(project_id: &str, branch_id: &str, suffix: &str) -> String {
@@ -203,7 +211,7 @@ async fn neon_request(
         "DELETE" => client.delete(path),
         other => bail!("Unsupported Neon API method {other}"),
     };
-    let request = request.bearer_auth(&token).header("Accept", "application/json");
+    let request = request.timeout(REQUEST_TIMEOUT).bearer_auth(&token).header("Accept", "application/json");
     let request = if let Some(body) = body {
         request.header("Content-Type", "application/json").json(&body)
     } else {
@@ -351,6 +359,7 @@ async fn access_token(saved: &str) -> Result<(String, Option<String>)> {
             .to_string();
         let discovery: Value = reqwest::Client::new()
             .get("https://oauth2.neon.tech/.well-known/openid-configuration")
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?
             .error_for_status()?
@@ -363,6 +372,7 @@ async fn access_token(saved: &str) -> Result<(String, Option<String>)> {
             .ok_or_else(|| anyhow::anyhow!("Neon OAuth did not provide a valid token endpoint"))?;
         let response = reqwest::Client::new()
             .post(endpoint)
+            .timeout(REQUEST_TIMEOUT)
             .header("content-type", "application/x-www-form-urlencoded")
             .form(&[
                 ("grant_type", "refresh_token"),
@@ -423,6 +433,16 @@ fn percent_decode(value: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn connection_uri_uses_the_neon_route_and_encodes_query_values() {
+        let pointer = parse_pointer("neon-cli://profile/project-id/br-id/db%20name?role=read%2Bwrite").unwrap();
+        let endpoint = connection_uri_url(&pointer).unwrap();
+        assert_eq!(
+            endpoint.as_str(),
+            "https://console.neon.tech/api/v2/projects/project-id/connection_uri?database_name=db+name&role_name=read%2Bwrite&branch_id=br-id&pooled=true"
+        );
+    }
 
     #[test]
     fn replaces_only_the_matching_account() {

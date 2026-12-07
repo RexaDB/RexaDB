@@ -28,8 +28,9 @@ use std::rc::Rc;
 
 const SEARCH_MIN_WIDTH: f32 = 256.;
 const SEARCH_MIN_WIDTH_SELECTING: f32 = 96.;
-const MORE_BUTTON_WIDTH: f32 = 44.;
-const GAP: f32 = 8.;
+// Keep room for the search box, primary controls, and the full PostgreSQL
+// action group. On smaller panes the secondary actions get their own row.
+const FULL_TOOLBAR_WIDTH: f32 = 1320.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NestedOwner {
@@ -929,6 +930,8 @@ impl TableEditor {
             });
         div()
             .flex()
+            .flex_wrap()
+            .min_w_0()
             .items_center()
             .gap_2()
             // toolbar-global-actions.tsx: Insert (not SpacetimeDB), RLS / permission (Postgres),
@@ -1266,63 +1269,19 @@ impl TableEditor {
             .into_any_element()
     }
 
-    /// `countFittingItems` with the original's measured widths (approximated per item).
-    fn fitting_items(&self, ids: &[&'static str], available: f32) -> usize {
-        let width = |id: &str| match id {
-            "filter" => {
-                (if self.filter_query.trim().is_empty() { 70. } else { 112. }) + 8. + if self.sort.is_some() { 132. } else { 64. }
-            }
-            "views" => 76.,
-            "columns" => 88.,
-            _ => 160. + 22.,
-        };
-        let widths: Vec<f32> = ids.iter().map(|i| width(i)).collect();
-        let total: f32 = widths.iter().enumerate().map(|(i, w)| w + if i > 0 { GAP } else { 0. }).sum();
-        if total <= available {
-            return widths.len();
-        }
-        let mut used = MORE_BUTTON_WIDTH;
-        let mut count = 0;
-        for w in widths {
-            let next = used + w + if count > 0 { GAP } else { 0. };
-            if next > available {
-                break;
-            }
-            used = next;
-            count += 1;
-        }
-        count
-    }
-
     pub(crate) fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
         let selecting = !self.selected_rows.is_empty();
         let search_min = if selecting { SEARCH_MIN_WIDTH_SELECTING } else { SEARCH_MIN_WIDTH };
-        let expanded = self.toolbar.expanded;
-        let all_ids: [&'static str; 4] = ["filter", "views", "columns", "actions"];
-        let ids: Vec<&'static str> = all_ids.into_iter().filter(|i| !self.toolbar.hidden_items.iter().any(|h| h == i)).collect();
+        let visible = |id: &str| !self.toolbar.hidden_items.iter().any(|hidden| hidden == id);
+        let show_filter = visible("filter") && !selecting;
+        let show_views = visible("views");
+        let show_columns = visible("columns");
+        let show_actions = visible("actions");
         let bar_w = f32::from(self.toolbar.bar.get().size.width);
-        let lead = if selecting { 380. + GAP } else { 0. };
-        let available = bar_w - search_min - GAP - 36. - lead;
-        let visible = if expanded || bar_w <= 0. { ids.len() } else { self.fitting_items(&ids, available) };
-        let overflowing = !expanded && visible < ids.len();
-        let mut items: Vec<AnyElement> = Vec::new();
-        for (i, id) in ids.iter().enumerate() {
-            let content = match *id {
-                "filter" => {
-                    if selecting {
-                        continue;
-                    }
-                    self.render_filter_sort(cx)
-                }
-                "views" => self.render_saved_views(cx),
-                "columns" => self.render_columns_menu(cx),
-                _ => self.render_global_actions(window, cx),
-            };
-            if i < visible {
-                items.push(div().flex().items_center().gap_2().flex_shrink_0().child(content).into_any_element());
-            }
-        }
+        let scale = f32::from(window.rem_size()) / 16.;
+        let compact = selecting || bar_w < FULL_TOOLBAR_WIDTH * scale;
+        let expanded = compact && show_actions && self.toolbar.expanded;
         let focused = self.toolbar.search_focused;
         let layout_menu_items: Vec<(&'static str, &'static str, bool)> = [
             ("filter", "Filter and sort"),
@@ -1334,7 +1293,84 @@ impl TableEditor {
         .map(|(id, label)| (id, label, !self.toolbar.hidden_items.iter().any(|h| h == id)))
         .collect();
         let this = cx.entity().downgrade();
-        let actions_group = rexa_ui::ContextMenu::new("toolbar-layout")
+        let actions = div()
+            .flex()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .when(selecting, |d| d.child(self.render_selection_actions(cx)))
+            .when(show_filter, |d| d.child(self.render_filter_sort(cx)))
+            .when(show_views, |d| d.child(self.render_saved_views(cx)))
+            .when(show_columns, |d| d.child(self.render_columns_menu(cx)))
+            .when(show_actions && !compact, |d| d.child(self.render_global_actions(window, cx)))
+            .when(show_actions && compact, |d| {
+                d.child(
+                    Button::new("more-actions")
+                        .outline()
+                        .size(ButtonSize::Sm)
+                        .icon(IconName::Ellipsis)
+                        .label(if expanded { "Less" } else { "More" })
+                        .selected(expanded)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toolbar.expanded = !this.toolbar.expanded;
+                            cx.notify();
+                        })),
+                )
+            });
+        let search = div()
+            .relative()
+            .flex()
+            .h_12()
+            .min_w_0()
+            .flex_grow(1.)
+            .flex_basis(px(search_min * scale))
+            .items_center()
+            .capture_key_down(cx.listener(Self::on_search_key))
+            .child(div().flex_1().min_w_0().tw_text_sm().child(gpui_component::input::Input::new(&self.search_input).appearance(false)))
+            .child(self.render_scope_menu(cx))
+            .when(focused && bar_w >= 328., |d| d.child(self.render_hints(cx)));
+
+        let bounds = self.toolbar.bar.clone();
+        let editor = cx.entity().downgrade();
+        let track_width = gpui::canvas(
+            move |next, window, _| {
+                // The first paint and pane resizes can cross the breakpoint.
+                // Schedule a fresh render only when the measured width changes.
+                if bounds.replace(next).size.width != next.size.width {
+                    let editor = editor.clone();
+                    window.on_next_frame(move |_, cx| {
+                        editor.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let bar = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .w_full()
+            .child(track_width)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .min_w_0()
+                    .items_center()
+                    .gap_x_2()
+                    .child(search)
+                    .child(div().min_w_0().max_w_full().py_1().child(actions)),
+            )
+            .when(expanded, |d| {
+                d.child(div().min_w_0().border_t_1().border_color(t.border).py_2()
+                    .child(self.render_global_actions(window, cx)))
+            });
+        let bar = rexa_ui::ContextMenu::new("toolbar-layout")
             .menu(move |m, _, _| {
                 let mut m = m;
                 for (id, label, checked) in &layout_menu_items {
@@ -1345,74 +1381,7 @@ impl TableEditor {
                 }
                 m
             })
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .when(expanded, |d| d.flex_wrap())
-                    .when(expanded, |d| {
-                        d.child(
-                            Button::new("back-to-search")
-                                .outline()
-                                .size(ButtonSize::Sm)
-                                .icon(IconName::ChevronLeft)
-                                .child(gpui_component::Icon::new(IconName::Search).size_3p5())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toolbar.expanded = false;
-                                    this.search_input.update(cx, |s, cx| s.focus(window, cx));
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(selecting, |d| d.child(self.render_selection_actions(cx)))
-                    .children(items)
-                    .when(overflowing, |d| {
-                        d.child(Button::new("more-actions").outline().size(ButtonSize::Sm).icon(IconName::Ellipsis).on_click(cx.listener(|this, _, _, cx| {
-                            this.toolbar.expanded = true;
-                            cx.notify();
-                        })))
-                    }),
-            );
-        let search = div()
-            .relative()
-            .h_12()
-            .min_w_24()
-            .flex_shrink(1.)
-            .flex_grow(1.)
-            .flex_basis(px(search_min))
-            .when(expanded, |d| d.hidden())
-            .when(!expanded, |d| d.flex())
-            .items_center()
-            .capture_key_down(cx.listener(Self::on_search_key))
-            .child(div().flex_1().min_w_0().tw_text_sm().child(gpui_component::input::Input::new(&self.search_input).appearance(false)))
-            .when(focused && bar_w >= 264. + 64. + search_min * 0., |d| d.child(self.render_hints(cx)));
-        let bar = div()
-            .relative()
-            .flex()
-            .min_h_12()
-            .min_w_0()
-            .flex_1()
-            .flex_nowrap()
-            .items_center()
-            .gap_x_2()
-            .bg(t.background)
-            .child(popup::bounds_tracker(self.toolbar.bar.clone()))
-            .child(search)
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .py(px(6.))
-                    .when(expanded, |d| d.flex_grow(1.))
-                    .when(!expanded, |d| d.child(self.render_scope_menu(cx)))
-                    .child(actions_group),
-            );
-        let _ = window;
+            .child(bar);
         div()
             .relative()
             .min_h_12()
@@ -1420,7 +1389,7 @@ impl TableEditor {
             .border_b_1()
             .border_color(t.border)
             .bg(t.studio_bg)
-            .child(div().flex().min_h_12().min_w_0().items_center().px_4().child(bar))
+            .child(div().min_h_12().min_w_0().px_4().child(bar))
             .children(self.render_suggest(cx))
             .children(self.render_filter_panel(cx))
             .children(self.render_sort_panel(cx))
