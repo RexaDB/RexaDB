@@ -33,7 +33,8 @@ jobs:
           - os: windows-latest
             name: Windows-x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # The embedded DuckDB release build can exceed two hours on Intel runners.
+    timeout-minutes: ${{ matrix.name == 'macOS-x64' && 240 || 120 }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/native/target
       FEATURES: ${{ (github.event_name == 'push' || inputs.duckdb) && '--features duckdb' || '' }}
@@ -52,6 +53,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          # Reuse compiled dependencies if signing or notarization fails.
+          save-always: true
 
       - name: Linux dependencies
         if: runner.os == 'Linux'
@@ -120,6 +123,23 @@ jobs:
           security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
           security list-keychains -d user -s "$KC" login.keychain-db
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" 2>/dev/null || true
+
+      - name: Compile native release (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cd native
+          args=()
+          if [[ -n "$FEATURES" ]]; then args+=(--features duckdb); fi
+          cargo build --locked --release -p rexa-app --timings "${args[@]}"
+
+      - name: Upload macOS compile timings
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RexaDB-cargo-timings-${{ matrix.name }}
+          path: native/target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
 
       - name: Bundle (macOS)
         if: runner.os == 'macOS'
@@ -249,6 +269,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: RexaDB-native-*
           merge-multiple: true
 
       - name: Publish native release assets + updater manifest

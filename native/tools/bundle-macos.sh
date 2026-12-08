@@ -64,6 +64,25 @@ res=$app/Contents/Resources
 [[ -d $repo/resources/java-bridge/dist/jre ]] && cp -a $repo/resources/java-bridge/dist/jre $res/jre
 [[ -d $repo/resources/oracle-bridge ]] && cp -a $repo/resources/oracle-bridge $res/oracle-bridge
 
+# Apple occasionally fails to return a timestamp. Preserve secure timestamps
+# and retry only timestamp service errors, leaving other signing failures visible.
+sign_macos() {
+  local attempt output
+  for attempt in 1 2 3 4; do
+    if output=$(codesign "$@" 2>&1); then
+      [[ -z $output ]] || print -r -- "$output"
+      return 0
+    fi
+    print -ru2 -- "$output"
+    if (( attempt == 4 )) || [[ $output != *"A timestamp was expected but was not found"* &&
+                              $output != *"The timestamp service is not available"* ]]; then
+      return 1
+    fi
+    print -ru2 -- "Retrying Apple timestamp in $((attempt * 10)) seconds"
+    sleep $((attempt * 10))
+  done
+}
+
 if (( sign )); then
   echo "==> Signing with: $identity"
   ts=(--timestamp); (( dev )) && ts=(--timestamp=none)
@@ -71,10 +90,10 @@ if (( sign )); then
   find $res -type f -print0 | while IFS= read -r -d '' f; do
     if file -b "$f" | grep -q Mach-O; then
       ent=(); [[ $f == $res/jre/* ]] && ent=(--entitlements $native/packaging/macos/jre.entitlements)
-      codesign --force --options runtime $ts $ent --sign "$identity" "$f"
+      sign_macos --force --options runtime $ts $ent --sign "$identity" "$f"
     fi
   done
-  codesign --force --options runtime $ts --sign "$identity" $app
+  sign_macos --force --options runtime $ts --sign "$identity" $app
   codesign --verify --strict --verbose=2 $app
 fi
 
@@ -83,7 +102,7 @@ echo "==> DMG"
 stage=$(mktemp -d); cp -a $app $stage/; ln -s /Applications $stage/Applications
 hdiutil create -quiet -volname RexaDB -srcfolder $stage -ov -format UDZO $dmg
 rm -rf $stage
-(( sign )) && codesign --force $ts --sign "$identity" $dmg
+(( sign )) && sign_macos --force $ts --sign "$identity" $dmg
 
 if (( notarize )); then
   echo "==> Notarizing"
