@@ -6755,6 +6755,7 @@ dependencies = [
  "gpui-pre",
  "rexa-core",
  "rexa-drivers",
+ "rexa-features",
  "rexa-settings",
  "rexa-store",
  "rexa-ui",

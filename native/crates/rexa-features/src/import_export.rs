@@ -44,6 +44,61 @@ fn set_step(this: &WeakEntity<ImportExport>, step: usize, cx: &mut AsyncApp) {
     .ok();
 }
 
+async fn save_export(content: String, suggested: &str, cx: &AsyncApp) -> anyhow::Result<Option<PathBuf>> {
+    let directory = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Downloads"))
+        .unwrap_or_default();
+    let prompt = cx.update(|cx| cx.prompt_for_new_path(&directory, Some(suggested)));
+    match prompt.await {
+        Ok(Ok(Some(path))) => runtime::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                std::fs::write(&path, content)
+                    .map_err(|error| anyhow::anyhow!("Could not save {}: {error}", path.display()))?;
+                Ok(Some(path))
+            })
+            .await?
+        })
+        .await,
+        Ok(Ok(None)) | Err(_) => Ok(None),
+        Ok(Err(error)) => Err(anyhow::anyhow!("Could not open save dialog: {error:#}")),
+    }
+}
+
+fn export_toast(toast: rexa_ui::Toast, path: PathBuf) -> rexa_ui::Toast {
+    let display_path = path.display().to_string();
+    toast
+        .description(display_path.clone())
+        .duration(Duration::from_secs(10))
+        .action("Copy path", move |_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(display_path.clone()));
+        })
+}
+
+/// Export directly from a table's sidebar menu.
+pub fn export_table_to_file(session: Arc<Session>, schema: String, table: String, format: &'static str, cx: &mut App) {
+    let toast_id = rexa_ui::Toast::loading(format!("Exporting {table}…")).show(cx);
+    cx.spawn(async move |cx| {
+        let filename = table.replace(['/', '\\', ':'], "_");
+        let suggested = format!("{filename}.{format}");
+        let generated = runtime::spawn(async move { export_table(session.driver.clone(), &schema, &table, format).await }).await;
+        let saved = match generated {
+            Ok(content) => save_export(content, &suggested, cx).await,
+            Err(error) => Err(error),
+        };
+        cx.update(|cx| {
+            match saved {
+                Ok(Some(path)) => {
+                    export_toast(rexa_ui::Toast::success("Table exported"), path).id(toast_id).show(cx);
+                }
+                Ok(None) => rexa_ui::toast::dismiss(toast_id, cx),
+                Err(error) => {
+                    rexa_ui::Toast::error("Export failed").description(format!("{error:#}")).id(toast_id).show(cx);
+                }
+            }
+        });
+    }).detach();
+}
+
 impl ImportExport {
     fn new(session: Arc<Session>, params: &Value) -> Self {
         let table_export = params.get("table").and_then(Value::as_str).map(|table| {
@@ -124,37 +179,20 @@ impl ImportExport {
             set_step(&this, 2, cx);
             // `link.download = rexa-db-export-<ms>.<format>` → a save dialog into ~/Downloads.
             let suggested = format!("rexa-db-export-{}.{}", chrono::Utc::now().timestamp_millis(), format);
-            let directory = std::env::var("HOME").map(|home| PathBuf::from(home).join("Downloads")).unwrap_or_default();
-            let prompt = cx.update(|cx| cx.prompt_for_new_path(&directory, Some(&suggested)));
-            let saved = match prompt.await {
-                Ok(Ok(Some(path))) => runtime::spawn(async move {
-                    tokio::task::spawn_blocking(move || std::fs::write(path, content)).await??;
-                    anyhow::Ok(true)
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("{e:#}")),
-                Ok(Ok(None)) | Err(_) => Ok(false),
-                Ok(Err(error)) => Err(anyhow::anyhow!("Could not open save dialog: {error:#}")),
-            };
+            let saved = save_export(content, &suggested, cx).await;
             this.update(cx, |this, cx| {
                 match saved {
-                    Ok(true) => {
-                        if warnings.is_empty() {
-                            rexa_ui::toast::success(format!("Database exported as {}", format.to_uppercase()), cx);
+                    Ok(Some(path)) => {
+                        let title = format!("Database exported as {}", format.to_uppercase());
+                        let toast = if warnings.is_empty() {
+                            rexa_ui::Toast::success(title)
                         } else {
-                            let detail = warnings.join("; ");
-                            let detail: String = detail.chars().take(400).collect();
-                            rexa_ui::toast::warning(
-                                format!(
-                                    "Database exported as {} with {} warning(s): {detail}",
-                                    format.to_uppercase(),
-                                    warnings.len()
-                                ),
-                                cx,
-                            );
-                        }
+                            let detail: String = warnings.join(", ").chars().take(400).collect();
+                            rexa_ui::Toast::warning(format!("{title} with {} warning(s). {detail}", warnings.len()))
+                        };
+                        export_toast(toast, path).show(cx);
                     }
-                    Ok(false) => {}
+                    Ok(None) => {}
                     Err(error) => {
                         rexa_ui::toast::error(format!("{error:#}"), cx);
                     }

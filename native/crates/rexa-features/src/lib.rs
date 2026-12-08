@@ -10,6 +10,7 @@ mod advisor;
 mod advisor_checks;
 mod browser;
 mod import_export;
+pub use import_export::export_table_to_file;
 mod snapshots;
 mod workflows;
 mod extensions;

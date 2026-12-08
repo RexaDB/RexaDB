@@ -6,11 +6,13 @@
 use crate::icons::Ico;
 use crate::studio::{OpenMenu, Studio};
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, AnyElement, Context, Hsla, MouseButton, Pixels, Point,
+    anchored, deferred, div, point, prelude::*, px, AnyElement, Bounds, Context, Hsla, MouseButton, Pixels, Point,
     SharedString, Window,
 };
 use rexa_ui::{white, with_alpha, ActiveTokens, Tw};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
+
+type MenuBounds = Rc<Cell<Bounds<Pixels>>>;
 
 pub type MenuAction = Rc<dyn Fn(&mut Studio, &mut Window, &mut Context<Studio>)>;
 
@@ -145,7 +147,8 @@ impl Studio {
     pub fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let style = if menu.id.starts_with("dd:") { MenuStyle::Dropdown } else { MenuStyle::Context };
-        let body = menu_box(&menu.items, style, menu.min_width, menu.open_sub, true, cx);
+        let submenu_bounds = MenuBounds::default();
+        let body = menu_box(&menu.items, style, menu.min_width, menu.open_sub, Some(&submenu_bounds), cx);
         Some(
             deferred(
                 anchored()
@@ -154,7 +157,12 @@ impl Studio {
                     .child(
                         div()
                             .occlude()
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
+                            .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                // Submenus extend beyond the parent menu's hitbox.
+                                if !submenu_bounds.get().contains(&event.position) {
+                                    this.close_menu(cx);
+                                }
+                            }))
                             .child(body),
                     ),
             )
@@ -164,7 +172,7 @@ impl Studio {
     }
 }
 
-fn menu_box(items: &[MenuEntry], style: MenuStyle, min_width: f32, open_sub: Option<usize>, top: bool, cx: &mut Context<Studio>) -> gpui::Div {
+fn menu_box(items: &[MenuEntry], style: MenuStyle, min_width: f32, open_sub: Option<usize>, submenu_bounds: Option<&MenuBounds>, cx: &mut Context<Studio>) -> gpui::Div {
     let t = cx.tokens().clone();
     let bg = t.var("--menu-bg").unwrap_or(t.popover);
     let mut el = div()
@@ -185,12 +193,12 @@ fn menu_box(items: &[MenuEntry], style: MenuStyle, min_width: f32, open_sub: Opt
             inset: false,
         }]);
     for (i, entry) in items.iter().enumerate() {
-        el = el.child(render_entry(entry, i, style, open_sub == Some(i) && top, top, &t, cx));
+        el = el.child(render_entry(entry, i, style, submenu_bounds.filter(|_| open_sub == Some(i)), submenu_bounds.is_some(), &t, cx));
     }
     el
 }
 
-fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, sub_open: bool, top: bool, t: &rexa_ui::Tokens, cx: &mut Context<Studio>) -> AnyElement {
+fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, open_submenu_bounds: Option<&MenuBounds>, top: bool, t: &rexa_ui::Tokens, cx: &mut Context<Studio>) -> AnyElement {
     let hover_bg = if t.dark { white(0.1) } else { t.accent };
     let row = |id: SharedString| {
         let mut r = div().id(id).flex().items_center().gap(px(6.)).tw_rounded_lg().whitespace_nowrap().cursor_default();
@@ -282,17 +290,19 @@ fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, sub_open: boo
                 .into_any_element()
         }
         MenuEntry::Submenu { label, items } => {
-            let sub = sub_open.then(|| {
+            let sub = open_submenu_bounds.map(|bounds| {
                 div()
                     .absolute()
                     .left_full()
                     .top(px(-5.))
                     .pl_1()
-                    .child(menu_box(items, style, 128., None, false, cx))
+                    .occlude()
+                    .child(rexa_ui::popup::bounds_tracker(bounds.clone()))
+                    .child(menu_box(items, style, 128., None, None, cx))
             });
             row(SharedString::from(format!("menu-sub-{index}-{label}")))
                 .relative()
-                .when(sub_open, |r| r.bg(hover_bg))
+                .when(sub.is_some(), |r| r.bg(hover_bg))
                 .hover(move |s| s.bg(hover_bg))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {

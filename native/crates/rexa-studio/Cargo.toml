@@ -15,6 +15,7 @@ gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-component = { version = "0.9.1", features = ["tree-sitter-sql"] }
 rexa-ui = { path = "../rexa-ui" }
 rexa-core = { path = "../rexa-core" }
+rexa-features = { path = "../rexa-features" }
 rexa-store.workspace = true
 rexa-drivers.workspace = true
 rexa-settings = { path = "../rexa-settings" }

@@ -129,11 +129,9 @@ impl Studio {
         let export = |fmt: &'static str| {
             let (t, s) = (t.clone(), s.clone());
             MenuEntry::item(fmt.to_uppercase(), move |this, _, cx| {
-                let mut tab = crate::tabs::StudioTab::new("import-export", "import-export", "Export");
-                tab.schema = Some(s.clone());
-                tab.extra.insert("table".into(), t.clone().into());
-                tab.extra.insert("format".into(), fmt.into());
-                this.open_tab(tab, false, cx);
+                if let Some(session) = this.session.clone() {
+                    rexa_features::export_table_to_file(session, s.clone(), t.clone(), fmt, cx);
+                }
             })
         };
         let mut export_sub = vec![export("csv"), export("json")];
@@ -294,11 +292,14 @@ impl Studio {
     }
 
     /// The bordered "schema / database" picker button (h-8 rounded-lg border-border/70 bg-white/[0.04] px-2 text-xs).
-    fn picker(&self, id: &'static str, prefix: &str, value: &str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn picker(&self, id: &'static str, prefix: &str, value: &str, cx: &mut Context<Self>) -> (gpui::Stateful<gpui::Div>, std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>) {
         let t = cx.tokens().clone();
         let open = self.menu_is_open(&format!("dd:{id}"));
-        div()
+        let bounds = std::rc::Rc::new(std::cell::Cell::default());
+        let button = div()
             .id(id)
+            .relative()
+            .child(rexa_ui::popup::bounds_tracker(bounds.clone()))
             .flex()
             .flex_1()
             .min_w_0()
@@ -326,7 +327,8 @@ impl Studio {
                     .text_color(t.foreground)
                     .child(if value.is_empty() { "Select…".to_string() } else { value.to_string() }),
             )
-            .child(icons::S_DOWN.el(14., t.muted_foreground).opacity(0.5))
+            .child(icons::S_DOWN.el(14., t.muted_foreground).opacity(0.5));
+        (button, bounds)
     }
 
     fn square_button(&self, id: &'static str, ico: icons::Ico, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
@@ -598,8 +600,8 @@ impl Studio {
                     .tw_rounded_md()
                     .text_color(if filters_active { t.primary } else { t.muted_foreground })
                     .hover(move |s| s.bg(white(0.1)).text_color(if filters_active { t.primary } else { t.foreground }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(icons::lucide("list-filter").el(14., t.muted_foreground))
+                    .cursor_pointer()
+                    .child(icons::lucide("list-filter").el(14., if filters_active { t.primary } else { t.muted_foreground }))
                     .when(filters_active, |d| d.child(div().absolute().right_1().top_1().size(px(6.)).rounded_full().bg(t.primary))),
             )
             .content(move |ctl, _, cx| {
@@ -626,15 +628,17 @@ impl Studio {
         // Database picker (Database Explorer, plain Postgres)
         if self.settings.database_explorer && self.db_type == "postgres" {
             let current = self.current_database.clone();
-            col = col.child(div().mb_1().flex().flex_shrink_0().items_center().child(self.picker("database-picker", "database", &current, cx).on_mouse_down(
+            let (button, bounds) = self.picker("database-picker", "database", &current, cx);
+            col = col.child(div().mb_1().flex().flex_shrink_0().items_center().child(button.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     let mut items: Vec<MenuEntry> = this.databases.iter().map(|d| MenuEntry::item(d.clone(), |_, _, _| {}).checked(*d == this.current_database)).collect();
                     if items.is_empty() {
                         items.push(MenuEntry::item("No databases", |_, _, _| {}).disabled(true));
                     }
-                    this.open_menu("dd:database-picker", gpui::point(e.position.x - px(60.), e.position.y + px(14.)), 232., items, cx);
+                    let anchor = bounds.get();
+                    this.open_menu("dd:database-picker", gpui::point(anchor.left(), anchor.bottom() + px(4.)), f32::from(anchor.size.width), items, cx);
                 }),
             )));
         }
@@ -645,6 +649,7 @@ impl Studio {
         } else {
             self.square_button("new-table", icons::lucide("plus"), cx).on_click(cx.listener(|this, _, _, cx| this.open_simple("create-table", cx)))
         };
+        let (button, bounds) = self.picker("schema-picker", "schema", &schema, cx);
         col = col.child(
             div()
                 .mb_1()
@@ -652,9 +657,9 @@ impl Studio {
                 .flex_shrink_0()
                 .items_center()
                 .gap_1()
-                .child(self.picker("schema-picker", "schema", &schema, cx).on_mouse_down(
+                .child(button.on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         let current = this.selected_schema.clone().unwrap_or_default();
                         let mut items: Vec<MenuEntry> = this
@@ -669,7 +674,8 @@ impl Studio {
                         if items.is_empty() {
                             items.push(MenuEntry::item("No schemas", |_, _, _| {}).disabled(true));
                         }
-                        this.open_menu("dd:schema-picker", gpui::point(e.position.x - px(60.), e.position.y + px(14.)), 200., items, cx);
+                        let anchor = bounds.get();
+                        this.open_menu("dd:schema-picker", gpui::point(anchor.left(), anchor.bottom() + px(4.)), f32::from(anchor.size.width), items, cx);
                     }),
                 ))
                 .child(new_btn),
