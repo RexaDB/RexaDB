@@ -11,7 +11,7 @@ use crate::form::{ConnectionForm, FormEvent, FormMode};
 use crate::providers;
 use crate::widgets::{self, provider_logo};
 use gpui::{
-    div, img, prelude::*, px, svg, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    div, img, percentage, prelude::*, px, svg, Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     Image, KeyDownEvent, MouseButton, ObjectFit, SharedString, Subscription, Window,
 };
 use gpui_component::input::InputState;
@@ -24,6 +24,7 @@ use rexa_ui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SortBy {
@@ -921,6 +922,15 @@ impl ConnectionsScreen {
         } else {
             ("blue", IconName::Download, format!("Update{version}"))
         };
+        let spinning = matches!(icon, IconName::LoaderCircle);
+        let icon = Icon::new(icon).size(px(14.));
+        let icon = if spinning {
+            icon.with_animation("update-spinner", Animation::new(Duration::from_secs(1)).repeat(), |icon, progress| {
+                icon.rotate(percentage(progress))
+            }).into_any_element()
+        } else {
+            icon.into_any_element()
+        };
         let c = rexa_ui::tw(&format!("{tone}-500"));
         let _ = t;
         Some(
@@ -953,7 +963,7 @@ impl ConnectionsScreen {
                         }
                     }
                 })
-                .child(Icon::new(icon).size(px(14.)))
+                .child(icon)
                 .child(text)
                 .into_any_element(),
         )
