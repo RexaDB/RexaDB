@@ -164,6 +164,12 @@ impl TableEditor {
     fn sheet_shell(&self, title: AnyElement, body: AnyElement, footer: Option<AnyElement>, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let _ = width; // the dock column (rexa_ui::sheet_dock) owns the width
+        let body = div().id("sheet-body").flex_1().min_h_0().min_w_0().child(body);
+        let body = if matches!(&self.sheet, Some(SheetKind::FkSelect(_))) {
+            body.overflow_scrollbar().id("fk-picker-scroll").into_any_element()
+        } else {
+            body.overflow_y_scroll().into_any_element()
+        };
         // The dock card supplies `rounded-lg border bg-background`; this is the content.
         div()
             .id("contained-sheet")
@@ -202,7 +208,7 @@ impl TableEditor {
                         ),
                     ),
             )
-            .child(div().id("sheet-body").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(body)
             .children(footer.map(|f| {
                 div()
                     .flex()
@@ -524,7 +530,15 @@ impl TableEditor {
                         cx.notify();
                     }))
             });
-            div().id("fk-grid").overflow_x_scroll().child(div().flex().flex_col().child(header).children(rows)).into_any_element()
+            // Give the viewport the full table width so it can measure horizontal overflow.
+            div()
+                .w_full()
+                .min_w(px(col_w * res.columns.len() as f32))
+                .flex()
+                .flex_col()
+                .child(header)
+                .children(rows)
+                .into_any_element()
         } else {
             div().py_16().flex().items_center().justify_center().text_color(t.muted_foreground).child("No data found").into_any_element()
         };

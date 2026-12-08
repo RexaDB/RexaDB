@@ -6,7 +6,7 @@
 use crate::keybindings::{self, Keybinding};
 use crate::resize::Target;
 use crate::studio::{Phase, Studio};
-use gpui::{canvas, div, point, prelude::*, px, AnyElement, Context, KeyDownEvent, MouseButton, Window};
+use gpui::{canvas, div, point, prelude::*, px, AnyElement, Context, KeyDownEvent, Window};
 use rexa_ui::{ActiveTokens, Tw};
 
 /// Actions handled before editable guards (use-studio.ts "earlyBinding").
@@ -263,6 +263,7 @@ impl Studio {
                             .flex_col()
                             .min_h_0()
                             .w(px(w))
+                            .min_w_0()
                             .overflow_hidden()
                             .tw_rounded_lg()
                             .border_1()
@@ -430,8 +431,6 @@ impl Render for Studio {
             .relative()
             .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.on_resize_move(e, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
             .on_drop(cx.listener(|this, _: &crate::tab_strip::DraggedTab, _, cx| {
                 this.tab_drag_over = None;
                 cx.notify();

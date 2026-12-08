@@ -5,7 +5,7 @@
 //! and split panes.
 
 use crate::studio::Studio;
-use gpui::{div, prelude::*, px, AnyElement, Context, CursorStyle, MouseButton, MouseMoveEvent, Pixels, Point, SharedString};
+use gpui::{canvas, div, prelude::*, px, AnyElement, Context, CursorStyle, DispatchPhase, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString};
 use rexa_ui::{with_alpha, ActiveTokens};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +105,7 @@ impl Studio {
             .child(dot())
             .child(dot())
             .child(dot());
+        let studio = cx.entity().downgrade();
         div()
             .id(SharedString::from(format!("resize-{id}")))
             .group(group.clone())
@@ -123,6 +124,23 @@ impl Studio {
                     this.begin_resize(target.clone(), e.position, cx);
                 }),
             )
+            .when(dragging, |d| {
+                // The pointer can move over an occluding sheet while the sash is held.
+                d.child(canvas(|_, _, _| {}, move |_, _, window, _| {
+                    let move_studio = studio.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            move_studio.update(cx, |this, cx| this.on_resize_move(event, cx)).ok();
+                        }
+                    });
+                    let release_studio = studio.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                            release_studio.update(cx, |this, cx| this.end_resize(cx)).ok();
+                        }
+                    });
+                }).absolute().inset_0())
+            })
             .child(line)
             .child(dots)
     }
