@@ -127,6 +127,17 @@ pub async fn create_bucket(p: &NeonPointer, name: &str, public_read: bool) -> Re
     Ok(())
 }
 
+/// The same branch-scoped user creation request used by the Tauri app.
+pub async fn create_auth_user(p: &NeonPointer, email: &str, name: &str) -> Result<()> {
+    let body = if name.is_empty() {
+        serde_json::json!({ "email": email })
+    } else {
+        serde_json::json!({ "email": email, "name": name })
+    };
+    neon_request(&p.profile, &branch_path(p, "auth/users"), Some(body)).await?;
+    Ok(())
+}
+
 /// `/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/`
 fn is_api_bucket_name(name: &str) -> bool {
     let n = name.len();

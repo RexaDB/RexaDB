@@ -5,11 +5,10 @@
 //! auth-provider-sheet,auth-custom-provider-*}.tsx and hooks/use-auth-{users,sessions,
 //! query,provider-configs}.ts + lib/studio/auth/*.
 //!
-//! The users/sessions grids are `DataGridAg` in the original; here a read-only
-//! grid with the same columns, widths, selection column and empty states.
-//! Approximation: Neon Managed Auth (`neon_auth`) reuses the Supabase layout
-//! with the original's neon_auth queries (the Neon-specific header/table skin
-//! is not ported).
+//! Neon Users uses the provider's dedicated table. Supabase Users and both
+//! Sessions views use the studio grid layout.
+
+mod neon_users;
 
 use crate::common::Grid;
 use crate::data_table::{Column, DataTable, Row, TableState};
@@ -340,11 +339,11 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 // ---- shared grid (DataGridAg stand-in) -------------------------------------------------------
 
 struct GridCol {
-    name: String,
+    name: &'static str,
     width: f32,
 }
 
-/// Header + rows in fixed-width columns with an optional 95px selection column.
+/// The horizontal viewport owns both header and rows, and only the rows scroll vertically.
 fn render_grid(id: &'static str, cols: &[GridCol], rows: Vec<(bool, Option<AnyElement>, Vec<AnyElement>)>, header_select: Option<AnyElement>, cx: &App) -> AnyElement {
     let t = cx.tokens();
     let has_sel = header_select.is_some();
@@ -352,8 +351,7 @@ fn render_grid(id: &'static str, cols: &[GridCol], rows: Vec<(bool, Option<AnyEl
     let border = t.studio_border;
     let head = div()
         .flex()
-        .h(px(36.))
-        .w(px(total))
+        .h(px(40.))
         .flex_shrink_0()
         .bg(t.studio_header_bg)
         .border_b_1()
@@ -362,13 +360,12 @@ fn render_grid(id: &'static str, cols: &[GridCol], rows: Vec<(bool, Option<AnyEl
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.foreground)
         .children(header_select.map(|h| div().w(px(95.)).flex_shrink_0().flex().items_center().px_3().border_r_1().border_color(border).child(h)))
-        .children(cols.iter().map(|c| div().w(px(c.width)).flex_shrink_0().flex().items_center().px_2().border_r_1().border_color(border).child(div().truncate().child(c.name.clone()))));
+        .children(cols.iter().map(|c| div().w(px(c.width)).flex_shrink_0().flex().items_center().px_2().border_r_1().border_color(border).child(div().truncate().child(c.name))));
     let body = rows.into_iter().enumerate().map(|(i, (selected, sel, cells))| {
         div()
             .id((id, i))
             .flex()
-            .h(px(40.))
-            .w(px(total))
+            .h(px(36.))
             .flex_shrink_0()
             .border_b_1()
             .border_color(border)
@@ -381,8 +378,26 @@ fn render_grid(id: &'static str, cols: &[GridCol], rows: Vec<(bool, Option<AnyEl
     div()
         .id(id)
         .size_full()
-        .overflow_scroll()
-        .child(div().flex().flex_col().min_w(px(total)).child(head).children(body))
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(
+            div().size_full().min_w(px(total)).flex().flex_col().child(head).child(
+                div().id(SharedString::from(format!("{id}-rows"))).flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis()
+                    .child(div().flex().flex_col().children(body)),
+            ),
+        )
+        .into_any_element()
+}
+
+fn user_avatar(user: &AuthUser, size: f32, fallback: impl Fn() -> AnyElement + 'static, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    div().size(px(size)).flex_shrink_0().rounded_full().border_1().border_color(t.studio_border)
+        .bg(with_alpha(t.muted, 0.2)).flex().items_center().justify_center().overflow_hidden()
+        .child(match &user.avatar_url {
+            Some(url) => img(SharedString::from(url.clone())).size_full()
+                .object_fit(gpui::ObjectFit::Cover).with_fallback(fallback).into_any_element(),
+            None => fallback(),
+        })
         .into_any_element()
 }
 
@@ -419,6 +434,8 @@ pub struct AuthUsersView {
     filter_column: String,
     search: Entity<InputState>,
     sort: (String, bool),
+    neon_status: neon_users::Status,
+    neon_table: Entity<TableState>,
     visible_cols: BTreeSet<&'static str>,
     selected: BTreeSet<String>,
     deleting: bool,
@@ -433,7 +450,12 @@ pub struct AuthUsersView {
 
 impl AuthUsersView {
     fn new(session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for("email")));
+        let neon = is_neon(&session);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(if neon {
+            "Search by name, email, or user ID"
+        } else {
+            placeholder_for("email")
+        }));
         cx.subscribe(&search, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.selected.clear();
@@ -444,7 +466,8 @@ impl AuthUsersView {
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("user@example.com"));
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("••••••••").masked(true));
         on_refresh("auth-users", cx, Self::refresh);
-        let neon = is_neon(&session);
+        let neon_table = cx.new(|_| TableState { sort: Some(("created", false)), ..TableState::default() });
+        cx.observe(&neon_table, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             session,
             neon,
@@ -454,6 +477,8 @@ impl AuthUsersView {
             filter_column: "email".into(),
             search,
             sort: ("created_at".into(), false),
+            neon_status: neon_users::Status::All,
+            neon_table,
             visible_cols: TOGGLEABLE.into_iter().collect(),
             selected: BTreeSet::new(),
             deleting: false,
@@ -501,7 +526,8 @@ impl AuthUsersView {
             .into_iter()
             .filter(|u| {
                 if self.neon {
-                    return m(u.email.as_deref()) || m(Some(&u.display_name)) || m(Some(&u.uid));
+                    return self.neon_status.matches(u.confirmed)
+                        && (m(u.email.as_deref()) || m(Some(&u.display_name)) || m(Some(&u.uid)));
                 }
                 match self.filter_column.as_str() {
                     "email" => m(u.email.as_deref()),
@@ -648,7 +674,7 @@ impl AuthUsersView {
         });
     }
 
-    fn render_toolbar(&mut self, filtered: &[AuthUser], cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let w = cx.entity().downgrade();
         let left: AnyElement = if !self.selected.is_empty() {
@@ -746,9 +772,8 @@ impl AuthUsersView {
                     m
                 }
             });
-            div().flex().flex_wrap().items_center().gap_2().child(group).child(sort).when(!self.neon, |d| d.child(columns)).into_any_element()
+            div().flex().flex_wrap().items_center().gap_2().child(group).child(sort).child(columns).into_any_element()
         };
-        let _ = filtered;
         let add = DropdownMenu::new("au-add").align(Align::End).trigger(Button::new("au-add-btn").size(ButtonSize::Sm).label("Add user").icon_end(IconName::ChevronDown)).menu({
             let w = w.clone();
             move |m, _, _| {
@@ -760,6 +785,7 @@ impl AuthUsersView {
         });
         div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .justify_between()
@@ -776,7 +802,7 @@ impl AuthUsersView {
                     .items_center()
                     .gap_2()
                     .child(rexa_ui::Tooltip::new("Refresh").child(Button::new("au-refresh").outline().size(ButtonSize::IconSm).icon(IconName::RefreshCw).disabled(self.loading).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))))
-                    .when(!self.neon, |d| d.child(add)),
+                    .child(add),
             )
             .into_any_element()
     }
@@ -786,7 +812,10 @@ impl Render for AuthUsersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
         let filtered = self.filtered(cx);
-        let toolbar = self.render_toolbar(&filtered, cx);
+        if self.neon {
+            return self.render_neon(&filtered, cx);
+        }
+        let toolbar = self.render_toolbar(cx);
         let searching = !self.search.read(cx).value().trim().is_empty();
         let body: AnyElement = if self.loading && self.users.is_empty() {
             div().size_full().flex().items_center().justify_center().child(rexa_ui::Spinner::new(32.)).into_any_element()
@@ -806,8 +835,8 @@ impl Render for AuthUsersView {
                 .into_any_element()
         } else {
             let widths = [("Display name", 150.), ("Email", 300.), ("Phone", 150.), ("Providers", 150.), ("Provider type", 150.), ("Created at", 260.), ("Last sign in at", 260.)];
-            let mut cols = vec![GridCol { name: "UID".into(), width: 280. }];
-            cols.extend(widths.iter().filter(|(n, _)| self.visible_cols.contains(n)).map(|(n, w)| GridCol { name: n.to_string(), width: *w }));
+            let mut cols = vec![GridCol { name: "UID", width: 280. }];
+            cols.extend(widths.iter().filter(|(n, _)| self.visible_cols.contains(n)).map(|(n, w)| GridCol { name: n, width: *w }));
             let all_selected = !filtered.is_empty() && filtered.iter().all(|u| self.selected.contains(&u.uid));
             let all_ids: Vec<String> = filtered.iter().map(|u| u.uid.clone()).collect();
             let w = cx.entity().downgrade();
@@ -816,7 +845,7 @@ impl Render for AuthUsersView {
                 move |_, _, cx| {
                     let ids = all_ids.clone();
                     w.update(cx, |s, cx| {
-                        if s.selected.len() == ids.len() {
+                        if all_selected {
                             s.selected.clear();
                         } else {
                             s.selected = ids.into_iter().collect();
@@ -832,23 +861,10 @@ impl Render for AuthUsersView {
                     let sel = self.selected.contains(&u.uid);
                     let uid = u.uid.clone();
                     let w = w.clone();
-                    let avatar = div()
-                        .size_6()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(t.studio_border)
-                        .bg(with_alpha(t.muted, 0.2))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .overflow_hidden()
-                        .child(match u.avatar_url.clone() {
-                            Some(url) => {
-                                let fg = t.muted_foreground;
-                                img(SharedString::from(url)).size_full().with_fallback(move || Icon::new(IconName::User).size(px(12.)).text_color(fg).into_any_element()).into_any_element()
-                            }
-                            None => Icon::new(IconName::User).size(px(12.)).text_color(t.muted_foreground).into_any_element(),
-                        });
+                    let fg = t.muted_foreground;
+                    let avatar = user_avatar(u, 24., move || {
+                        Icon::new(IconName::User).size(px(12.)).text_color(fg).into_any_element()
+                    }, cx);
                     let sel_cell = div()
                         .flex()
                         .items_center()
@@ -899,6 +915,7 @@ impl Render for AuthUsersView {
             .child(toolbar)
             .child(div().flex_1().min_h_0().child(body))
             .child(div().flex().flex_shrink_0().h_9().items_center().justify_between().border_t_1().border_color(t.border).bg(t.studio_bg).px_6().tw_text_xs().text_color(t.muted_foreground).child(status))
+            .into_any_element()
     }
 }
 
@@ -983,6 +1000,7 @@ pub struct AuthSessionsView {
     loading: bool,
     error: Option<String>,
     search: Entity<InputState>,
+    selected: BTreeSet<String>,
 }
 
 const SESSION_COLUMNS: [&str; 8] = ["id", "user_id", "created_at", "refreshed_at", "not_after", "ip", "user_agent", "aal"];
@@ -998,7 +1016,7 @@ impl AuthSessionsView {
         .detach();
         on_refresh("auth-sessions", cx, Self::refresh);
         let neon = is_neon(&session);
-        let mut this = Self { session, neon, grid: Grid::default(), loading: false, error: None, search };
+        let mut this = Self { session, neon, grid: Grid::default(), loading: false, error: None, search, selected: BTreeSet::new() };
         this.refresh(cx);
         this
     }
@@ -1016,7 +1034,11 @@ impl AuthSessionsView {
         ui::run(cx, async move { Ok(Grid::from_result(driver.execute(&sql, 200).await?)) }, |this, r, _| {
             this.loading = false;
             match r {
-                Ok(g) => this.grid = g,
+                Ok(g) => {
+                    let ids: BTreeSet<_> = g.rows.iter().map(|row| g.get(row, "id")).collect();
+                    this.selected.retain(|id| ids.contains(id.as_str()));
+                    this.grid = g;
+                }
                 Err(e) => this.error = Some(ui::err_text(&e)),
             }
         });
@@ -1040,26 +1062,70 @@ impl Render for AuthSessionsView {
             cx,
         );
         let q = self.search.read(cx).value().trim().to_lowercase();
-        let body: AnyElement = if self.loading && self.grid.rows.is_empty() {
-            div().size_full().flex().items_center().justify_center().child(rexa_ui::Spinner::new(24.)).into_any_element()
-        } else if let Some(err) = self.error.clone() {
-            div().p_6().tw_text_sm().text_color(t.destructive).child(err).into_any_element()
+        let cols: Vec<_> = SESSION_COLUMNS.iter().map(|&name| {
+            let longest = self.grid.rows.iter().map(|row| self.grid.get(row, name).chars().count())
+                .max().unwrap_or(0).max(name.len());
+            GridCol { name, width: (longest as f32 * 7.5 + 24.).clamp(150., 600.) }
+        }).collect();
+        let visible_rows: Vec<_> = self.grid.rows.iter()
+            .filter(|r| q.is_empty() || r.iter().any(|v| v.to_lowercase().contains(&q)))
+            .collect();
+        let visible_ids: BTreeSet<_> = visible_rows.iter().map(|row| self.grid.get(row, "id").to_string()).collect();
+        let all_selected = !visible_ids.is_empty() && visible_ids.is_subset(&self.selected);
+        let view = cx.entity().downgrade();
+        let select_all = view.clone();
+        let header_select = Checkbox::new("auth-sessions-all").checked(all_selected)
+            .disabled(visible_ids.is_empty())
+            .on_change(move |checked, _, cx| {
+                let _ = select_all.update(cx, |this, cx| {
+                    if checked {
+                        this.selected.extend(visible_ids.iter().cloned());
+                    } else {
+                        this.selected.retain(|id| !visible_ids.contains(id));
+                    }
+                    cx.notify();
+                });
+            });
+        let rows = visible_rows.into_iter().map(|row| {
+            let id = self.grid.get(row, "id").to_string();
+            let selected = self.selected.contains(&id);
+            let view = view.clone();
+            let selection = div().flex().items_center().gap_3()
+                .child(Checkbox::new(SharedString::from(format!("auth-session-select-{id}")))
+                    .checked(selected).on_change(move |checked, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if checked {
+                                this.selected.insert(id.clone());
+                            } else {
+                                this.selected.remove(&id);
+                            }
+                            cx.notify();
+                        });
+                    }))
+                .child(div().size_6().rounded_full().border_1().border_color(t.studio_border)
+                    .bg(with_alpha(t.muted, 0.2)).flex().items_center().justify_center()
+                    .child(Icon::new(IconName::User).size(px(12.)).text_color(t.muted_foreground)));
+            let cells = SESSION_COLUMNS.iter().map(|c| text_cell(Some(self.grid.get(row, c).to_string()), cx)).collect();
+            (selected, Some(selection.into_any_element()), cells)
+        }).collect::<Vec<_>>();
+        let message = if self.loading && rows.is_empty() {
+            Some(rexa_ui::Spinner::new(24.).into_any_element())
+        } else if let Some(err) = &self.error {
+            Some(div().tw_text_sm().text_color(t.destructive).child(err.clone()).into_any_element())
+        } else if rows.is_empty() {
+            Some(div().tw_text_sm().text_color(t.muted_foreground).child("No rows").into_any_element())
         } else {
-            let cols: Vec<GridCol> = SESSION_COLUMNS.iter().map(|c| GridCol { name: c.to_string(), width: if matches!(*c, "id" | "user_id") { 280. } else if *c == "user_agent" { 320. } else { 200. } }).collect();
-            let rows = self
-                .grid
-                .rows
-                .iter()
-                .filter(|r| q.is_empty() || r.iter().any(|v| v.to_lowercase().contains(&q)))
-                .map(|r| (false, None, SESSION_COLUMNS.iter().map(|c| text_cell(Some(self.grid.get(r, c).to_string()), cx)).collect()))
-                .collect::<Vec<_>>();
-            if rows.is_empty() {
-                div().p_6().tw_text_sm().text_color(t.muted_foreground).child("No rows").into_any_element()
-            } else {
-                render_grid("auth-sessions-grid", &cols, rows, None, cx)
-            }
+            None
         };
-        div().size_full().flex().flex_col().bg(t.studio_bg).text_color(t.foreground).child(header).child(div().flex_1().min_h_0().child(body))
+        let grid = render_grid("auth-sessions-grid", &cols, rows, Some(header_select.into_any_element()), cx);
+        div().size_full().flex().flex_col().bg(t.studio_bg).text_color(t.foreground)
+            .child(header)
+            .child(
+                div().relative().flex_1().min_h_0().overflow_hidden().child(grid)
+                    .children(message.map(|message| {
+                        div().absolute().inset_0().top(px(40.)).flex().items_center().justify_center().p_6().child(message)
+                    })),
+            )
     }
 }
 

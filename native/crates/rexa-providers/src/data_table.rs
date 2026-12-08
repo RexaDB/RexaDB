@@ -166,6 +166,7 @@ pub struct DataTable {
     item_label: Option<SharedString>,
     empty: Option<AnyElement>,
     row_height: f32,
+    fill: bool,
 }
 
 impl DataTable {
@@ -179,6 +180,7 @@ impl DataTable {
             item_label: None,
             empty: None,
             row_height: ROW_HEIGHT,
+            fill: false,
         }
     }
     pub fn columns(mut self, c: impl IntoIterator<Item = Column>) -> Self {
@@ -201,6 +203,11 @@ impl DataTable {
     }
     pub fn row_height(mut self, h: f32) -> Self {
         self.row_height = h;
+        self
+    }
+    /// Fill a bounded viewport and scroll rows beneath the header.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 }
@@ -325,15 +332,21 @@ impl RenderOnce for DataTable {
             .overflow_hidden()
             .flex()
             .flex_col();
+        let mut row_list = div().flex().flex_col().when(self.fill, |d| d.min_h_full());
         if row_count == 0 {
             let empty = self.empty.unwrap_or_else(|| div().text_color(t.muted_foreground).child("No data").into_any_element());
-            body = body.child(div().flex().items_center().justify_center().px_6().text_center().h(px(rh)).child(empty));
+            row_list = row_list.child(
+                div().flex().items_center().justify_center().px_6().text_center()
+                    .map(|d| if self.fill { d.flex_1() } else { d.h(px(rh)) })
+                    .child(empty),
+            );
         }
         for (i, row) in paged.into_iter().enumerate() {
             let last = i + 1 == row_count;
             let mut r = div()
                 .id(ElementId::Name(format!("{}-row-{}", self.id, row.id).into()))
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .h(px(rh))
                 .px(px(0.))
@@ -349,7 +362,15 @@ impl RenderOnce for DataTable {
                         .child(div().w_full().min_w_0().overflow_hidden().flex().child(justify(div().flex().w_full().min_w_0(), col.align).child(cell))),
                 );
             }
-            body = body.child(r);
+            row_list = row_list.child(r);
+        }
+
+        if self.fill {
+            body = body.flex_1().min_h_0().child(
+                div().id(SharedString::from(format!("{}-body", self.id))).size_full().overflow_y_scroll().child(row_list),
+            );
+        } else {
+            body = body.child(row_list);
         }
 
         // Footer pager.
@@ -425,14 +446,15 @@ impl RenderOnce for DataTable {
                 )
         });
 
-        div().w_full().min_w_0().tw_text_sm().child(
+        div().w_full().min_w_0().tw_text_sm().when(self.fill, |d| d.h_full()).child(
             div()
                 .rounded(px(16.))
                 .border_1()
                 .border_color(rim)
                 .bg(band)
                 .p(px(2.))
-                .child(div().rounded_t(px(14.)).pb(px(20.)).overflow_hidden().child(header))
+                .when(self.fill, |d| d.h_full().flex().flex_col())
+                .child(div().rounded_t(px(14.)).pb(px(20.)).overflow_hidden().flex_shrink_0().child(header))
                 .child(body)
                 .children(footer),
         )
