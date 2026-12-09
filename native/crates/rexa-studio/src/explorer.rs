@@ -7,7 +7,8 @@ use crate::catalog;
 use crate::icons;
 use crate::menu::{MenuEntry, Tone};
 use crate::studio::{ConfirmAction, Dialog, Studio, TypeFilter};
-use gpui::{div, prelude::*, px, uniform_list, AnyElement, Context, MouseButton, SharedString, Window};
+use gpui::{div, prelude::*, px, uniform_list, AnimationExt, AnyElement, Context, MouseButton, SharedString, Transformation, Window};
+use std::time::Duration;
 use rexa_drivers::TableRef;
 use rexa_ui::{white, with_alpha, ActiveTokens, TextInput, Tw};
 
@@ -331,8 +332,16 @@ impl Studio {
         (button, bounds)
     }
 
-    fn square_button(&self, id: &'static str, ico: icons::Ico, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn square_button(&self, id: &'static str, ico: icons::Ico, spinning: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let t = cx.tokens().clone();
+        let icon = ico.el(14., t.muted_foreground);
+        let icon: AnyElement = if spinning {
+            icon.with_animation("tables-refresh-spin", gpui::Animation::new(Duration::from_secs(1)).repeat(), |icon, progress| {
+                icon.with_transformation(Transformation::rotate(gpui::percentage(progress)))
+            }).into_any_element()
+        } else {
+            icon.into_any_element()
+        };
         div()
             .id(id)
             .size_8()
@@ -347,7 +356,7 @@ impl Studio {
             .text_color(t.muted_foreground)
             .cursor_pointer()
             .hover(move |s| s.bg(white(0.06)).text_color(t.foreground))
-            .child(ico.el(14., t.muted_foreground))
+            .child(icon)
     }
 
     /// `TablesFilterMenu`: Show (Tables + views / Tables only / Views only with counts),
@@ -614,7 +623,7 @@ impl Studio {
             .suffix(filter_btn);
         let refreshing = self.fetching_tables;
         let refresh = self
-            .square_button("tables-refresh", icons::lucide("refresh-cw"), cx)
+            .square_button("tables-refresh", icons::lucide("refresh-cw"), refreshing, cx)
             .when(refreshing, |d| d.opacity(0.5))
             .on_click(cx.listener(|this, _, _, cx| {
                 if !this.fetching_tables {
@@ -645,9 +654,9 @@ impl Studio {
 
         // Schema picker + new table
         let new_btn = if self.db_type == "redis" {
-            self.square_button("new-key", icons::lucide("key-round"), cx).on_click(cx.listener(|this, _, _, cx| this.open_simple("create-key", cx)))
+            self.square_button("new-key", icons::lucide("key-round"), false, cx).on_click(cx.listener(|this, _, _, cx| this.open_simple("create-key", cx)))
         } else {
-            self.square_button("new-table", icons::lucide("plus"), cx).on_click(cx.listener(|this, _, _, cx| this.open_simple("create-table", cx)))
+            self.square_button("new-table", icons::lucide("plus"), false, cx).on_click(cx.listener(|this, _, _, cx| this.open_simple("create-table", cx)))
         };
         let (button, bounds) = self.picker("schema-picker", "schema", &schema, cx);
         col = col.child(

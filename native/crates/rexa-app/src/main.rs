@@ -4,7 +4,7 @@
 mod open_target;
 
 use gpui::{
-    div, point, prelude::*, px, size, AnyView, App, AppContext, Bounds, Context, Subscription,
+    div, point, prelude::*, px, size, AnyView, App, AppContext, Bounds, Context, KeyDownEvent, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::Root;
@@ -19,6 +19,14 @@ struct AppRoot {
 }
 
 impl AppRoot {
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        if event.keystroke.key.eq_ignore_ascii_case("q") && modifiers.platform && !modifiers.shift && !modifiers.alt && !modifiers.control {
+            cx.quit();
+            cx.stop_propagation();
+        }
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let nav = navigator(cx);
         let sub = cx.subscribe_in(&nav, window, |this, nav, _: &RouteChanged, window, cx| {
@@ -47,6 +55,7 @@ impl Render for AppRoot {
         window.set_background_appearance(if translucent { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
         div()
             .size_full()
+            .capture_key_down(cx.listener(Self::on_key))
             .bg(if translucent { gpui::transparent_black() } else { t.studio_bg })
             .text_color(t.foreground)
             .font_family(rexa_ui::app_font::family(cx))

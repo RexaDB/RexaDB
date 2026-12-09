@@ -97,6 +97,8 @@ pub fn tool_list() -> Vec<Value> {
         json!({"name": "sample_rows", "description": "Fetch a small sample of rows from a table (requires read permission in the active MCP mode).", "inputSchema": obj(json!({"connection": connection_field(), "table": table, "namespace": ns, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max rows (default 20)"}}), &["table"]), "annotations": ro()}),
         json!({"name": "run_sql", "description": "Run SQL (or Mongo/Redis query) against the selected exposed connection. Writes are blocked unless the active MCP mode allows them (autopilot).", "inputSchema": obj(json!({"connection": connection_field(), "query": {"type": "string", "description": "SQL / Mongo JSON / Redis command"}}), &["query"]), "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}}),
         json!({"name": "search_schema", "description": "Fuzzy-search tables and columns by keyword on the selected exposed connection.", "inputSchema": obj(json!({"connection": connection_field(), "query": {"type": "string", "description": "Search keyword"}}), &["query"]), "annotations": ro()}),
+        json!({"name": "list_table_tags", "description": "List RexaDB sidebar tags and table assignments for an exposed connection. These are stored locally in RexaDB, not in the database.", "inputSchema": obj(json!({"connection": connection_field()}), &[]), "annotations": ro()}),
+        json!({"name": "add_table_tags", "description": "Create RexaDB sidebar tags and assign tables to them. Existing tags and assignments are preserved. Requires Build mode. Use schema-qualified table names, for example public.users.", "inputSchema": obj(json!({"connection": connection_field(), "groups": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {"name": {"type": "string"}, "color": {"type": "string", "description": "Hex color, e.g. #60a5fa"}, "tables": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "color", "tables"]}}}), &["groups"]), "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}),
         json!({"name": "list_edge_functions", "description": "List all Edge Functions for the selected Supabase project connection.", "inputSchema": obj(json!({"connection": connection_field()}), &[]), "annotations": ro()}),
         json!({"name": "list_edge_secrets", "description": "List all Edge Function secrets for the project.", "inputSchema": obj(json!({"connection": connection_field()}), &[]), "annotations": ro()}),
     ]
@@ -208,6 +210,44 @@ impl Server {
             d["selectedConnection"] = json!({"id": r.id, "name": r.name, "dbType": r.ctx.db_type});
             d["activeMode"] = json!({"id": r.mode.id, "label": r.mode.label});
             return Ok(d);
+        }
+        if name == "list_table_tags" {
+            if !r.mode.allow_read { bail!("This MCP permission mode does not allow reading tags."); }
+            let (tags, table_tags) = rexa_store::tags::load(r.id);
+            return Ok(json!({"tags": tags.iter().map(|(name, color)| json!({"name": name, "color": color})).collect::<Vec<_>>(), "tableTags": table_tags}));
+        }
+        if name == "add_table_tags" {
+            if !r.mode.allow_write { bail!("This MCP permission mode does not allow writing tags. Switch to Build mode."); }
+            let groups = args["groups"].as_array().ok_or_else(|| anyhow!("groups must be an array"))?;
+            if groups.is_empty() { bail!("groups must contain at least one tag"); }
+            let mut parsed = Vec::new();
+            for group in groups {
+                let name = group["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("Each tag needs a name"))?;
+                let color = group["color"].as_str().ok_or_else(|| anyhow!("Each tag needs a color"))?;
+                if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()) { bail!("Invalid color for tag {name}: expected #RRGGBB"); }
+                let tables = group["tables"].as_array().ok_or_else(|| anyhow!("Tag {name} needs a tables array"))?;
+                let mut names = Vec::new();
+                for table in tables {
+                    let table = table.as_str().ok_or_else(|| anyhow!("Table names must be strings"))?;
+                    let Some((schema, table_name)) = table.split_once('.') else { bail!("Table {table} must be schema-qualified"); };
+                    if schema.is_empty() || table_name.is_empty() { bail!("Invalid table name: {table}"); }
+                    names.push(table.to_string());
+                }
+                parsed.push((name.to_string(), color.to_string(), names));
+            }
+            let before = rexa_store::tags::load(r.id);
+            let mut after = before.clone();
+            for (name, color, tables) in &parsed {
+                if !after.0.iter().any(|(existing, _)| existing == name) { after.0.push((name.clone(), color.clone())); }
+                for table in tables {
+                    let assigned = after.1.entry(table.clone()).or_default();
+                    if !assigned.contains(name) { assigned.push(name.clone()); }
+                }
+            }
+            rexa_store::tags::apply(r.id, &before, &after)?;
+            let row = rexa_store::McpAuditRow { transport: Some("stdio".into()), mode_id: Some(r.mode.id), connection_id: Some(r.id), connection_name: Some(r.name), tool: name.into(), is_write: true, success: true, duration_ms: Some(started.elapsed().as_millis() as i64), ..Default::default() };
+            rexa_store::Store::open().and_then(|s| s.append_mcp_audit(&row)).ok();
+            return Ok(json!({"ok": true, "tagsAdded": after.0.len() - before.0.len(), "assignmentsAdded": after.1.values().map(Vec::len).sum::<usize>() - before.1.values().map(Vec::len).sum::<usize>()}));
         }
         // Edge Function read tools (handlers.ts): Supabase management connections
         // only, gated by the mode's read permission, secret values never returned.
@@ -372,7 +412,7 @@ mod tests {
         assert!(!c.allow_read && !c.allow_write);
         assert_eq!(mask_connection_string("postgres://u:p@db.host:5432/app"), "postgres://db.host:5432/app");
         assert_eq!(hash_query("select 1").len(), 32);
-        assert_eq!(tool_list().len(), 11);
+        assert_eq!(tool_list().len(), 13);
     }
 
     #[test]

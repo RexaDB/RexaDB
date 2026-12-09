@@ -183,6 +183,8 @@ function SidebarItemWithMenu({
       <button
         type="button"
         onClick={onClick}
+        aria-label={`Open ${label}`}
+        aria-current={isActive ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
       >
         {icon}
@@ -425,7 +427,7 @@ export function StudioShellSidebar({
     : "";
 
   return (
-    <div className="flex h-full flex-col">
+    <nav aria-label="Database sidebar" className="flex h-full flex-col">
       {!section && <ConnectionSwitcher studio={studio} connections={connections} />}
       {!section ? (
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 px-0.5 pb-1">
@@ -435,6 +437,7 @@ export function StudioShellSidebar({
               <button
                 key={item.id}
                 type="button"
+                aria-label={`Open ${item.label} section`}
                 onClick={() => {
                   studio.setSidebarView?.(item.id);
                   setSection(item.id);
@@ -461,6 +464,7 @@ export function StudioShellSidebar({
           <button
             type="button"
             onClick={() => setSection(null)}
+            aria-label="Back to sidebar sections"
             className={cn(ROW, "shrink-0")}
           >
             <ChevronLeft className="size-4" />
@@ -494,7 +498,7 @@ export function StudioShellSidebar({
           </div>
         </div>
       )}
-    </div>
+    </nav>
   );
 }
 
@@ -533,6 +537,7 @@ function ConnectionSwitcher({
         <DropdownMenuTrigger asChild>
           <button
             type="button"
+            aria-label={`Switch connection, current: ${current?.name ?? "Connection"}`}
             className="flex h-8 w-full items-center gap-2 rounded-lg px-1 text-sm transition-colors hover:bg-white/5 data-[state=open]:bg-white/5 outline-none focus:outline-none"
           >
             <ProviderLogo
@@ -647,6 +652,8 @@ function SchemaSectionHeader({
     <button
       type="button"
       onClick={onToggle}
+      aria-expanded={expanded}
+      aria-label={`${label} (${count})`}
       className="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-xs text-muted-foreground/80 transition-colors hover:text-foreground"
     >
       <ChevronRight
@@ -844,6 +851,8 @@ function SidebarTableRow({
           <button
             type="button"
             onClick={() => studio.handleTableClick?.(table, selectedSchema)}
+            aria-label={`Open ${isView ? "view" : "table"} ${selectedSchema ? `${selectedSchema}.` : ""}${table}`}
+            aria-current={studio.selectedTable === table ? "page" : undefined}
             className={cn(
               ROW,
               studio.selectedTable === table && "bg-white/10 text-foreground",
@@ -871,6 +880,7 @@ function SidebarTableRow({
             <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
+                aria-label={`${table} actions`}
                 className={cn(
                   "absolute right-1 top-1/2 -translate-y-1/2 size-6 shrink-0 flex items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-white/10 hover:text-foreground focus:opacity-100 focus-visible:outline-none",
                   "opacity-0 group-hover:opacity-100",
@@ -1135,6 +1145,8 @@ function SidebarFlatTableRow({
           <button
             type="button"
             onClick={() => studio.handleTableClick?.(table, selectedSchema)}
+            aria-label={`Open ${isView ? "view" : itemNoun} ${selectedSchema ? `${selectedSchema}.` : ""}${table}`}
+            aria-current={studio.selectedTable === table ? "page" : undefined}
             className={cn(
               ROW,
               studio.selectedTable === table && "bg-white/10 text-foreground",
@@ -1165,6 +1177,7 @@ function SidebarFlatTableRow({
             >
               <button
                 type="button"
+                aria-label={`${table} actions`}
                 className={cn(
                   "absolute right-1 top-1/2 -translate-y-1/2 size-6 shrink-0 flex items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-white/10 hover:text-foreground focus:opacity-100 focus-visible:outline-none",
                   "opacity-0 group-hover:opacity-100",
@@ -1524,6 +1537,7 @@ function TablesPanel({ studio }: { studio: any }) {
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            aria-label={isRedis ? "Search keys" : "Search tables and database objects"}
             placeholder={
               schemaExplorer || databaseObjectSections.length > 0
                 ? "Search..."
