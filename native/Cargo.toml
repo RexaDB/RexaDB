@@ -26,3 +26,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# GPUI with agent/screen-reader accessibility defaults (clickable elements are
+# exposed as buttons, plain text is exposed and names its button). See
+# vendor/gpui-pre/REXA_PATCHES.md.
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }

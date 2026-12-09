@@ -77,6 +77,8 @@ pub struct Button {
     full_width: bool,
     join: Option<Join>,
     on_click: Option<ClickHandler>,
+    /// Accessible name for agents / screen readers (icon-only buttons).
+    aria_label: Option<SharedString>,
     children: Vec<AnyElement>,
     colors: Option<(Hsla, Hsla, Hsla)>,
 }
@@ -98,6 +100,7 @@ impl Button {
             join: None,
             on_click: None,
             children: Vec::new(),
+            aria_label: None,
             colors: None,
         }
     }
@@ -175,6 +178,12 @@ impl Button {
     }
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
+        self
+    }
+    /// Accessible name (what agents and screen readers see). Text labels name
+    /// the button automatically; set this for icon-only buttons.
+    pub fn aria_label(mut self, l: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(l.into());
         self
     }
 }
@@ -304,6 +313,10 @@ impl RenderOnce for Button {
 
         let mut el = div()
             .id(self.id)
+            .role(gpui::Role::Button)
+            .when_some(self.aria_label, |el, l| el.aria_label(l))
+            .when(self.disabled, |el| el.aria_description("Disabled"))
+            .when(self.selected, |el| el.aria_selected(true))
             .flex()
             .flex_shrink_0()
             .items_center()
