@@ -51,7 +51,7 @@
           lib = pkgs.lib;
           # Keep in sync with package.json + src-tauri/tauri.conf.json
           # (release-bump.sh updates this too).
-          version = "1.3.40";
+          version = "1.3.41";
           isLinux = pkgs.stdenv.hostPlatform.isLinux;
 
           frontend = pkgs.callPackage ./nix/frontend.nix { inherit version; src = self; };
