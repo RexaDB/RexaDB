@@ -744,6 +744,7 @@ impl AccountsScreen {
     fn open_login(&mut self, cx: &mut Context<Self>) {
         let kind = self.kind;
         let weak = cx.entity().downgrade();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         rexa_ui::open_dialog(cx, move |window, cx| {
             let title = format!("Connect {} account", kind.title());
             let token_hint = match kind {
@@ -752,9 +753,12 @@ impl AccountsScreen {
                 AccountKind::Neon => "Create an API key in the Neon console. It stays on this device.",
                 AccountKind::Planetscale => "Create a service token with database and branch access in PlanetScale settings.",
             };
-            let token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Access token"));
-            let label = cx.new(|cx| InputState::new(window, cx).placeholder("Account name or email"));
-            let host = cx.new(|cx| InputState::new(window, cx).placeholder("maincloud.spacetimedb.com"));
+            // Keyed state: this closure re-runs every frame, so inputs created
+            // directly here would be reset (and typing lost) on each render.
+            let key = |name: &str| gpui::SharedString::from(format!("account-login-{nonce}-{name}"));
+            let token = window.use_keyed_state(key("token"), cx, |w, cx| InputState::new(w, cx).masked(true).placeholder("Access token"));
+            let label = window.use_keyed_state(key("label"), cx, |w, cx| InputState::new(w, cx).placeholder("Account name or email"));
+            let host = window.use_keyed_state(key("host"), cx, |w, cx| InputState::new(w, cx).placeholder("maincloud.spacetimedb.com"));
             let token2 = token.clone();
             let label2 = label.clone();
             let host2 = host.clone();
@@ -1449,8 +1453,9 @@ fn open_supabase_code_dialog(
 ) {
     use std::sync::{Arc, Mutex};
     let private_key = Arc::new(Mutex::new(Some(private_key)));
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     rexa_ui::open_dialog(cx, move |window, cx| {
-        let code = cx.new(|cx| InputState::new(window, cx).placeholder("8-character device code"));
+        let code = window.use_keyed_state(gpui::SharedString::from(format!("supabase-code-{nonce}")), cx, |w, cx| InputState::new(w, cx).placeholder("8-character device code"));
         let code_value = code.clone();
         let private_key = private_key.clone();
         let account = account.clone();

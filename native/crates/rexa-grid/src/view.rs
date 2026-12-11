@@ -219,8 +219,9 @@ pub struct TableEditor {
 impl TableEditor {
     pub fn open_import_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         rexa_ui::open_dialog(cx, move |window, cx| {
-            let input = cx.new(|cx| gpui_component::input::TextareaState::new(window, cx).auto_grow(8, 22).placeholder("id,name\n1,Ada"));
+            let input = window.use_keyed_state(gpui::SharedString::from(format!("csv-import-{nonce}")), cx, |w, cx| gpui_component::input::TextareaState::new(w, cx).auto_grow(8, 22).placeholder("id,name\n1,Ada"));
             let text = input.clone();
             let target = this.clone();
             Dialog::new().title("Import CSV rows").description("Paste CSV with a header row. Matching table columns will be imported.")
