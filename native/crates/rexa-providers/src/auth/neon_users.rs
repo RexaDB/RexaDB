@@ -551,7 +551,7 @@ fn user_row(user: &AuthUser, cx: &App) -> Row {
         )
 }
 
-fn relative_date(date: &chrono::DateTime<chrono::Local>) -> String {
+pub(super) fn relative_date(date: &chrono::DateTime<chrono::Local>) -> String {
     let seconds = (chrono::Local::now() - *date).num_seconds();
     let minutes = ((seconds.unsigned_abs() as f64) / 60.).round() as u64;
     let duration = match minutes {

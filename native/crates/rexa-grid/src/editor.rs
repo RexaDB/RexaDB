@@ -9,7 +9,13 @@ use crate::view::{SheetKind, TableEditor};
 use gpui::{div, prelude::*, px, AnyElement, Context, Entity, FontWeight, KeyDownEvent, SharedString, Window};
 use gpui_component::input::TextareaState;
 use rexa_ui::widgets::InputState;
+use gpui_component::Sizable as _;
 use rexa_ui::{tw, ActiveTokens, IconName, Tw};
+
+/// Grid cell text metrics from `grid.rs`'s cell painter.
+const CELL_FONT_SIZE: f32 = 13.;
+const CELL_LINE_HEIGHT: f32 = 18.;
+const CELL_TEXT_X: f32 = 8.;
 
 const INLINE_TYPED_OPTIONS_MAX: usize = 8;
 
@@ -262,9 +268,26 @@ impl TableEditor {
                     .flex_col()
                     .bg(bg)
                     .child(
-                        div().px_3().py_2().tw_text_xs().min_h(px(rh)).child(
-                            gpui_component::input::Textarea::new(state).appearance(false),
-                        ),
+                        // Match the painted cell exactly (13px grid font, 18px line, text
+                        // 8px from the left, first line vertically centred in the row) so
+                        // opening the editor doesn't visibly change the text.
+                        // XSmall textarea insets are 4px horizontal / 0 vertical.
+                        div()
+                            .pl(px(CELL_TEXT_X - 4.))
+                            .pr(px(CELL_TEXT_X - 4.))
+                            .py(px(((rh - CELL_LINE_HEIGHT) / 2.).max(0.)))
+                            .min_h(px(rh))
+                            .font_family(rexa_ui::GRID_SANS)
+                            .text_size(px(CELL_FONT_SIZE))
+                            .line_height(px(CELL_LINE_HEIGHT))
+                            .child(
+                                gpui_component::input::Textarea::new(state)
+                                    .appearance(false)
+                                    .with_size(gpui_component::Size::XSmall)
+                                    .font_family(rexa_ui::GRID_SANS)
+                                    .text_size(px(CELL_FONT_SIZE))
+                                    .line_height(px(CELL_LINE_HEIGHT)),
+                            ),
                     )
                     .child(footer)
                     .into_any_element()

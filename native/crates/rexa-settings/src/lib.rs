@@ -13,6 +13,7 @@
 pub mod advanced;
 pub mod ai;
 pub mod app_icon;
+pub mod cloud_auth;
 pub mod danger;
 pub mod keybindings;
 pub mod mcp;

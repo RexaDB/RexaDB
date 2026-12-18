@@ -272,7 +272,29 @@ pub fn open_onboarding(cx: &mut App) {
                     .flex_col()
                     .gap_6()
                     .child(heading("Sign in or continue free", "Sync your connections across devices, or stay fully local."))
-                    .child(div().tw_text_xs().text_color(t.muted_foreground).child("Cloud sign-in is not available in this build."))
+                    .child(
+                        div()
+                            .id("ob-email")
+                            .h(px(44.))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tw_rounded_xl()
+                            .bg(t.primary)
+                            .tw_text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.var_or("--primary-foreground", t.background))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(with_alpha(t.primary, 0.9)))
+                            .on_click(|_, _, cx| {
+                                crate::persist::local_set(ONBOARDING_COMPLETE_KEY, "1").ok();
+                                close_top(cx);
+                                rexa_core::navigate(rexa_core::Route::Auth, cx);
+                            })
+                            .child("Sign in with email"),
+                    )
+                    .child(div().tw_text_xs().text_color(t.muted_foreground).child("Or stay fully local — enter a display name:"))
                     .child(
                         div().flex().flex_col().gap_2().child(TextInput::new(&name).h(44.)).child(
                             div()
@@ -304,8 +326,8 @@ pub fn open_onboarding(cx: &mut App) {
                                             close_top(cx);
                                             rexa_core::navigate(rexa_core::Route::Connections, cx);
                                         }
-                                        Err(_) => {
-                                            rexa_ui::toast::error("Failed to continue. Try again.", cx);
+                                        Err(e) => {
+                                            rexa_ui::toast::error(format!("Failed to continue: {e:#}"), cx);
                                         }
                                     }
                                 })

@@ -39,6 +39,7 @@ fn run_oneshot(connection_id: i64, prompt: String, namespace: Option<String>, sc
         default_namespace: namespace,
         allow_read: false,
         allow_write: false,
+        connection_id: Some(session.connection.id),
     };
     let req = ChatRequest { provider: cfg, permission_mode: "schema_only".into(), db, exa_api_key: settings::exa_api_key(&s), schema_context: schema, history: Vec::new(), prompt, ask_user: false };
     let fut = rexa_core::runtime::spawn(async move {

@@ -165,6 +165,31 @@ impl Studio {
                 ],
             });
         }
+        if visible("data-tools") && !is_redis && !is_mongo {
+            let pg_or_my = is_pg || db == "mysql";
+            let mut items = vec![
+                item("Notebooks", &["notebook", "jupyter", "cells", "markdown", "chart"], l("book-open"), None, |s, _, cx| s.open_simple("notebooks", cx)),
+                item("New Notebook", &["notebook", "new", "cells"], l("plus"), None, |s, _, cx| {
+                    let id = crate::tabs::uid();
+                    let mut t = crate::tabs::StudioTab::new(format!("notebook-new-{id}"), "notebook", "Notebook");
+                    t.extra.insert("notebookId".into(), format!("nb-new-{id}").into());
+                    s.open_tab(t, false, cx)
+                }),
+                item("Generate Fake Data", &["seed", "fake", "faker", "mock", "sample", "test data"], l("sparkles"), None, |s, _, cx| s.open_simple("seed-data", cx)),
+                item("Data Diff", &["diff", "compare", "rows", "sync", "staging", "branch"], l("git-fork"), None, |s, _, cx| s.open_simple("data-diff", cx)),
+                item("Pivot / Group By", &["pivot", "group", "aggregate", "crosstab"], l("layout-grid"), None, |s, _, cx| s.open_simple("pivot", cx)),
+                item("Data Masking (PII)", &["mask", "pii", "privacy", "gdpr", "redact"], l("shield"), None, |s, _, cx| s.open_simple("data-masking", cx)),
+                item("Migrations", &["migration", "baseline", "drizzle", "prisma", "schema change"], l("history"), None, |s, _, cx| s.open_simple("migrations", cx)),
+                item("Compare Query Plans", &["explain", "plan", "compare", "performance", "index"], l("search"), None, |s, _, cx| s.open_simple("plan-compare", cx)),
+                item("Feature Lab (developer)", &["dev", "developer", "lab", "test", "e2e", "sandbox"], l("terminal"), None, |s, _, cx| s.open_simple("feature-lab", cx)),
+            ];
+            if pg_or_my {
+                items.push(item("Sessions", &["activity", "sessions", "processlist", "kill", "cancel"], l("clock"), None, |s, _, cx| s.open_database_tab("sessions", cx)));
+                items.push(item("Locks", &["locks", "blocking", "wait"], l("lock"), None, |s, _, cx| s.open_database_tab("locks", cx)));
+                items.push(item("Top Queries", &["slow", "pg_stat_statements", "top", "expensive"], l("chart-column"), None, |s, _, cx| s.open_database_tab("top-queries", cx)));
+            }
+            groups.push(Group { id: "data-tools", title: "Data Tools".into(), items });
+        }
         if visible("connections") {
             groups.push(Group {
                 id: "connections",

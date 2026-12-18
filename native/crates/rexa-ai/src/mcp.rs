@@ -175,6 +175,7 @@ impl Server {
             default_namespace: namespace.filter(|s| !s.is_empty()).map(str::to_string),
             allow_read: mode.allow_read,
             allow_write: mode.allow_write,
+            connection_id: Some(row.id),
         };
         Ok(Resolved { ctx, id: row.id, name: row.name, mode })
     }

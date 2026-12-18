@@ -22,6 +22,9 @@ pub mod highlight;
 pub mod history_view;
 pub mod monaco_input;
 pub mod panel;
+pub mod params;
+pub mod plan_compare;
+pub mod plan_viz;
 pub mod monarch_words;
 pub mod results_grid;
 pub mod snippet_browser;
@@ -47,6 +50,10 @@ pub fn init(cx: &mut App) {
         TabSpec::View { view, .. } if view == "analytics" => {
             let spec = spec.clone();
             Some(cx.new(|cx| analytics_view::AnalyticsView::new(session, spec, cx)).into())
+        }
+        TabSpec::View { view, params } if view == "plan-compare" => {
+            let params = params.clone();
+            Some(cx.new(|cx| plan_compare::PlanCompare::new(session, &params, window, cx)).into())
         }
         TabSpec::View { view, .. } if view == "sql-sheet" => {
             let key = view.clone();

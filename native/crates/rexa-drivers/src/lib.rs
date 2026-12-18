@@ -158,6 +158,30 @@ impl QueryResult {
     pub(crate) fn from_columns(columns: Vec<String>) -> Self {
         QueryResult { columns, ..Default::default() }
     }
+
+    /// Mask PII in place with a connection's masking rules (see
+    /// [`rexa_store::masking`]). `table` is the source table when known
+    /// (`schema.table`); `None` applies every matching column rule.
+    /// Returns the number of masked columns.
+    pub fn apply_mask(&mut self, cfg: &rexa_store::masking::MaskConfig, table: Option<&str>) -> usize {
+        let strategies = cfg.column_strategies(table, &self.columns);
+        if strategies.is_empty() {
+            return 0;
+        }
+        for row in &mut self.rows {
+            for (cell, strategy) in row.iter_mut().zip(&strategies) {
+                if let (Some(s), Cell::Text(v)) = (strategy, &*cell) {
+                    *cell = rexa_store::masking::mask_value(*s, v).map_or(Cell::Null, Cell::Text);
+                }
+            }
+        }
+        strategies.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Text rows (`None` = NULL), the shape `rexa-formats` and masking use.
+    pub fn text_rows(&self) -> Vec<Vec<Option<String>>> {
+        self.rows.iter().map(|r| r.iter().map(|c| c.as_str().map(str::to_string)).collect()).collect()
+    }
 }
 
 /// Result of a multi-statement script ([`Driver::execute_script`]).

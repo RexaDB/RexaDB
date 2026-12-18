@@ -27,6 +27,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub type OverlayId = usize;
+
+/// Paint priority of the window-level dialog/sheet/toast layer; above every
+/// screen-owned `deferred` modal or menu (those use 1–2).
+pub const OVERLAY_PRIORITY: usize = 100;
 type RenderFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,7 +228,10 @@ impl Render for OverlayLayer {
             };
             layer = layer.child(div().absolute().inset_0().child(backdrop).child(positioned));
         }
-        layer.children(crate::toast::render_toaster(window, cx))
+        // Screens draw their own modals (Settings, studio dialogs) as `deferred`
+        // layers, which paint after every non-deferred element. Defer this layer
+        // too, above them, so a dialog opened from inside one isn't hidden under it.
+        gpui::deferred(layer.children(crate::toast::render_toaster(window, cx))).with_priority(OVERLAY_PRIORITY)
     }
 }
 

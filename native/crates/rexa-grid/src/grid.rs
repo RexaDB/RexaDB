@@ -634,6 +634,11 @@ impl TableEditor {
         if !self.driver.capabilities().row_edit {
             return;
         }
+        if self.mask_strategy(ix).is_some() {
+            // Editing would write the masked text back over the real value.
+            rexa_ui::Toast::info(format!("“{}” is masked (Data Masking rules) and can't be edited here.", col.name)).show(cx);
+            return;
+        }
         self.open_editor(vc, row, ix, initial, window, cx);
     }
 
@@ -649,7 +654,7 @@ impl TableEditor {
         let Some(data) = &self.data else { return String::new() };
         let vis = self.visible_columns();
         let name = |c: usize| vis.get(c).map(|ix| data.columns[*ix].name.clone());
-        let val = |r: usize, c: usize| vis.get(c).map(|ix| Self::clip(self.cell_value(r, *ix).as_deref())).unwrap_or_default();
+        let val = |r: usize, c: usize| vis.get(c).map(|ix| Self::clip(self.display_value(r, *ix).as_deref())).unwrap_or_default();
         let mut lines = Vec::new();
         if !sel.stack.is_empty() {
             let mut seen = std::collections::BTreeSet::new();
@@ -689,7 +694,7 @@ impl TableEditor {
             let vis = self.visible_columns();
             self.selected_rows
                 .iter()
-                .map(|r| vis.iter().map(|ix| Self::clip(self.cell_value(*r, *ix).as_deref())).collect::<Vec<_>>().join("\t"))
+                .map(|r| vis.iter().map(|ix| Self::clip(self.display_value(*r, *ix).as_deref())).collect::<Vec<_>>().join("\t"))
                 .collect::<Vec<_>>()
                 .join("\n")
                 + if data.rows.is_empty() { "" } else { "" }
@@ -1053,7 +1058,7 @@ impl TableEditor {
             let cells_v = rows
                 .iter()
                 .map(|&r| {
-                    let value = self.cell_value(r, ix);
+                    let value = self.display_value(r, ix);
                     let data_bar = column_max.and_then(|max| value.as_deref().and_then(js_number).map(|v| (v.abs() / max) as f32));
                     let pending = self.pending_cell(r, ix).is_some();
                     let pending_delete = self.is_row_pending_delete(r);

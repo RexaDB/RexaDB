@@ -288,6 +288,9 @@ impl Studio {
             ("Enums", "enums", pg),
             ("Indexes", "indexes", pg || db == "mysql"),
             ("Sequences", "sequences", pg),
+            ("Sessions", "sessions", pg || db == "mysql"),
+            ("Locks", "locks", pg || db == "mysql"),
+            ("Top Queries", "top-queries", pg || db == "mysql"),
         ];
         let active_view = self.active_tab().filter(|t| t.kind.starts_with("database-")).map(|t| t.kind.trim_start_matches("database-").to_string());
         let mut col = div().flex().flex_col().gap(px(2.)).pt_1();

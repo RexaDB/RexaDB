@@ -1,0 +1,12 @@
+[package]
+name = "rexa-formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Binary table formats (Excel .xlsx, Apache Parquet) for import/export."
+
+[dependencies]
+anyhow.workspace = true
+rust_xlsxwriter = { version = "0.106", default-features = false }
+calamine = { version = "0.40", default-features = false }
+parquet = { version = "60", default-features = false, features = ["snap"] }

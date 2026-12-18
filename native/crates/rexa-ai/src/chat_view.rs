@@ -17,7 +17,7 @@ use crate::agent::ApprovalQuestion;
 use crate::hub::AiHub;
 use crate::markdown::{self, Block, InlineKind, SqlToken};
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString, StyledText,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
     Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -54,6 +54,8 @@ pub struct AiChat {
     draft: Entity<TextareaState>,
     /// Last painted width of the prompt bar's controls row (recomputeExpansion's `controls.clientWidth`).
     controls_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Draft length at which the compact prompt wrapped; expanded while at least this long.
+    wide_at: std::cell::Cell<Option<usize>>,
     scroll: ScrollHandle,
     dismissed: bool,
     plus_open: bool,
@@ -153,6 +155,7 @@ impl AiChat {
             hub,
             draft,
             controls_w: Default::default(),
+            wide_at: Default::default(),
             scroll: ScrollHandle::new(),
             dismissed: false,
             plus_open: false,
@@ -549,7 +552,8 @@ impl AiChat {
             )
     }
 
-    fn inline(text: &str, t: &Tokens) -> StyledText {
+    /// Selectable inline-markdown run; `id` must be unique within the message list.
+    fn inline(id: String, order: u64, text: &str, t: &Tokens) -> rexa_ui::SelectableStyledText {
         let mut s = String::new();
         let mut highlights = Vec::new();
         for (kind, run) in markdown::inline_runs(text) {
@@ -561,7 +565,7 @@ impl AiChat {
                 InlineKind::Text => {}
             }
         }
-        StyledText::new(s).with_highlights(highlights)
+        rexa_ui::SelectableStyledText::new(SharedString::from(id), s).highlights(highlights).document_order(order)
     }
 
     fn sql_block(&self, idx: String, query: &str, t: &Tokens) -> AnyElement {
@@ -576,7 +580,7 @@ impl AiChat {
             };
             highlights.push((range, HighlightStyle { color: Some(color), ..Default::default() }));
         }
-        let code = StyledText::new(query.to_string()).with_highlights(highlights);
+        let code = rexa_ui::SelectableStyledText::new(SharedString::from(format!("sql-text-{idx}")), query.to_string()).highlights(highlights);
         let (q1, q2) = (query.to_string(), query.to_string());
         let btn = |id: String, name: IconName, label: &'static str| {
             div()
@@ -998,16 +1002,22 @@ impl AiChat {
     fn message_content(&mut self, msg_id: &str, content: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let mut col = div().flex().flex_col().gap_3().tw_text_sm().line_height(px(28.)).text_color(t.foreground);
+        let next = std::cell::Cell::new(0u64);
+        let order = || {
+            let n = next.get();
+            next.set(n + 1);
+            n
+        };
         for (i, block) in markdown::parse_blocks(content).into_iter().enumerate() {
             let key = format!("{msg_id}:{i}");
             let el: AnyElement = match block {
-                Block::Paragraph(text) => div().child(Self::inline(&text, &t)).into_any_element(),
+                Block::Paragraph(text) => div().child(Self::inline(format!("md-{key}"), order(), &text, &t)).into_any_element(),
                 Block::List(items) => div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .pl_5()
-                    .children(items.iter().map(|item| div().relative().child(div().absolute().left(px(-14.)).child("•")).child(Self::inline(item, &t))))
+                    .children(items.iter().enumerate().map(|(j, item)| div().relative().child(div().absolute().left(px(-14.)).child("•")).child(Self::inline(format!("md-{key}-{j}"), order(), item, &t))))
                     .into_any_element(),
                 Block::Code { language, code } => {
                     let lang = language.to_lowercase();
@@ -1028,13 +1038,13 @@ impl AiChat {
                             .font_family(rexa_ui::MONO)
                             .tw_text_xs()
                             .line_height(px(24.))
-                            .child(code)
+                            .child(rexa_ui::SelectableStyledText::new(SharedString::from(format!("code-{key}")), code).document_order(order()))
                             .into_any_element()
                     }
                 }
                 Block::Table { headers, rows } => {
-                    let cell = |s: &str, head: bool| {
-                        div().flex_1().min_w(px(60.)).px_3().py_2().when(head, |d| d.font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground)).child(Self::inline(s, &t))
+                    let cell = |id: String, s: &str, head: bool| {
+                        div().flex_1().min_w(px(60.)).px_3().py_2().when(head, |d| d.font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground)).child(Self::inline(id, order(), s, &t))
                     };
                     div()
                         .overflow_hidden()
@@ -1042,8 +1052,8 @@ impl AiChat {
                         .border_1()
                         .border_color(t.border)
                         .tw_text_xs()
-                        .child(div().flex().bg(with_alpha(t.muted, 0.4)).border_b_1().border_color(t.border).children(headers.iter().map(|h| cell(h, true))))
-                        .children(rows.iter().enumerate().map(|(ri, r)| div().flex().when(ri + 1 < rows.len(), |d| d.border_b_1().border_color(t.border)).children(r.iter().map(|c| cell(c, false)))))
+                        .child(div().flex().bg(with_alpha(t.muted, 0.4)).border_b_1().border_color(t.border).children(headers.iter().enumerate().map(|(c, h)| cell(format!("th-{key}-{c}"), h, true))))
+                        .children(rows.iter().enumerate().map(|(ri, r)| div().flex().when(ri + 1 < rows.len(), |d| d.border_b_1().border_color(t.border)).children(r.iter().enumerate().map(|(c, v)| cell(format!("td-{key}-{ri}-{c}"), v, false)))))
                         .into_any_element()
                 }
             };
@@ -1330,7 +1340,18 @@ impl AiChat {
         let model_w = text_width(cx, &model_label, 12., FontWeight::MEDIUM).min(150.) + 16. + 14. + 6. + 6. + 11.;
         let controls_w = self.controls_w.get();
         let inline_w = controls_w - (28. * 2. + model_w) - 12.;
-        let wide = draft.contains('\n') || (controls_w > 0. && text_w + 8. > inline_w);
+        let mut wide = draft.contains('\n') || (controls_w > 0. && text_w + 8. > inline_w);
+        // The width estimate misses the editor's own insets, so also expand as soon as
+        // the compact textarea actually wraps, and stay expanded until the draft is
+        // shorter than where it first wrapped (the wider layout may fit it on one row).
+        let len = draft.chars().count();
+        if !wide && self.draft.read(cx).display_map().wrap_row_count() > 1 {
+            self.wide_at.set(Some(len));
+        }
+        wide |= self.wide_at.get().is_some_and(|at| len >= at);
+        if !wide {
+            self.wide_at.set(None);
+        }
         let round = if !self.attachments.is_empty() || wide { 24. } else { 999. };
         let plus = div()
             .id("ai-plus")
@@ -1575,7 +1596,7 @@ impl Render for AiChat {
                             .tw_text_sm()
                             .line_height(px(24.))
                             .text_color(t.foreground)
-                            .child(m.content.clone()),
+                            .child(rexa_ui::SelectableStyledText::new(SharedString::from(format!("user-msg-{}", m.id)), m.content.clone())),
                     ),
                 );
             } else if !m.content.is_empty() || m.meta_json.is_some() {

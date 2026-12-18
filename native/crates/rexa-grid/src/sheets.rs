@@ -70,7 +70,7 @@ impl TableEditor {
             cx.notify();
             return;
         }
-        let Some(value) = self.cell_value(row, col) else { return };
+        let Some(value) = self.display_value(row, col) else { return };
         let Some(fk) = self.fk_for(col) else {
             self.fk_preview = None;
             cx.notify();

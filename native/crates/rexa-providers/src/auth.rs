@@ -9,6 +9,8 @@
 //! Sessions views use the studio grid layout.
 
 mod neon_users;
+mod sessions;
+use sessions::AuthSessionsView;
 
 use crate::common::Grid;
 use crate::data_table::{Column, DataTable, Row, TableState};
@@ -989,144 +991,6 @@ fn section_header(title: &str, description: &str, count: String, loading: bool, 
         )
         .children(search.map(|s| div().mt_4().max_w(px(448.)).tw_text_sm().child(TextInput::new(s).h(36.))))
         .into_any_element()
-}
-
-// ---- auth-sessions-view ------------------------------------------------------------------
-
-pub struct AuthSessionsView {
-    session: Arc<Session>,
-    neon: bool,
-    grid: Grid,
-    loading: bool,
-    error: Option<String>,
-    search: Entity<InputState>,
-    selected: BTreeSet<String>,
-}
-
-const SESSION_COLUMNS: [&str; 8] = ["id", "user_id", "created_at", "refreshed_at", "not_after", "ip", "user_agent", "aal"];
-
-impl AuthSessionsView {
-    fn new(session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by session id, user id, or IP"));
-        cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                cx.notify();
-            }
-        })
-        .detach();
-        on_refresh("auth-sessions", cx, Self::refresh);
-        let neon = is_neon(&session);
-        let mut this = Self { session, neon, grid: Grid::default(), loading: false, error: None, search, selected: BTreeSet::new() };
-        this.refresh(cx);
-        this
-    }
-
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.loading = true;
-        self.error = None;
-        cx.notify();
-        let sql = if self.neon {
-            "SELECT id, \"userId\" AS user_id, \"createdAt\" AS created_at, \"updatedAt\" AS refreshed_at, \"expiresAt\" AS not_after, \"ipAddress\" AS ip, \"userAgent\" AS user_agent, NULL::text AS aal FROM neon_auth.session ORDER BY \"createdAt\" DESC LIMIT 200;".to_string()
-        } else {
-            "\n  SELECT id, user_id, created_at, refreshed_at, not_after, ip, user_agent, aal\n  FROM auth.sessions\n  ORDER BY created_at DESC\n  LIMIT 200;\n".to_string()
-        };
-        let driver = self.session.driver.clone();
-        ui::run(cx, async move { Ok(Grid::from_result(driver.execute(&sql, 200).await?)) }, |this, r, _| {
-            this.loading = false;
-            match r {
-                Ok(g) => {
-                    let ids: BTreeSet<_> = g.rows.iter().map(|row| g.get(row, "id")).collect();
-                    this.selected.retain(|id| ids.contains(id.as_str()));
-                    this.grid = g;
-                }
-                Err(e) => this.error = Some(ui::err_text(&e)),
-            }
-        });
-    }
-}
-
-impl Render for AuthSessionsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens().clone();
-        let w = cx.entity().downgrade();
-        let header = section_header(
-            "Sessions",
-            if self.neon { "View Managed Auth sessions on this branch." } else { "Track active Supabase auth sessions and metadata." },
-            format!("{} total", self.grid.rows.len()),
-            self.loading,
-            move |_, cx| {
-                w.update(cx, |s, cx| s.refresh(cx)).ok();
-            },
-            None,
-            Some(&self.search),
-            cx,
-        );
-        let q = self.search.read(cx).value().trim().to_lowercase();
-        let cols: Vec<_> = SESSION_COLUMNS.iter().map(|&name| {
-            let longest = self.grid.rows.iter().map(|row| self.grid.get(row, name).chars().count())
-                .max().unwrap_or(0).max(name.len());
-            GridCol { name, width: (longest as f32 * 7.5 + 24.).clamp(150., 600.) }
-        }).collect();
-        let visible_rows: Vec<_> = self.grid.rows.iter()
-            .filter(|r| q.is_empty() || r.iter().any(|v| v.to_lowercase().contains(&q)))
-            .collect();
-        let visible_ids: BTreeSet<_> = visible_rows.iter().map(|row| self.grid.get(row, "id").to_string()).collect();
-        let all_selected = !visible_ids.is_empty() && visible_ids.is_subset(&self.selected);
-        let view = cx.entity().downgrade();
-        let select_all = view.clone();
-        let header_select = Checkbox::new("auth-sessions-all").checked(all_selected)
-            .disabled(visible_ids.is_empty())
-            .on_change(move |checked, _, cx| {
-                let _ = select_all.update(cx, |this, cx| {
-                    if checked {
-                        this.selected.extend(visible_ids.iter().cloned());
-                    } else {
-                        this.selected.retain(|id| !visible_ids.contains(id));
-                    }
-                    cx.notify();
-                });
-            });
-        let rows = visible_rows.into_iter().map(|row| {
-            let id = self.grid.get(row, "id").to_string();
-            let selected = self.selected.contains(&id);
-            let view = view.clone();
-            let selection = div().flex().items_center().gap_3()
-                .child(Checkbox::new(SharedString::from(format!("auth-session-select-{id}")))
-                    .checked(selected).on_change(move |checked, _, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            if checked {
-                                this.selected.insert(id.clone());
-                            } else {
-                                this.selected.remove(&id);
-                            }
-                            cx.notify();
-                        });
-                    }))
-                .child(div().size_6().rounded_full().border_1().border_color(t.studio_border)
-                    .bg(with_alpha(t.muted, 0.2)).flex().items_center().justify_center()
-                    .child(Icon::new(IconName::User).size(px(12.)).text_color(t.muted_foreground)));
-            let cells = SESSION_COLUMNS.iter().map(|c| text_cell(Some(self.grid.get(row, c).to_string()), cx)).collect();
-            (selected, Some(selection.into_any_element()), cells)
-        }).collect::<Vec<_>>();
-        let message = if self.loading && rows.is_empty() {
-            Some(rexa_ui::Spinner::new(24.).into_any_element())
-        } else if let Some(err) = &self.error {
-            Some(div().tw_text_sm().text_color(t.destructive).child(err.clone()).into_any_element())
-        } else if rows.is_empty() {
-            Some(div().tw_text_sm().text_color(t.muted_foreground).child("No rows").into_any_element())
-        } else {
-            None
-        };
-        let grid = render_grid("auth-sessions-grid", &cols, rows, Some(header_select.into_any_element()), cx);
-        div().size_full().flex().flex_col().bg(t.studio_bg).text_color(t.foreground)
-            .child(header)
-            .child(
-                div().relative().flex_1().min_h_0().overflow_hidden().child(grid)
-                    .children(message.map(|message| {
-                        div().absolute().inset_0().top(px(40.)).flex().items_center().justify_center().p_6().child(message)
-                    })),
-            )
-    }
 }
 
 // ---- auth-providers-view -----------------------------------------------------------------

@@ -3,6 +3,7 @@
 
 mod connection_writes;
 mod credentials;
+pub mod masking;
 mod mcp_audit;
 mod paths;
 mod settings_admin;
@@ -66,6 +67,9 @@ impl Store {
 
     pub fn open() -> Result<Self> {
         let path = Self::database_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
         let db = Sqlite::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -74,7 +78,42 @@ impl Store {
         // The Bun sidecar may hold the same file open; WAL + a busy timeout lets both coexist.
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self { db })
+        let store = Self { db };
+        store.ensure_core_schema(&path)?;
+        Ok(store)
+    }
+
+    /// Tables the app reads and writes everywhere (settings, the local/cloud
+    /// user profile). They used to come from the Electron app's migrations, so a
+    /// fresh native install had none and e.g. "Continue Free" failed with
+    /// "no such table: app_settings". Same columns as those migrations.
+    fn ensure_core_schema(&self, path: &std::path::Path) -> Result<()> {
+        static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if done.iter().any(|p| p == path) {
+            return Ok(());
+        }
+        self.db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_settings (
+               key TEXT PRIMARY KEY NOT NULL,
+               value TEXT,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS users (
+               id TEXT PRIMARY KEY NOT NULL,
+               email TEXT,
+               name TEXT,
+               created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')*1000),
+               is_local INTEGER NOT NULL DEFAULT 1,
+               supabase_id TEXT,
+               plan_type TEXT NOT NULL DEFAULT 'free',
+               plan_status TEXT NOT NULL DEFAULT 'none',
+               plan_synced_at INTEGER,
+               plan_period_end INTEGER
+             );",
+        )?;
+        done.push(path.to_path_buf());
+        Ok(())
     }
 
     pub fn connections(&self) -> Result<Vec<SavedConnection>> {

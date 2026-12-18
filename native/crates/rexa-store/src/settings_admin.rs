@@ -40,6 +40,18 @@ impl Store {
         Ok(())
     }
 
+    /// syncAuthenticatedUserProfile → upsertUserProfile: the signed-in cloud
+    /// account becomes the only `users` row (replacing the local profile).
+    pub fn upsert_cloud_user(&self, id: &str, email: Option<&str>, name: &str) -> Result<()> {
+        self.db.execute("DELETE FROM users WHERE id <> ?1", [id])?;
+        self.db.execute(
+            "INSERT INTO users (id, email, name, created_at, is_local, supabase_id) VALUES (?1, ?2, ?3, ?4, 0, ?1)
+             ON CONFLICT(id) DO UPDATE SET email = excluded.email, name = excluded.name, is_local = 0, supabase_id = excluded.supabase_id",
+            (id, email, name, now_millis()),
+        )?;
+        Ok(())
+    }
+
     /// `user_ai_settings.settings_json` for `user_id = 'global'` (getGlobalAiSettings).
     pub fn global_ai_settings_json(&self) -> Result<Option<String>> {
         if !self.has_table("user_ai_settings")? {

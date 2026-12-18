@@ -124,6 +124,7 @@ async fn run_builtin(req: AgentsChatRequest, tx: &UnboundedSender<AgentStreamEve
         connection_name: Some(req.connection_name.clone()),
         allow_read: true,
         allow_write: false,
+        connection_id: Some(req.connection_id),
     };
     let chat = ChatRequest {
         provider: cfg,

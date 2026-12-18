@@ -44,7 +44,7 @@ fn set_step(this: &WeakEntity<ImportExport>, step: usize, cx: &mut AsyncApp) {
     .ok();
 }
 
-async fn save_export(content: String, suggested: &str, cx: &AsyncApp) -> anyhow::Result<Option<PathBuf>> {
+async fn save_export(content: Vec<u8>, suggested: &str, cx: &AsyncApp) -> anyhow::Result<Option<PathBuf>> {
     let directory = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join("Downloads"))
         .unwrap_or_default();
@@ -74,13 +74,24 @@ fn export_toast(toast: rexa_ui::Toast, path: PathBuf) -> rexa_ui::Toast {
         })
 }
 
+/// The connection's masking rules when they apply to exports.
+fn export_mask(session: &Session) -> rexa_store::masking::MaskConfig {
+    let cfg = rexa_store::masking::load(session.connection.id);
+    if cfg.apply_to_exports {
+        (*cfg).clone()
+    } else {
+        rexa_store::masking::MaskConfig::default()
+    }
+}
+
 /// Export directly from a table's sidebar menu.
 pub fn export_table_to_file(session: Arc<Session>, schema: String, table: String, format: &'static str, cx: &mut App) {
     let toast_id = rexa_ui::Toast::loading(format!("Exporting {table}…")).show(cx);
     cx.spawn(async move |cx| {
         let filename = table.replace(['/', '\\', ':'], "_");
         let suggested = format!("{filename}.{format}");
-        let generated = runtime::spawn(async move { export_table(session.driver.clone(), &schema, &table, format).await }).await;
+        let mask = export_mask(&session);
+        let generated = runtime::spawn(async move { export_table(session.driver.clone(), &schema, &table, format, &mask).await }).await;
         let saved = match generated {
             Ok(content) => save_export(content, &suggested, cx).await,
             Err(error) => Err(error),
@@ -115,6 +126,7 @@ impl ImportExport {
         let driver = self.session.driver.clone();
         let connection = self.session.connection.clone();
         let table_export = self.table_export.clone();
+        let mask = export_mask(&self.session);
         if table_export.is_none() && !driver.kind().is_postgres_catalog() {
             // exportDatabaseBundle is Postgres-only.
             rexa_ui::toast::error("Database bundle export is currently supported only for PostgreSQL connections.", cx);
@@ -131,7 +143,7 @@ impl ImportExport {
             set_step(&this, 1, cx);
             let generated = runtime::spawn(async move {
                 if let Some((schema, table, _)) = table_export {
-                    return export_table(driver, &schema, &table, format)
+                    return export_table(driver, &schema, &table, format, &mask)
                         .await
                         .map(|content| (content, Vec::new()));
                 }
@@ -158,7 +170,7 @@ impl ImportExport {
                     .collect::<Vec<_>>();
                 let schema = snapshot.get("schemaSQL").and_then(Value::as_str).unwrap_or_default();
                 let data = snapshot.get("dataSQL").and_then(Value::as_str).unwrap_or_default();
-                build_bundle(schema, data, format).map(|content| (content, warnings))
+                build_bundle(schema, data, format).map(|content| (content.into_bytes(), warnings))
             })
             .await
             .map_err(|e| anyhow::anyhow!("{e:#}"));
@@ -657,7 +669,7 @@ mod tests {
             .unwrap();
         }
         let driver: Arc<dyn Driver> = Arc::new(SqliteDriver::open(path.to_str().unwrap()).unwrap());
-        let sql = export_table(driver.clone(), "", "t", "sql").await.unwrap();
+        let sql = String::from_utf8(export_table(driver.clone(), "", "t", "sql", &Default::default()).await.unwrap()).unwrap();
         assert!(!sql.contains("\"g\"") && !sql.contains("\"h\""), "{sql}");
         assert!(sql.contains("X'00ff'"), "{sql}");
         driver.execute("DELETE FROM t", 1).await.unwrap();
@@ -732,7 +744,8 @@ async fn export_table(
     schema: &str,
     table: &str,
     format: &str,
-) -> anyhow::Result<String> {
+    mask: &rexa_store::masking::MaskConfig,
+) -> anyhow::Result<Vec<u8>> {
     if matches!(
         driver.kind(),
         Kind::MongoDb | Kind::Redis | Kind::SpacetimeDb
@@ -744,9 +757,10 @@ async fn export_table(
     }
     let dialect = driver.dialect();
     let table_ref = dialect.table_ref(schema, table);
-    let result = driver
+    let mut result = driver
         .execute_readonly(&format!("SELECT * FROM {table_ref}"), 10_000)
         .await?;
+    result.apply_mask(mask, Some(&format!("{schema}.{table}")));
     if result.truncated {
         anyhow::bail!("Table export is limited to 10,000 rows and this table exceeds that limit.");
     }
@@ -767,7 +781,9 @@ async fn export_table(
         records.push(Value::Object(record));
     }
     match format {
-        "json" => Ok(serde_json::to_string_pretty(&records)?),
+        "json" => Ok(serde_json::to_string_pretty(&records)?.into_bytes()),
+        "xlsx" => rexa_sql::export::export_bytes(rexa_sql::export::ExportFormat::Xlsx, &result),
+        "parquet" => rexa_sql::export::export_bytes(rexa_sql::export::ExportFormat::Parquet, &result),
         "csv" => {
             let mut lines = vec![result
                 .columns
@@ -781,11 +797,11 @@ async fn export_table(
                     .collect::<Vec<_>>()
                     .join(",")
             }));
-            Ok(lines.join("\n"))
+            Ok(lines.join("\n").into_bytes())
         }
         "sql" => {
             let info = insert_column_info(&driver, schema, table).await?;
-            Ok(sql_inserts(&result, dialect, &table_ref, &info)?.join("\n"))
+            Ok(sql_inserts(&result, dialect, &table_ref, &info)?.join("\n").into_bytes())
         }
         _ => anyhow::bail!("Unsupported export format."),
     }

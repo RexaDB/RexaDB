@@ -20,9 +20,24 @@ pub struct DbCtx {
     pub default_namespace: Option<String>,
     pub allow_read: bool,
     pub allow_write: bool,
+    /// Saved connection id: rows handed to the model are masked with this
+    /// connection's PII rules (when they apply to AI).
+    pub connection_id: Option<i64>,
 }
 
 impl DbCtx {
+    /// `query_result_json` after PII masking.
+    pub fn result_json(&self, r: rexa_drivers::QueryResult) -> Value {
+        let mut r = r;
+        if let Some(id) = self.connection_id {
+            let cfg = rexa_store::masking::load(id);
+            if cfg.apply_to_ai {
+                r.apply_mask(&cfg, None);
+            }
+        }
+        query_result_json(&r)
+    }
+
     fn ns(&self, value: Option<&str>) -> String {
         let v = value.filter(|s| !s.is_empty()).map(str::to_string).or_else(|| self.default_namespace.clone()).unwrap_or_default();
         if v.is_empty() && self.db_type == "sqlite" {
@@ -162,7 +177,7 @@ pub async fn sample_rows(ctx: &DbCtx, args: &Value, denied: &str) -> Result<Valu
     match ctx.db_type.as_str() {
         "mongodb" => {
             let q = json!({"database": ns.map(str::to_string).or(ctx.default_namespace.clone()), "collection": table, "operation": "find", "limit": limit});
-            Ok(query_result_json(&ctx.driver.execute(&q.to_string(), limit).await?))
+            Ok(ctx.result_json(ctx.driver.execute(&q.to_string(), limit).await?))
         }
         "redis" => {
             let keys = ctx.driver.redis_keys(&format!("{table}*"), limit, ns).await?;
@@ -171,7 +186,7 @@ pub async fn sample_rows(ctx: &DbCtx, args: &Value, denied: &str) -> Result<Valu
         }
         _ => {
             let sql = build_sample_query(&ctx.db_type, &ctx.ns(ns), table, limit);
-            Ok(query_result_json(&ctx.driver.execute(&sql, limit).await?))
+            Ok(ctx.result_json(ctx.driver.execute(&sql, limit).await?))
         }
     }
 }
@@ -203,7 +218,7 @@ pub async fn run_readonly_query(ctx: &DbCtx, query: &str) -> Result<Value> {
         }
         _ => execute_read_only_sql(ctx, query).await?,
     };
-    Ok(query_result_json(&result))
+    Ok(ctx.result_json(result))
 }
 
 /// MCP / harness `run_sql` with the mode's read/write gating.
@@ -232,7 +247,7 @@ pub async fn run_sql(ctx: &DbCtx, query: &str) -> Result<Value> {
                 }
                 if !ctx.allow_write {
                     // Plan / read-only modes: engine-enforced, fail closed.
-                    return Ok(query_result_json(&execute_read_only_sql(ctx, query).await?));
+                    return Ok(ctx.result_json(execute_read_only_sql(ctx, query).await?));
                 }
                 ensure_read_only_sql(query)?;
             } else if !ctx.allow_write {
@@ -240,7 +255,7 @@ pub async fn run_sql(ctx: &DbCtx, query: &str) -> Result<Value> {
             }
         }
     }
-    Ok(query_result_json(&ctx.driver.execute(query, TOOL_ROW_LIMIT).await?))
+    Ok(ctx.result_json(ctx.driver.execute(query, TOOL_ROW_LIMIT).await?))
 }
 
 /// `searchSchema`.

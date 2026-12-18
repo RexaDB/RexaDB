@@ -22,6 +22,8 @@ pub mod popover;
 pub mod popup;
 pub mod provider_logo;
 pub mod select;
+pub mod selectable;
+pub use selectable::SelectableStyledText;
 pub mod scroll_area;
 pub mod separator;
 pub mod sidebar;

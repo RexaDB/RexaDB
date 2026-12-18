@@ -8,9 +8,11 @@
 use crate::ai::{commented_snippet, sql_ai_generator, SqlAiRequest};
 use crate::editor_theme::{CompiledTheme, EditorSettings};
 use crate::explain::{extract_explain_plan, plan_node, plan_node_card, ToggleHandler};
-use crate::export::{format_results, ExportFormat};
+use crate::export::{export_bytes, format_results, ExportFormat};
 use crate::format::{format_query, FormatSettings};
 use crate::monaco_input::{MonacoEvent, MonacoSqlInput};
+use crate::params;
+use crate::plan_viz;
 use crate::results_grid::ResultsGrid;
 use crate::sql_text::{editor_badge, get_sql_ai_prompt, is_sql_ai_prompt, split_sql_statements};
 use crate::store::{now_millis, random_id, uid, record_query_history, Folder, QueryCaller, Snippet, SnippetVersion, SqlStore};
@@ -120,6 +122,15 @@ pub struct SqlEditor {
     explain_plan: Option<Value>,
     show_plan_view: bool,
     plan_toggled: HashSet<String>,
+    /// Plan view as proportional bars instead of the node tree.
+    plan_bars: bool,
+    // ---- query parameters (`:name` / `{{name}}`) ----
+    param_names: Vec<params::Param>,
+    param_inputs: HashMap<String, Entity<InputState>>,
+    /// The query text `param_names` was computed for.
+    params_for: String,
+    /// The last statement text actually sent (parameters bound).
+    last_run_sql: Option<String>,
     // ---- snippets ----
     snippets: Vec<Snippet>,
     folders: Vec<Folder>,
@@ -229,6 +240,11 @@ impl SqlEditor {
             explain_plan: None,
             show_plan_view: false,
             plan_toggled: HashSet::new(),
+            plan_bars: false,
+            param_names: Vec::new(),
+            param_inputs: HashMap::new(),
+            params_for: String::new(),
+            last_run_sql: None,
             snippets,
             folders,
             latest_version_query: None,
@@ -421,6 +437,8 @@ impl SqlEditor {
     /// `handleRunQuery(overrideQuery?)`
     pub fn handle_run_query(&mut self, override_query: Option<String>, cx: &mut Context<Self>) {
         let query = override_query.filter(|q| !q.is_empty()).unwrap_or_else(|| self.query.clone());
+        let Some(query) = self.bind_params(&query, cx) else { return };
+        self.last_run_sql = Some(query.clone());
         self.result_tabs.clear();
         self.active_result_tab = None;
         self.results = None;
@@ -437,6 +455,103 @@ impl SqlEditor {
         } else {
             self.run_statements(statements, false, cx);
         }
+    }
+
+    fn params_supported(&self) -> bool {
+        !matches!(self.db_type.as_str(), "mongodb" | "redis")
+    }
+
+    /// Bind `:name` / `{{name}}` parameters from the parameter bar. `None`
+    /// (with an error shown) when a value is missing.
+    fn bind_params(&mut self, query: &str, cx: &mut Context<Self>) -> Option<String> {
+        if !self.params_supported() {
+            return Some(query.to_string());
+        }
+        let dialect = self.session.driver.dialect();
+        if params::find_params(query, dialect).is_empty() {
+            return Some(query.to_string());
+        }
+        let values: HashMap<String, String> = self
+            .param_inputs
+            .iter()
+            .filter_map(|(k, st)| {
+                let v = st.read(cx).value().to_string();
+                (!v.is_empty()).then(|| (k.clone(), v))
+            })
+            .collect();
+        match params::substitute(query, &values, dialect) {
+            Ok(q) => Some(q),
+            Err(missing) => {
+                let list = missing.iter().map(|m| format!(":{m}")).collect::<Vec<_>>().join(", ");
+                self.error = Some(format!("Fill in the query parameters first: {list}"));
+                toast::error(format!("Missing parameter values: {list}"), cx);
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    /// Keep one input per parameter in the current query (values of removed
+    /// parameters are kept so retyping a name restores its value).
+    fn sync_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.params_for == self.query {
+            return;
+        }
+        self.params_for = self.query.clone();
+        if !self.params_supported() {
+            self.param_names.clear();
+            return;
+        }
+        self.param_names = params::find_params(&self.query, self.session.driver.dialect());
+        for p in &self.param_names {
+            if !self.param_inputs.contains_key(&p.name) {
+                let placeholder = if p.raw { "raw SQL, e.g. public.users" } else { "value" };
+                let st = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                self.param_inputs.insert(p.name.clone(), st);
+            }
+        }
+    }
+
+    fn render_params_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.param_names.is_empty() || self.hide_results {
+            return None;
+        }
+        let t = cx.tokens().clone();
+        let mut row = div()
+            .id("sql-params")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(t.studio_border)
+            .bg(t.studio_header_bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .tw_text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.muted_foreground)
+                    .child(Icon::new(IconName::Braces).size(px(12.)))
+                    .child("Parameters"),
+            );
+        for p in &self.param_names {
+            let Some(st) = self.param_inputs.get(&p.name) else { continue };
+            let label = if p.raw { format!("{{{{{}}}}}", p.name) } else { format!(":{}", p.name) };
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().tw_text_xs().font_family(MONO).text_color(t.foreground).child(label))
+                    .child(div().w(px(160.)).child(TextInput::new(st).h(26.))),
+            );
+        }
+        Some(row.into_any_element())
     }
 
     /// `runSqlContextQuery` for each statement in turn.
@@ -484,6 +599,8 @@ impl SqlEditor {
                         let ok = res.is_ok();
                         let (results, error, time) = match res {
                             Ok(mut r) => {
+                                // PII masking (connection rules; ad-hoc SQL has no known table).
+                                r.apply_mask(&rexa_store::masking::load(this.connection_id), None);
                                 if r.elapsed.is_zero() {
                                     r.elapsed = elapsed;
                                 }
@@ -687,7 +804,13 @@ impl SqlEditor {
 
     fn handle_export(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
         let Some(r) = self.results.clone() else { return };
-        let content = format_results(format, &r);
+        let content = match export_bytes(format, &r) {
+            Ok(c) => c,
+            Err(e) => {
+                toast::error(format!("Export failed: {e:#}"), cx);
+                return;
+            }
+        };
         let name = format!("export-{}{}", now_millis(), format.extension());
         let dir = std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join("Downloads")).unwrap_or_default();
         let rx = cx.prompt_for_new_path(&dir, Some(&name));
@@ -1212,6 +1335,7 @@ impl SqlEditor {
                     .item(item(format!("{as_} JSON"), ExportFormat::Json))
                     .when(sql, |m| m.item(item(format!("{as_} SQL Inserts"), ExportFormat::Sql)))
                     .item(item(format!("{as_} Markdown"), ExportFormat::Markdown))
+                    .when(!copy, |m| m.item(item("Export as Excel (.xlsx)".into(), ExportFormat::Xlsx)).item(item("Export as Parquet".into(), ExportFormat::Parquet)))
             })
     }
 
@@ -1268,6 +1392,15 @@ impl SqlEditor {
                     .gap_4()
                     .child(self.export_menu("copy-menu", IconName::Copy, "Copy", cx))
                     .child(self.export_menu("export-menu", IconName::Download, "Export", cx))
+                    .when(!matches!(self.db_type.as_str(), "mongodb" | "redis"), |d| {
+                        d.child(
+                            Button::new("open-pivot").ghost().size(ButtonSize::Xs).icon(IconName::LayoutDashboard).label("Pivot").on_click(cx.listener(|this, _, _, cx| {
+                                let sql = this.last_run_sql.clone().unwrap_or_else(|| this.query.clone());
+                                let id = format!("pivot-{}", uid());
+                                rexa_core::open_tab(TabSpec::View { view: "pivot".into(), params: serde_json::json!({"id": id, "name": "Pivot", "sql": sql}) }, cx);
+                            })),
+                        )
+                    })
                     .into_any_element()
             };
             let count = self.results.as_deref().map(row_count).unwrap_or(0);
@@ -1381,7 +1514,12 @@ impl SqlEditor {
                 .child(format!("Planning: {}ms", crate::explain::js_num(p)))
                 .children(plan.get("Execution Time").and_then(Value::as_f64).map(|e| format!("Execution: {}ms", crate::explain::js_num(e))))
         });
-        let node = plan_node(&plan).map(|n| plan_node_card(n, 0, "0".into(), &self.plan_toggled, toggle, cx));
+        let node = if self.plan_bars {
+            Some(div().p_3().child(plan_viz::plan_bars(&plan, cx)).into_any_element())
+        } else {
+            plan_node(&plan).map(|n| plan_node_card(n, 0, "0".into(), &self.plan_toggled, toggle, cx))
+        };
+        let bars = self.plan_bars;
         div()
             .id("plan-view")
             .flex_1()
@@ -1395,10 +1533,29 @@ impl SqlEditor {
                     .justify_between()
                     .mb_3()
                     .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child("Query Plan"))
-                    .child(Button::new("show-table").ghost().size(ButtonSize::Xs).label("Show Table").on_click(cx.listener(|this, _, _, cx| {
-                        this.show_plan_view = false;
-                        cx.notify();
-                    }))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(Button::new("plan-tree").ghost().size(ButtonSize::Xs).selected(!bars).label("Tree").on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_bars = false;
+                                cx.notify();
+                            })))
+                            .child(Button::new("plan-bars").ghost().size(ButtonSize::Xs).selected(bars).label("Bars").on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_bars = true;
+                                cx.notify();
+                            })))
+                            .when(self.kind.is_postgres_catalog(), |d| {
+                                d.child(Button::new("plan-compare").ghost().size(ButtonSize::Xs).label("Compare…").on_click(cx.listener(|this, _, _, cx| {
+                                    crate::plan_compare::open(this.query.clone(), cx);
+                                })))
+                            })
+                            .child(Button::new("show-table").ghost().size(ButtonSize::Xs).label("Show Table").on_click(cx.listener(|this, _, _, cx| {
+                                this.show_plan_view = false;
+                                cx.notify();
+                            }))),
+                    ),
             )
             .child(
                 div()
@@ -1417,8 +1574,10 @@ impl Render for SqlEditor {
         if let Some(q) = self.pending_set_query.take() {
             self.set_query(q, window, cx);
         }
+        self.sync_params(window, cx);
         let t = cx.tokens().clone();
         let toolbar = self.render_toolbar(cx);
+        let params_bar = self.render_params_bar(cx);
         let editor_pane = div().flex().flex_col().size_full().min_h_0().overflow_hidden().bg(t.studio_bg).child(self.input.clone());
 
         let content: AnyElement = if self.hide_results {
@@ -1500,6 +1659,7 @@ impl Render for SqlEditor {
             .font_family(rexa_ui::SANS)
             .text_color(t.foreground)
             .child(toolbar)
+            .children(params_bar)
             .child(content)
     }
 }

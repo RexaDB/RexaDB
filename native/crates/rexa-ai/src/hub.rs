@@ -344,6 +344,7 @@ impl AiHub {
                 default_namespace: Some(session.driver.kind().default_schema(&session.connection.connection_string)).filter(|s| !s.is_empty()),
                 allow_read: true,
                 allow_write: false,
+                connection_id: Some(session.connection.id),
             };
             let req = ChatRequest {
                 provider: cfg,

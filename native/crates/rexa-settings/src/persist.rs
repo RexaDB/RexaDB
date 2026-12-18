@@ -206,10 +206,14 @@ pub fn save_app_font(font: &str) -> Result<()> {
 
 /// A value the old app kept in `localStorage`: `app_settings[key]`, else the
 /// WebKit store (copied into `app_settings` on first read).
+/// Stored by [`local_remove`] so a removed key isn't re-imported from the
+/// old WebKit store on the next read.
+const REMOVED: &str = "\u{0}removed";
+
 pub fn local_get(key: &str) -> Option<String> {
     let s = store().ok();
     if let Some(v) = s.as_ref().and_then(|s| s.setting(key).ok().flatten()) {
-        return Some(v);
+        return (v != REMOVED).then_some(v);
     }
     let v = rexa_store::WebStore::open()?.get(key).ok().flatten()?;
     if let Some(s) = s {
@@ -223,7 +227,7 @@ pub fn local_set(key: &str, value: &str) -> Result<()> {
 }
 
 pub fn local_remove(key: &str) -> Result<()> {
-    store()?.delete_setting(key)
+    store()?.set_setting(key, REMOVED)
 }
 
 /// readPrivacySwitch: JSON `true`/`false`; unreadable counts as off.

@@ -16,6 +16,16 @@ mod workflows;
 mod extensions;
 pub mod transfer;
 mod backup;
+pub mod data_diff;
+pub mod data_tools;
+pub mod feature_lab;
+pub mod lab;
+pub mod lab_ui;
+pub mod migrations;
+pub mod monitor;
+pub mod notebook;
+pub mod pivot;
+pub mod seed;
 
 pub fn init(cx: &mut App) {
     notes::init(cx);
@@ -28,4 +38,10 @@ pub fn init(cx: &mut App) {
     extensions::init(cx);
     transfer::init(cx);
     backup::init(cx);
+    monitor::init(cx);
+    data_tools::init(cx);
+    feature_lab::init(cx);
+    pivot::init(cx);
+    notebook::init(cx);
+    migrations::init(cx);
 }

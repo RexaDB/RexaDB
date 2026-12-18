@@ -939,6 +939,22 @@ impl TableEditor {
         data.rows.get(row)?.get(col).cloned().flatten()
     }
 
+    /// PII masking rule for a column of this table (connection masking rules).
+    pub fn mask_strategy(&self, col: usize) -> Option<rexa_store::masking::MaskStrategy> {
+        let name = &self.data.as_ref()?.columns.get(col)?.name;
+        let table = format!("{}.{}", self.table.schema, self.table.name);
+        rexa_store::masking::load(self.session.connection.id).strategy_for(Some(&table), name)
+    }
+
+    /// `cell_value` with masking applied — what is drawn and copied.
+    pub fn display_value(&self, row: usize, col: usize) -> CellValue {
+        let v = self.cell_value(row, col);
+        match (self.mask_strategy(col), v) {
+            (Some(s), Some(v)) => rexa_store::masking::mask_value(s, &v).map(SharedString::from),
+            (_, v) => v,
+        }
+    }
+
     pub fn pending_cell(&self, row: usize, col: usize) -> Option<&PendingCell> {
         let name = &self.data.as_ref()?.columns.get(col)?.name;
         self.pending.get(&self.row_id(row))?.get(name)

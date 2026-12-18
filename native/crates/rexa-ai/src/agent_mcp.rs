@@ -80,6 +80,8 @@ impl Server {
             connection_name: self.connection_name.clone(),
             allow_read: self.allow_read,
             allow_write: self.allow_write,
+            // The harness passes the connection by name; map it back to its id for masking rules.
+            connection_id: self.connection_name.as_deref().and_then(|n| rexa_store::Store::open().ok()?.connections().ok()?.into_iter().find(|c| c.name == n).map(|c| c.id)),
         };
         self.ctx = Some(ctx.clone());
         Ok(ctx)

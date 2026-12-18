@@ -138,6 +138,8 @@ impl Studio {
         let mut export_sub = vec![export("csv"), export("json")];
         if self.db_type != "mongodb" && self.db_type != "redis" {
             export_sub.push(export("sql"));
+            export_sub.push(export("xlsx"));
+            export_sub.push(export("parquet"));
         }
         vec![
             MenuEntry::item(format!("Open {noun}"), c(|this, t, s, cx| this.open_table(t, Some(s), cx))),
