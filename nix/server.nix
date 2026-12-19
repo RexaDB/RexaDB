@@ -20,7 +20,7 @@ let
     src = src;
     # v2 also caches packuments (see nix/frontend.nix).
     fetcherVersion = 2;
-    hash = "sha256-wFMKARl9+FIIZpN8/iRzvjNLcDwxFv0hqzlvp0lH1RA=";
+    hash = "sha256-8u5JqFwXeIw9dFsKAvV2xiWt6nMxRb8XTZj75jTycaU=";
   };
   npmDepsServer = pkgs.fetchNpmDeps {
     name = "rexadb-server-npm-deps-${version}";

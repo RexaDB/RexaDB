@@ -20,7 +20,7 @@ let
     # re-resolves peer/override edges and needs packuments even with a
     # complete lockfile (else ENOTCACHED under --offline).
     fetcherVersion = 2;
-    hash = "sha256-wFMKARl9+FIIZpN8/iRzvjNLcDwxFv0hqzlvp0lH1RA=";
+    hash = "sha256-8u5JqFwXeIw9dFsKAvV2xiWt6nMxRb8XTZj75jTycaU=";
   };
 in
 pkgs.stdenv.mkDerivation {
