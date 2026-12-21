@@ -40,7 +40,7 @@ pub fn render_credential_storage(view: &SettingsView, cx: &mut Context<SettingsV
     let mode = view.credential_mode.clone();
     let weak = cx.entity().downgrade();
     let btn = |id: &'static str, label: &'static str, active: bool, destructive: bool| {
-        let b = Button::new(id).size(ButtonSize::Sm).label(label);
+        let b = Button::new(id).pill().size(ButtonSize::Sm).label(label);
         if active && destructive {
             b.destructive()
         } else if active {
@@ -76,7 +76,7 @@ pub fn render_credential_storage(view: &SettingsView, cx: &mut Context<SettingsV
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("Connection Credential Storage"))
+                        .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("Saved credentials"))
                         .child(div().tw_text_xs().text_color(t.muted_foreground).child("Choose how saved passwords and tokens are protected.")),
                 ),
         )
@@ -112,6 +112,6 @@ pub fn render_credential_storage(view: &SettingsView, cx: &mut Context<SettingsV
                 .text_color(if mode == CredentialStorageMode::Plaintext { t.destructive } else { t.muted_foreground })
                 .child(description),
         )
-        .child(div().tw_text_xs().text_color(t.muted_foreground).child("Backups made before migration may still contain plaintext secrets; rotate or delete them."))
+        .child(div().tw_text_xs().text_color(t.muted_foreground).child("Backups made before migration may still contain plaintext secrets. Rotate or delete them."))
         .into_any_element()
 }

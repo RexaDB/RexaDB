@@ -87,12 +87,22 @@ impl Studio {
         let t = cx.tokens().clone();
         let dragging = self.resize.as_ref().is_some_and(|d| d.target == target);
         let group = SharedString::from(format!("sash-{id}"));
-        let line = div()
-            .absolute()
-            .rounded_full()
-            .map(|d| if vertical { d.top_0().bottom_0().left(px(2.)).w(px(2.)) } else { d.left_0().right_0().top(px(2.)).h(px(2.)) })
-            .when(dragging, |d| d.bg(with_alpha(t.foreground, 0.45)))
-            .when(!dragging, |d| d.group_hover(group.clone(), |s| s.bg(with_alpha(t.foreground, 0.3))));
+        // Match the tab container border without narrowing the six-pixel drag target.
+        let pane = matches!(target, Target::Split { .. });
+        let line = if pane {
+            div().absolute().bg(t.border).map(|d| if vertical {
+                d.top_0().bottom_0().left(px(2.5)).w(px(1.))
+            } else {
+                d.left_0().right_0().top(px(2.5)).h(px(1.))
+            })
+        } else {
+            div()
+                .absolute()
+                .rounded_full()
+                .map(|d| if vertical { d.top_0().bottom_0().left(px(2.)).w(px(2.)) } else { d.left_0().right_0().top(px(2.)).h(px(2.)) })
+                .when(dragging, |d| d.bg(with_alpha(t.foreground, 0.45)))
+                .when(!dragging, |d| d.group_hover(group.clone(), |s| s.bg(with_alpha(t.foreground, 0.3))))
+        };
         let dot = || div().size(px(3.)).flex_shrink_0().rounded_full().bg(t.muted_foreground);
         let dots = div()
             .flex()
@@ -142,7 +152,7 @@ impl Studio {
                 }).absolute().inset_0())
             })
             .child(line)
-            .child(dots)
+            .when(!pane, |d| d.child(dots))
     }
 }
 

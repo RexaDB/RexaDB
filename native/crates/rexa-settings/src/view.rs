@@ -9,31 +9,35 @@ use crate::model::{builtin_app_themes, NamedTheme, SettingsModel, SettingsChange
 use crate::rows::{self, model_select, model_toggle, section_title, setting_row, sub_heading, title_block};
 use crate::search;
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Entity, FontWeight,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight,
     ScrollHandle, SharedString, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::Icon;
 use rexa_ui::{
-    parse_color, tw, white, with_alpha, ActiveTokens, Align, Button, ButtonSize, DropdownMenu, IconName, MenuItem,
+    tw, with_alpha, ActiveTokens, Align, Button, ButtonSize, DropdownMenu, IconName, MenuItem,
     Select, SelectEntry, SelectOption, Switch, TextInput, Tw,
 };
 use serde_json::Value;
 
 pub const SECTIONS: &[(&str, &str, IconName)] = &[
     ("general", "General", IconName::Settings2),
+    ("appearance", "Appearance", IconName::SlidersHorizontal),
+    ("themes", "Theme library", IconName::Palette),
+    ("grid", "Data grid", IconName::Table),
     ("editor", "Editor", IconName::CodeXml),
-    ("themes", "Themes", IconName::Palette),
-    ("ai", "AI", IconName::Bot),
+    ("workspace", "Workspaces", IconName::Users),
+    ("ai", "AI assistant", IconName::Bot),
     ("mcp", "MCP Server", IconName::Server),
     ("security", "Security", IconName::Shield),
     ("keybindings", "Keybindings", IconName::Keyboard),
+    ("commands", "Command menu", IconName::Command),
+    ("updates", "App updates", IconName::Download),
     ("advanced", "Advanced", IconName::SlidersHorizontal),
-    ("workspace", "Workspace", IconName::Users),
 ];
 
 const SEARCH_SECTION_ORDER: &[&str] =
-    &["general", "editor", "themes", "ai", "mcp", "security", "keybindings", "advanced", "workspace"];
+    &["general", "appearance", "grid", "editor", "themes", "ai", "mcp", "security", "keybindings", "commands", "updates", "advanced", "workspace"];
 
 const MIN_ZOOM: i64 = 50;
 const MAX_ZOOM: i64 = 200;
@@ -50,6 +54,7 @@ pub enum SidePanel {
 
 pub struct SettingsView {
     pub(crate) model: Entity<SettingsModel>,
+    pub(crate) icon_preview: Option<usize>,
     pub(crate) section: &'static str,
     search: Entity<InputState>,
     query: String,
@@ -68,7 +73,6 @@ pub struct SettingsView {
     pub(crate) theme_creator: Option<Entity<crate::theme_creator::ThemeCreatorPanel>>,
     pub(crate) icon_creator: Option<Entity<crate::theme_creator::IconThemeCreatorPanel>>,
     pub(crate) credential_mode: rexa_store::CredentialStorageMode,
-    pub(crate) command_drag: Option<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -127,6 +131,7 @@ impl SettingsView {
         let section = SECTIONS.iter().map(|(id, _, _)| *id).find(|id| *id == section).unwrap_or("general");
         Self {
             model,
+            icon_preview: None,
             section,
             search,
             query: String::new(),
@@ -146,13 +151,17 @@ impl SettingsView {
             credential_mode: rexa_store::Store::open()
                 .map(|s| rexa_store::CredentialStorageMode::current(&s))
                 .unwrap_or(rexa_store::CredentialStorageMode::Keychain),
-            command_drag: None,
             _subs: subs,
         }
     }
 
     pub fn set_section(&mut self, section: &'static str, cx: &mut Context<Self>) {
         self.section = section;
+        if section == "ai" {
+            if let Some(ai) = &self.ai {
+                ai.update(cx, |a, cx| a.navigate("", cx));
+            }
+        }
         self.content_scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
     }
@@ -171,6 +180,11 @@ impl SettingsView {
     /// handleSearchNavigate: open the section, clear the search, ring the row for 2.2s.
     fn navigate_to(&mut self, entry: &'static search::Entry, window: &mut Window, cx: &mut Context<Self>) {
         self.set_section(entry.section, cx);
+        if entry.section == "ai" {
+            let model = self.model.clone();
+            self.ai.get_or_insert_with(|| cx.new(|cx| crate::ai::AiSection::new(model, window, cx)))
+                .update(cx, |a, cx| a.navigate(entry.id, cx));
+        }
         if entry.section == "workspace" {
             let page_add = entry.id != "workspace-saved";
             let ws = self.workspace_section(window, cx);
@@ -221,6 +235,20 @@ impl SettingsView {
         );
         let mut nav = div().flex().flex_col().gap_1().px_2().py_4();
         for (id, label, icon) in visible {
+            if q.is_empty() {
+                let heading = match *id {
+                    "general" => Some("Application"),
+                    "grid" => Some("Studio"),
+                    "ai" => Some("AI and access"),
+                    "keybindings" => Some("Controls"),
+                    "updates" => Some("System"),
+                    _ => None,
+                };
+                if let Some(title) = heading {
+                    nav = nav.child(div().px_2().pt_2().pb_1().tw_text_xs()
+                        .font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(title));
+                }
+            }
             let active = self.section == *id;
             let id: &'static str = id;
             nav = nav.child(
@@ -253,7 +281,7 @@ impl SettingsView {
             .border_r_1()
             .border_color(t.border)
             .child(search)
-            .child(nav)
+            .child(rexa_ui::ScrollArea::native("settings-nav").flex_1().min_h_0().child(nav))
     }
 
     // ---- search results -----------------------------------------------------------------
@@ -378,96 +406,25 @@ impl SettingsView {
     fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
         let current = self.model.read(cx).app_theme_id.clone();
-        let dark_preview = parse_color("#0F0F0F").unwrap_or(t.background);
-        let cards = [("light", "light", "Light"), ("dark", "rexadb-dark", "Dark"), ("system", "system", "System")];
-        let mut grid = div().flex().gap_3().max_w(px(512.));
-        for (id, theme_id, label) in cards {
-            let selected = current == theme_id;
-            let preview = match id {
-                "light" => div().flex_1().bg(gpui::white()),
-                "dark" => div().flex_1().bg(dark_preview),
-                // bg-gradient-to-br from-white to-[#0F0F0F]
-                _ => div().flex_1().bg(linear_gradient(135., linear_color_stop(gpui::white(), 0.), linear_color_stop(dark_preview, 1.))),
-            };
-            let m = self.model.clone();
-            grid = grid.child(
-                div()
-                    .id(SharedString::from(format!("appearance-{id}")))
-                    .group("appearance-card")
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| m.update(cx, |m, cx| m.set_app_theme(theme_id, cx)))
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(101.))
-                            .tw_rounded_lg()
-                            .border_2()
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .when(selected, |d| d.border_color(tw("blue-500")).shadow_sm())
-                            .when(!selected, |d| {
-                                d.border_color(t.border).group_hover("appearance-card", |s| s.border_color(with_alpha(t.muted_foreground, 0.2)))
-                            })
-                            // GPUI clips children to a rectangle, not the rounded border:
-                            // round the fills themselves (10px radius - 2px border).
-                            .child(preview.rounded_t(px(8.)))
-                            .child(
-                                div()
-                                    .h_4()
-                                    .rounded_b(px(8.))
-                                    .bg(with_alpha(t.muted, 0.3))
-                                    .border_t_1()
-                                    .border_color(t.border)
-                                    .flex()
-                                    .items_center()
-                                    .px(px(6.))
-                                    .gap_1()
-                                    .children(["red-500", "amber-500", "green-500"].map(|c| {
-                                        div().size(px(6.)).tw_rounded_lg().bg(with_alpha(tw(c), 0.5))
-                                    })),
-                            )
-                            .when(selected, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top_2()
-                                        .right_2()
-                                        .size_4()
-                                        .bg(tw("blue-500"))
-                                        .tw_rounded_lg()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(Icon::new(IconName::Check).size(px(10.)).text_color(white(1.))),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .tw_text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if selected { t.foreground } else { t.muted_foreground })
-                            .child(label),
-                    ),
-            );
+        let mut grid = div().flex().gap_3();
+        for (id, label) in [("light", "Light"), ("rexadb-dark", "Dark"), ("system", "System")] {
+            let selected = current == id;
+            let model = self.model.clone();
+            grid = grid.child(div().id(SharedString::from(format!("appearance-{id}")))
+                .flex_1().min_w_0().flex().flex_col().p_1().border_1().tw_rounded_xl().cursor_pointer()
+                .border_color(if selected { t.primary } else { t.border })
+                .hover(|s| s.border_color(t.primary))
+                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_app_theme(id, cx)))
+                .child(crate::artwork::preview(id, cx))
+                .child(div().flex().flex_shrink_0().h(px(36.)).items_center().justify_between().px_2().tw_text_xs().font_weight(FontWeight::MEDIUM)
+                    .child(label).when(selected, |d| d.child(Icon::new(IconName::Check).size_4().text_color(t.primary)))));
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
+        div().flex().flex_col().gap_3()
             .when(self.hl("appearance"), |d| d.tw_rounded_lg().border_2().border_color(with_alpha(t.primary, 0.5)))
-            .child(title_block("Appearance", "Select how Rexa DB looks on your device.", None, cx))
+            .child(title_block("Color mode", "System follows your device’s light or dark setting.", None, cx))
             .child(grid)
     }
 
-    /// ThemeSelectSection: theme select (w-48) over an "Add Theme" menu.
     fn theme_select(
         &self,
         id: &'static str,
@@ -668,35 +625,16 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_5()
-            .child(section_title("General"))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
+            .child(section_title(search::section_label(self.section)))
+            .child(match self.section {
+                "appearance" => div().flex().flex_col().gap_4()
                     .child(self.render_appearance(cx))
                     .child(app_theme_row)
                     .children(custom_list)
+                    .child(crate::app_icon::render_app_icon_setting(self.icon_preview, self.hl("app-icon"), cx))
                     .child(self.font_row("app-font", &self.app_font.clone(), None, None, cx))
                     .child(self.render_icon_theme(icon_theme, icon_customs, cx))
-                    .child(crate::app_icon::render_app_icon_setting(self.hl("app-icon"), cx))
                     .child(row("zoom", "Zoom Level", "Increase or decrease the overall zoom of the application.", zoom_ctl.into_any_element(), cx))
-                    .child(toggle(
-                        "infinite-table-scrolling",
-                        "infiniteTableScrolling",
-                        "Infinite scrolling",
-                        "Load more table rows as you scroll. Tables without a primary key use pagination. Turn off to use page-by-page navigation for all tables.",
-                        cx,
-                    ))
-                    .child(select(
-                        "row-spacing",
-                        "rowSpacing",
-                        "Row Spacing",
-                        "Adjust the vertical spacing between rows in data tables.",
-                        &[("compact", "Compact"), ("standard", "Standard"), ("relaxed", "Relaxed")],
-                        false,
-                        cx,
-                    ))
                     .child(toggle("tui-mode", "tuiMode", "Terminal UI (Experimental)", "Switch the app to a blocky terminal-style UI with mono typography.", cx))
                     .child(select(
                         "tui-theme",
@@ -725,7 +663,24 @@ impl SettingsView {
                         cx,
                     ))
                     .child(toggle("bg-noise", "noiseBgEnabled", "Background Noise", "Add a subtle grain texture to the sidebar and outer surface.", cx))
-                    .children(noise_block)
+                    .children(noise_block),
+                "grid" => div().flex().flex_col().gap_4()
+                    .child(toggle(
+                        "infinite-table-scrolling",
+                        "infiniteTableScrolling",
+                        "Infinite scrolling",
+                        "Load more table rows as you scroll. Tables without a primary key use pagination. Turn off to use page-by-page navigation for all tables.",
+                        cx,
+                    ))
+                    .child(select(
+                        "row-spacing",
+                        "rowSpacing",
+                        "Row Spacing",
+                        "Adjust the vertical spacing between rows in data tables.",
+                        &[("compact", "Compact"), ("standard", "Standard"), ("relaxed", "Relaxed")],
+                        false,
+                        cx,
+                    ))
                     .child(toggle(
                         "alternating-rows",
                         "alternatingRowColors",
@@ -739,7 +694,8 @@ impl SettingsView {
                         "Show Pending Changes Banner",
                         "Display a banner above the data grid when there are unsaved changes.",
                         cx,
-                    ))
+                    )),
+                _ => div().flex().flex_col().gap_4()
                     .child(toggle(
                         "restore-state",
                         "restoreAppState",
@@ -783,7 +739,7 @@ impl SettingsView {
                             cx,
                         )
                     }),
-            )
+            })
             .into_any_element()
     }
 
@@ -1048,13 +1004,14 @@ impl SettingsView {
                     .flex_col()
                     .gap_4()
                     .child(crate::security::render_credential_storage(self, cx))
-                    .child(setting_row(
-                        "Execution Mode",
+                    .child(div().border_1().border_color(cx.tokens().border).tw_rounded_xl().px_4().pb_2()
+                        .child(setting_row(
+                        "Query execution",
                         "When set to \"Review\", queries are sent to a review panel instead of executing directly.",
                         model_select(&model, "executionMode", &[("direct", "Direct"), ("review", "Review")], 128., false, false, cx),
                         self.hl("execution-mode"),
                         cx,
-                    )),
+                    ))),
             )
             .into_any_element()
     }
@@ -1107,10 +1064,12 @@ impl SettingsView {
 
     fn section_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.section {
-            "general" => self.render_general(cx),
+            "general" | "appearance" | "grid" => div().flex().flex_col().gap_5()
+                .child(self.render_general(cx))
+                .child(crate::advanced::render_advanced(self, window, cx)).into_any_element(),
             "editor" => self.render_editor(cx),
             "security" => self.render_security(cx),
-            "advanced" => crate::advanced::render_advanced(self, window, cx),
+            "commands" | "updates" | "advanced" => crate::advanced::render_advanced(self, window, cx),
             "themes" => {
                 let this = cx.entity().downgrade();
                 let model = self.model.clone();

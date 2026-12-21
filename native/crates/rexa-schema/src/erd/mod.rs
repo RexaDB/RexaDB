@@ -944,12 +944,7 @@ impl SchemaDiagram {
 
     fn controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
-        // @xyflow/react style.css control variables (colorMode light / dark).
-        let (bg, hover_bg, border, fg): (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla) = if t.dark {
-            (gpui::rgb(0x2b2b2b).into(), gpui::rgb(0x3e3e3e).into(), gpui::rgb(0x5b5b5b).into(), gpui::rgb(0xf8f8f8).into())
-        } else {
-            (gpui::rgb(0xfefefe).into(), gpui::rgb(0xf4f4f4).into(), gpui::rgb(0xeeeeee).into(), t.foreground)
-        };
+        let (bg, hover_bg, border, fg) = (t.card, t.muted, t.border, t.foreground);
         let z = self.view.zoom;
         let btn = |id: &'static str, icon: &'static str, w: f32, h: f32, last: bool, disabled: bool| {
             div()
@@ -967,12 +962,8 @@ impl SchemaDiagram {
         };
         div()
             .absolute()
-            .top(px(15.))
-            .left(px(15.))
-            .flex()
-            .flex_col()
-            .bg(t.card)
-            .shadow(vec![gpui::BoxShadow { color: gpui::hsla(0., 0., 0., 0.08), offset: point(px(0.), px(0.)), blur_radius: px(2.), spread_radius: px(1.), inset: false }])
+            .bottom_4().left_4().flex().flex_col().rounded_full()
+            .overflow_hidden().bg(t.card).border_1().border_color(t.border).shadow_md()
             .child(btn("erd-zin", "ui/erd-ctl-plus.svg", 12., 12., false, z >= MAX_ZOOM).on_click(cx.listener(|v, _, _, cx| {
                 v.zoom_center(1.2);
                 cx.notify();
@@ -990,71 +981,45 @@ impl SchemaDiagram {
             .into_any_element()
     }
 
-    fn legend(&self, cx: &App) -> AnyElement {
-        let t = cx.tokens();
-        let item = |icon: &'static str, text: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .tw_text_xs()
-                .font_family(MONO)
-                .gap_1()
-                .text_color(t.muted_foreground)
-                .child(svg().path(icon).size(px(15.)).flex_shrink_0().text_color(t.muted_foreground))
-                .child(text)
-        };
-        div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .w_full()
-            .border_t_1()
-            .border_color(t.border)
-            .flex()
-            .justify_center()
-            .px_1()
-            .py_2()
-            .bg(t.card)
-            .shadow(rexa_ui::popup::shadow_md())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .child(item("ui/erd-key-15.svg", "Primary key"))
-                    .child(item("ui/erd-hash-15.svg", "Identity"))
-                    .child(item("ui/erd-fingerprint-15.svg", "Unique"))
-                    .child(item("ui/erd-diamond-15.svg", "Nullable"))
-                    .child(item("ui/erd-diamond-fill-15.svg", "Non-Nullable")),
-            )
-            .into_any_element()
-    }
-
     fn panel(&self, extras: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
-        // `variant="outline" size="sm" className="h-8 … text-xs gap-2 shadow-sm"`, `w-3 h-3` icons.
-        let tool = |id: &'static str, icon: IconName, label: SharedString| Button::new(id).outline().size(ButtonSize::Default).child(Icon::new(icon).size_3()).child(div().tw_text_xs().child(label));
+        let compact = self.size().0 < 560.;
+        let narrow = self.size().0 < 380.;
+        let dock = || div().flex().items_center().gap_1().p_1().rounded_full()
+            .border_1().border_color(t.border).bg(t.card).shadow_md().occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let tool = |id: &'static str, icon: IconName, label: &'static str| {
+            Button::new(id).pill().ghost().size(ButtonSize::Sm).aria_label(label)
+                .child(Icon::new(icon).size(px(14.)))
+                .when(!compact, |b| b.label(label))
+        };
+        let hint = |label: &'static str, button: Button| {
+            if compact {
+                rexa_ui::Tooltip::studio(label).child(button).into_any_element()
+            } else {
+                button.into_any_element()
+            }
+        };
         let editable = self.editable;
-        let mut row = div().flex().items_center().gap_2();
+        let mut layer = div().absolute().inset_0();
         if editable {
-            row = row.child(tool("erd-add", IconName::PencilLine, "Add table".into()).on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::AddTable))));
+            layer = layer.child(dock().absolute().top_4().left_4()
+                .child(Button::new("erd-add").pill().secondary().size(ButtonSize::Sm)
+                    .icon(IconName::Plus).aria_label("Add table").when(!narrow, |b| b.label("Add table"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::AddTable)))));
         }
         if !editable && !self.schemas.is_empty() {
             let schemas = self.schemas.clone();
             let cur = self.schema.clone();
             let this = cx.entity();
-            row = row.child(
+            layer = layer.child(dock().absolute().top_4().left_4().child(
                 DropdownMenu::new("erd-schema")
-                    .align(Align::End)
-                    .trigger(
-                        Button::new("erd-schema-t")
-                            .outline()
-                            .size(ButtonSize::Default)
-                            .child(div().min_w(px(120. - 26.)).flex().items_center().justify_between().gap_2().tw_text_xs().child(div().truncate().child(cur.clone())).child(Icon::new(IconName::EllipsisVertical).size_3().opacity(0.5))),
-                    )
+                    .align(Align::Start)
+                    .trigger(Button::new("erd-schema-t").pill().ghost().size(ButtonSize::Sm)
+                        .aria_label("Select schema")
+                        .child(Icon::new(IconName::Database).size(px(14.)))
+                        .when(!narrow, |b| b.child(div().max_w(px(if compact { 76. } else { 160. })).truncate().child(cur.clone())))
+                        .child(Icon::new(IconName::ChevronDown).size_3().text_color(t.muted_foreground)))
                     .menu(move |mut m, _, cx| {
                         let tk = cx.tokens().clone();
                         m = m.w(192.).max_h(320.);
@@ -1068,28 +1033,22 @@ impl SchemaDiagram {
                         }
                         m
                     }),
-            );
+            ));
         }
-        row = row.child(
-            tool("erd-copy", if self.copied { IconName::Check } else { IconName::Copy }, if editable { "Export SQL".into() } else { "Copy SQL".into() })
-                .on_click(cx.listener(|v, _, _, cx| v.copy_sql(cx))),
-        );
-        if editable {
-            row = row.child(tool("erd-save", IconName::Check, "Save".into()).on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::Save))));
-        }
+        let copy = if editable { "Export SQL" } else { "Copy SQL" };
+        let mut row = dock().child(hint(copy,
+            tool("erd-copy", if self.copied { IconName::Check } else { IconName::Copy }, copy)
+                .on_click(cx.listener(|v, _, _, cx| v.copy_sql(cx)))));
         let this = cx.entity();
         let downloading = self.downloading;
         row = row.child(
             DropdownMenu::new("erd-download")
+                .side(rexa_ui::Side::Top)
                 .align(Align::End)
-                .trigger(
-                    Button::new("erd-dl")
-                        .outline()
-                        .size(ButtonSize::Default)
-                        .disabled(downloading)
-                        .child(if downloading { Spinner::new(12.).into_any_element() } else { Icon::new(IconName::Download).size_3().into_any_element() })
-                        .child(div().tw_text_xs().child(if downloading { "Exporting..." } else { "Download" })),
-                )
+                .trigger(hint("Download", Button::new("erd-dl").pill().ghost().size(ButtonSize::Sm)
+                    .aria_label("Download").disabled(downloading)
+                    .child(if downloading { Spinner::new(12.).into_any_element() } else { Icon::new(IconName::Download).size(px(14.)).into_any_element() })
+                    .when(!compact, |b| b.label(if downloading { "Exporting…" } else { "Download" }))))
                 .menu(move |m, _, _| {
                     let (a, b) = (this.clone(), this.clone());
                     m.w(160.)
@@ -1097,28 +1056,43 @@ impl SchemaDiagram {
                         .item(MenuItem::new("Download as SVG").on_select(move |_, cx| b.update(cx, |v, cx| v.download("svg", cx))))
                 }),
         );
+        row = row.children(extras).child(div().w(px(1.)).h_4().bg(t.border));
+        let primary = if editable {
+            Button::new("erd-save").icon(IconName::Check).label("Save")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::Save)))
+        } else {
+            Button::new("erd-refresh").icon(IconName::RefreshCw).label("Refresh")
+                .on_click(cx.listener(|v, _, _, cx| v.load(cx)))
+        };
+        row = row.child(primary.pill().size(ButtonSize::Sm));
         let mode = self.layout_mode;
         let seg = |id: &'static str, label: &'static str, on: bool| {
-            Button::new(id).variant(if on { ButtonVariant::Secondary } else { ButtonVariant::Ghost }).size(ButtonSize::Sm).child(div().font_weight(FontWeight::MEDIUM).text_color(if on { t.foreground } else { t.muted_foreground }).child(label))
+            Button::new(id).pill().variant(if on { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
+                .size(ButtonSize::Sm).label(label)
         };
-        row = row.child(
-            div()
-                .flex()
-                .items_center()
-                .bg(t.background)
-                .border_1()
-                .border_color(t.border)
-                .tw_rounded_lg()
-                .p(px(2.))
-                .shadow(rexa_ui::popup::shadow_sm())
+        let legend = DropdownMenu::new("erd-legend").align(Align::End)
+            .trigger(Button::new("erd-key").pill().ghost().size(ButtonSize::Sm).aria_label("Legend")
+                .icon(IconName::List).when(!compact, |b| b.label("Legend")))
+            .menu(|mut menu, _, cx| {
+                let color = cx.tokens().muted_foreground;
+                menu = menu.w(180.).label("Column symbols");
+                for (symbol, label) in [
+                    ("ui/erd-key-15.svg", "Primary key"), ("ui/erd-hash-15.svg", "Identity"),
+                    ("ui/erd-fingerprint-15.svg", "Unique"), ("ui/erd-diamond-15.svg", "Nullable"),
+                    ("ui/erd-diamond-fill-15.svg", "Non-nullable"),
+                ] {
+                    menu = menu.custom(div().flex().items_center().gap_2().px_2().py_1().tw_text_xs()
+                        .child(svg().path(symbol).size(px(15.)).text_color(color)).child(label));
+                }
+                menu
+            });
+        layer.child(dock().absolute().top_4().right_4()
                 .child(seg("erd-auto", "Auto", mode == LayoutMode::Auto).on_click(cx.listener(|v, _, _, cx| v.apply_auto_layout(cx))))
-                .child(seg("erd-grid", "Grid", mode == LayoutMode::Grid).on_click(cx.listener(|v, _, _, cx| v.apply_grid_layout(cx)))),
-        );
-        if !editable {
-            row = row.child(tool("erd-refresh", IconName::RefreshCw, "Refresh".into()).on_click(cx.listener(|v, _, _, cx| v.load(cx))));
-        }
-        row = row.children(extras);
-        div().absolute().top(px(15.)).right(px(15.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(row).into_any_element()
+                .child(seg("erd-grid", "Grid", mode == LayoutMode::Grid).on_click(cx.listener(|v, _, _, cx| v.apply_grid_layout(cx))))
+                .child(div().w(px(1.)).h_4().bg(t.border)).child(legend))
+            .child(div().absolute().bottom_4().left(if narrow { px(48.) } else { px(0.) }).right_0()
+                .flex().justify_center().child(row))
+            .into_any_element()
     }
 
     fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1139,9 +1113,9 @@ impl SchemaDiagram {
                 .into_any_element()
         };
         let button = if editable {
-            Button::new("erd-empty-add").outline().icon(IconName::PencilLine).label("Add table").on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::AddTable)))
+            Button::new("erd-empty-add").pill().outline().icon(IconName::PencilLine).label("Add table").on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::AddTable)))
         } else {
-            Button::new("erd-refresh-empty").outline().icon(IconName::RefreshCw).label("Refresh Schema").on_click(cx.listener(|v, _, _, cx| v.load(cx)))
+            Button::new("erd-refresh-empty").pill().outline().icon(IconName::RefreshCw).label("Refresh Schema").on_click(cx.listener(|v, _, _, cx| v.load(cx)))
         };
         div()
             .size_full()
@@ -1265,7 +1239,6 @@ impl SchemaDiagram {
             }))
             .children(menus)
             .child(self.controls(cx))
-            .child(self.legend(cx))
             .child(self.panel(extras, cx))
             .map(|d| {
                 let open = self.session.is_some() && self.fk_sheet.is_some();

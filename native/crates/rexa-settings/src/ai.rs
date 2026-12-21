@@ -135,11 +135,18 @@ pub struct AiSection {
     provider_subs: HashMap<String, Vec<gpui::Subscription>>,
     query: Entity<InputState>,
     _query_sub: gpui::Subscription,
+    page: &'static str,
     show_catalog: bool,
     catalog_columns: std::rc::Rc<std::cell::Cell<u16>>,
 }
 
 impl AiSection {
+    pub(crate) fn navigate(&mut self, page: &'static str, cx: &mut Context<Self>) {
+        self.page = page;
+        self.show_catalog = false;
+        cx.notify();
+    }
+
     pub fn new(model: Entity<SettingsModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = load_settings();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search providers…"));
@@ -151,7 +158,7 @@ impl AiSection {
         let mut this = Self {
             model, settings, open: None, keys: HashMap::new(), drafts: HashMap::new(),
             base_urls: HashMap::new(), provider_subs: HashMap::new(),
-            query, _query_sub, show_catalog: false,
+            query, _query_sub, page: "", show_catalog: false,
             catalog_columns: std::rc::Rc::new(std::cell::Cell::new(1)),
         };
         for id in PINNED.iter().copied().chain(["exa"]) {
@@ -508,41 +515,20 @@ impl Render for AiSection {
         let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
         let slash = self.model.read(cx).bool("slashAiTrigger");
         let m = self.model.clone();
-        let mut accordions = div().flex().flex_col().border_t_1().border_color(t.border);
-        for id in PINNED {
-            if providers.contains_key(*id) {
-                accordions = accordions.child(self.provider_item(id, cx));
-            }
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div().flex().flex_col().gap_2()
-                            .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Database permissions"))
-                            .child(rexa_ui::ai_access::choices(
-                                s["permissionMode"].as_str().unwrap_or("schema_with_data"),
-                                &t,
-                                move |value, _, cx| t1.update(cx, |a, cx| {
-                                    let mut n = a.settings.clone();
-                                    n["permissionMode"] = Value::from(value);
-                                    a.update_settings(n, cx);
-                                }),
-                            )),
-                    )
+
+        let back = || Button::new("ai-home").ghost().pill().size(ButtonSize::Sm)
+            .icon(IconName::ArrowLeft).label("AI assistant")
+            .on_click(cx.listener(|this, _, _, cx| this.navigate("", cx)));
+        let detail = div().flex().flex_col().gap_4().child(div().flex().child(back()));
+        match self.page {
+            "ai-models" => return detail
                     .child(
                         self.card(cx)
                             .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Default model"))
                             .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child("Choose the provider and model for quick actions like AI filters."))
                             .child(
                                 div()
-                                    .mt_2()
+                                    .mt_2().flex_wrap()
                                     .flex()
                                     .gap_2()
                                     .child(
@@ -573,6 +559,11 @@ impl Render for AiSection {
                                     ),
                             ),
                     )
+
+                .when(usable_list.is_empty(), |d| d.child(Button::new("ai-connect").outline().pill()
+                    .label("Set up a model provider").on_click(cx.listener(|this, _, _, cx| this.navigate("ai-providers", cx)))))
+                .into_any_element(),
+            "ai-search" => return detail
                     .child(
                         self.card(cx)
                             .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Web search"))
@@ -581,16 +572,62 @@ impl Render for AiSection {
                             ))
                             .child(div().mt_2().child(PasswordInput::new("ai-key-exa", &self.keys["exa"]))),
                     )
+                .into_any_element(),
+            "ai-providers" => {
+        let mut accordions = div().flex().flex_col().border_t_1().border_color(t.border);
+        for id in PINNED {
+            if providers.contains_key(*id) {
+                accordions = accordions.child(self.provider_item(id, cx));
+            }
+        }
+                return detail
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Model providers"))
-                            .child(Button::new("ai-configure").outline().size(ButtonSize::Sm).label("Configure providers").icon_end(IconName::ArrowRight).on_click(cx.listener(|this, _, _, cx| {
+                            .child(Button::new("ai-configure").outline().pill().size(ButtonSize::Sm).label("All providers").icon_end(IconName::ArrowRight).on_click(cx.listener(|this, _, _, cx| {
                                 this.show_catalog = true;
                                 cx.notify();
                             }))),
                     )
-                    .child(accordions),
-            )
+                    .child(accordions).into_any_element();
+            }
+            _ => {}
+        }
+        let mut links = div().flex().gap_3();
+        for (id, label, caption, art) in [
+            ("ai-models", "Default model", "Provider and model for quick actions", include_str!("../../../assets/ui/settings-model.svg")),
+            ("ai-search", "Web search", "Daily allowance and Exa API key", include_str!("../../../assets/ui/settings-search.svg")),
+            ("ai-providers", "Model providers", "API keys, endpoints and models", include_str!("../../../assets/ui/settings-providers.svg")),
+        ] {
+            links = links.child(div().id(id).flex_1().min_w_0().flex().flex_col().p_3().gap_2()
+                .tw_rounded_xl().border_1().border_color(t.border).cursor_pointer()
+                .hover(|s| s.bg(t.muted).border_color(t.primary))
+                .on_click(cx.listener(move |this, _, _, cx| this.navigate(id, cx)))
+                .child(div().w_full().tw_rounded_lg().bg(rexa_ui::with_alpha(t.muted, 0.35))
+                    .child(crate::artwork::illustration(art, cx)))
+                .child(div().flex().items_center().justify_between().tw_text_sm().font_weight(FontWeight::SEMIBOLD)
+                    .child(label).child(Icon::new(IconName::ArrowRight).size_4().text_color(t.muted_foreground)))
+                .child(div().tw_text_xs().text_color(t.muted_foreground).child(caption)));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(crate::rows::section_title("AI assistant"))
+            .child(links)
+                    .child(
+                        div().flex().flex_col().gap_2()
+                            .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Database permissions"))
+                            .child(rexa_ui::ai_access::choices(
+                                s["permissionMode"].as_str().unwrap_or("schema_with_data"),
+                                &t,
+                                move |value, _, cx| t1.update(cx, |a, cx| {
+                                    let mut n = a.settings.clone();
+                                    n["permissionMode"] = Value::from(value);
+                                    a.update_settings(n, cx);
+                                }),
+                            )),
+                    )
             .child(
                 div()
                     .flex()

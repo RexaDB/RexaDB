@@ -6,7 +6,7 @@
 use crate::rows::{group_title, model_select, model_switch, setting_row, title_block};
 use crate::view::SettingsView;
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString, Window};
-use gpui_component::Icon;
+
 use rexa_ui::{tw, with_alpha, ActiveTokens, Button, ButtonSize, IconName, Switch, Tw};
 use serde_json::Value;
 
@@ -36,29 +36,15 @@ pub fn render_advanced(view: &mut SettingsView, _window: &mut Window, cx: &mut C
     };
     let (m_d, m_a) = (model.clone(), model.clone());
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(crate::rows::section_title("Advanced"))
-                .child(div().tw_text_xs().text_color(t.muted_foreground).child("Configure advanced behavior and appearance of the application.")),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
+    let page = div().flex().flex_col().gap_4();
+    match view.section {
+        "appearance" => page
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_4()
-                        .child(group_title("Interface Polish"))
+                        .child(group_title("Window and tabs"))
                         .child(switch("tab-indicator", "showTabIndicator", "Show Tab Indicator", "Display the primary color line above the active editor tab.", cx))
                         .child(window_actions)
                         .child(switch(
@@ -69,21 +55,23 @@ pub fn render_advanced(view: &mut SettingsView, _window: &mut Window, cx: &mut C
                             cx,
                         )),
                 )
+            .into_any_element(),
+        "grid" => page
                 .child(
-                    group("Data Grid - Visual Overhaul")
-                        .child(switch("glass-headers", "glassmorphicHeaders", "Glassmorphic Sticky Headers", "Translucent, blurred backdrop for grid headers.", cx))
-                        .child(switch("grid-animations", "gridAnimations", "Micro-Animations", "Subtle transition effects on row hover.", cx))
-                        .child(switch("sleek-selection", "sleekSelection", "Sleek Selection States", "Subtle box-shadow glow for selected cells and rows.", cx)),
+                    group("Headers and selection")
+                        .child(switch("glass-headers", "glassmorphicHeaders", "Translucent headers", "Translucent, blurred backdrop for grid headers.", cx))
+                        .child(switch("grid-animations", "gridAnimations", "Row hover animation", "Subtle transition effects on row hover.", cx))
+                        .child(switch("sleek-selection", "sleekSelection", "Highlight selected cells", "Subtle box-shadow glow for selected cells and rows.", cx)),
                 )
                 .child(
-                    group("Data Grid - Smart Cell Visualizations")
-                        .child(switch("colorized-pills", "colorizedPills", "Colorized Pills", "Render Booleans and Enums as elegant, colored pills.", cx))
+                    group("Cell formatting")
+                        .child(switch("colorized-pills", "colorizedPills", "Color boolean and enum values", "Render Booleans and Enums as elegant, colored pills.", cx))
                         .child(switch("relative-dates", "relativeDates", "Relative Dates", "Format dates into a more readable relative format.", cx))
                         .child(switch("json-inspector", "richJsonInspector", "Rich JSON Inspector", "Formatted mini-pill for JSON objects with tooltip.", cx))
                         .child(switch("data-bars", "dataBars", "Data Bars", "Inline background progress bar for numeric columns.", cx)),
                 )
                 .child(
-                    group("Data Grid - Empty States & Loading Polish")
+                    group("Loading")
                         .child(switch("skeleton-loaders", "skeletonLoaders", "Skeleton Loaders", "Animated skeleton rows during data loading.", cx))
                         .child(switch(
                             "fast-table-loading",
@@ -93,6 +81,8 @@ pub fn render_advanced(view: &mut SettingsView, _window: &mut Window, cx: &mut C
                             cx,
                         )),
                 )
+            .into_any_element(),
+        "general" => page
                 .child(group("Schema Explorer").child(switch(
                     "schema-explorer",
                     "schemaExplorer",
@@ -148,9 +138,20 @@ pub fn render_advanced(view: &mut SettingsView, _window: &mut Window, cx: &mut C
                             "Show a confirmation dialog when clicking outside a form sheet with unsaved changes.",
                             cx,
                         )),
-                ),
-        )
-        .child(div().mt_8().child(group_title("System Configuration")))
+                )
+            .into_any_element(),
+        "commands" => render_command_menu(view, cx).into_any_element(),
+        "updates" => page.child(crate::rows::section_title("App updates"))
+        .child(setting_row(
+            "Check for Updates Automatically",
+            "Ask GitHub for the latest release when the app starts. When off, RexaDB only checks when you press Check for Updates.",
+            Switch::new("switch-auto-updates").checked(auto_checks).on_change(move |v, _, cx| m_a.update(cx, |m, cx| m.set_auto_update_checks(v, cx))),
+            view.hl("auto-update-checks"),
+            cx,
+        ))
+        .child(render_updates(auto_checks, view.hl("app-updates"), cx))
+            .into_any_element(),
+        _ => page.child(crate::rows::section_title("Advanced"))
         .child(
             // SqlEditorEngineSetting
             div()
@@ -177,17 +178,9 @@ pub fn render_advanced(view: &mut SettingsView, _window: &mut Window, cx: &mut C
             view.hl("send-diagnostics"),
             cx,
         ))
-        .child(setting_row(
-            "Check for Updates Automatically",
-            "Ask GitHub for the latest release when the app starts. When off, RexaDB only checks when you press Check for Updates.",
-            Switch::new("switch-auto-updates").checked(auto_checks).on_change(move |v, _, cx| m_a.update(cx, |m, cx| m.set_auto_update_checks(v, cx))),
-            view.hl("auto-update-checks"),
-            cx,
-        ))
-        .child(render_updates(auto_checks, view.hl("app-updates"), cx))
-        .child(render_command_menu(view, cx))
         .child(div().mt_8().child(crate::danger::render_danger_zone(view.hl("danger-zone-reset"), cx)))
         .into_any_element()
+    }
 }
 
 /// `h-7 rounded-lg border border-border bg-secondary/40 px-2.5 text-xs font-medium` buttons.
@@ -199,7 +192,7 @@ fn update_button(id: &'static str, label: String, disabled: bool, primary: bool,
         .h_7()
         .flex()
         .items_center()
-        .tw_rounded_lg()
+        .rounded_full()
         .px(px(10.))
         .tw_text_xs()
         .font_weight(FontWeight::MEDIUM)
@@ -221,13 +214,19 @@ fn render_updates(auto_checks: bool, highlight: bool, cx: &mut Context<SettingsV
         if u.current_version.is_empty() { "Unknown".to_string() } else { u.current_version.clone() },
         u.latest_version.as_ref().map(|l| format!(" \u{2022} Latest: {l}")).unwrap_or_default()
     );
-    let check = update_button("check-updates", if u.checking { "Checking...".into() } else { "Check for Updates".into() }, u.checking || u.downloading, false, cx)
-        .when(!u.checking && !u.downloading, |d| {
-            d.on_click(|_, _, cx| {
-                rexa_ui::toast::success("Checking for updates...", cx);
-                crate::update::check_for_updates(cx);
-            })
-        });
+    let check = update_button(
+        "check-updates",
+        if u.checking { "Checking...".into() } else { "Check for Updates".into() },
+        u.checking || u.downloading,
+        false,
+        cx,
+    )
+    .when(!u.checking && !u.downloading, |d| {
+        d.on_click(|_, _, cx| {
+            rexa_ui::toast::success("Checking for updates...", cx);
+            crate::update::check_for_updates(cx);
+        })
+    });
     let download_label = if u.downloading {
         format!("Downloading{}", u.progress_percent.map(|p| format!(" {p}%")).unwrap_or_else(|| "...".into()))
     } else if u.update_downloaded {
@@ -236,9 +235,8 @@ fn render_updates(auto_checks: bool, highlight: bool, cx: &mut Context<SettingsV
         "Download Update".into()
     };
     let can_download = u.update_available && !u.downloading && !u.update_downloaded;
-    let download = update_button("download-update", download_label, !can_download, false, cx).when(can_download, |d| {
-        d.on_click(|_, _, cx| crate::update::download_update(cx))
-    });
+    let download = update_button("download-update", download_label, !can_download, false, cx)
+        .when(can_download, |d| d.on_click(|_, _, cx| crate::update::download_update(cx)));
     let install = update_button("install-update", "Install and Restart".into(), !u.update_downloaded, true, cx)
         .when(u.update_downloaded, |d| d.on_click(|_, _, cx| crate::update::install_update(cx)));
     div()
@@ -246,126 +244,85 @@ fn render_updates(auto_checks: bool, highlight: bool, cx: &mut Context<SettingsV
         .flex_col()
         .gap(px(10.))
         .when(highlight, |d| d.tw_rounded_lg().border_2().border_color(with_alpha(t.primary, 0.5)))
-        .child(title_block("App Updates", version_line, None, cx))
-        .child(div().flex().flex_wrap().items_center().gap(px(6.)).child(check).child(download).child(install))
+        .child(title_block("Release status", version_line, None, cx))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(check)
+                .when(u.update_available && !u.update_downloaded, |d| d.child(download))
+                .when(u.update_downloaded, |d| d.child(install)),
+        )
         .when(!u.enabled && auto_checks, |d| {
             d.child(div().tw_text_xs().text_color(t.muted_foreground).child("Automatic updates are not configured for this build."))
         })
         .when_some(u.error.clone(), |d, e| d.child(div().tw_text_xs().text_color(tw("red-500")).child(e)))
 }
 
-/// Command Menu Customization: drag to reorder, eye toggles visibility.
-fn render_command_menu(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> impl IntoElement {
+/// Reorder normalized groups and toggle their visibility.
+
+fn render_command_menu(view: &SettingsView, cx: &mut Context<SettingsView>) -> gpui::Div {
     let t = cx.tokens().clone();
-    let sections: Vec<Value> = view.model.read(cx).value("commandMenuSections").as_array().cloned().unwrap_or_default();
-    let mut list = div().flex().flex_col().gap(px(6.)).border_t_1().border_color(t.border).pt_3();
-    let secondary = t.var_or("--secondary", t.muted);
+    let model = view.model.clone();
+    let sections = model.read(cx).value("commandMenuSections");
+    let sections = sections.as_array().unwrap();
+    let mut page = div().flex().flex_col().gap_2().child(crate::rows::section_title("Command menu")).child(
+        div()
+            .tw_text_xs()
+            .text_color(t.muted_foreground)
+            .child("Choose which groups appear in the command menu and set their order. Empty groups stay hidden."),
+    );
     for (index, section) in sections.iter().enumerate() {
-        let id = section.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-        let name = section.get("name").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
-        let visible = section.get("isVisible").and_then(|v| v.as_bool()).unwrap_or(true);
-        let dragged = view.command_drag == Some(index);
-        let m = view.model.clone();
-        let id_toggle = id.clone();
-        list = list.child(
-            div()
-                .id(SharedString::from(format!("cmd-section-{id}")))
-                .group("cmd-section")
-                .flex()
-                .items_center()
-                .justify_between()
-                .tw_rounded_lg()
-                .border_1()
-                .p(px(10.))
-                .when(dragged, |d| d.bg(with_alpha(tw("blue-500"), 0.1)).border_color(with_alpha(tw("blue-500"), 0.5)).shadow_lg())
-                .when(!dragged && !visible, |d| d.bg(with_alpha(secondary, 0.1)).border_color(with_alpha(t.border, 0.4)).opacity(0.6))
-                .when(!dragged && visible, |d| d.bg(with_alpha(secondary, 0.3)).border_color(t.border).hover(|s| s.bg(with_alpha(secondary, 0.5))))
-                // Live reordering (handleDragOver): moving over another row swaps into its slot.
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                    this.command_drag = Some(index);
-                    cx.notify();
-                }))
-                .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
-                    if e.pressed_button != Some(gpui::MouseButton::Left) {
-                        return;
-                    }
-                    if let Some(from) = this.command_drag.filter(|f| *f != index) {
-                        this.model.update(cx, |m, cx| {
-                            let mut list = m.value("commandMenuSections").as_array().cloned().unwrap_or_default();
-                            if from < list.len() && index < list.len() {
-                                let moved = list.remove(from);
-                                list.insert(index, moved);
-                                m.set("commandMenuSections", Value::Array(list), cx);
+        let visible = section["isVisible"].as_bool().unwrap_or(true);
+        let move_button = |up: bool| {
+            let model = model.clone();
+            let target = if up { index.checked_sub(1) } else { (index + 1 < sections.len()).then_some(index + 1) };
+            Button::new(SharedString::from(format!("move-{index}-{up}")))
+                .ghost()
+                .size(ButtonSize::Sm)
+                .icon(if up { IconName::ArrowUp } else { IconName::ArrowDown })
+                .disabled(target.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(target) = target {
+                        model.update(cx, |m, cx| {
+                            let mut list = m.value("commandMenuSections");
+                            if let Some(items) = list.as_array_mut() {
+                                items.swap(index, target);
+                                m.set("commandMenuSections", list, cx);
                             }
                         });
-                        this.command_drag = Some(index);
-                        cx.notify();
                     }
-                }))
-                .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.command_drag = None;
-                    cx.notify();
-                }))
+                })
+        };
+        let toggle = model.clone();
+        page = page.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_2()
+                .border_b_1()
+                .border_color(t.border)
+                .child(div().tw_text_xs().text_color(t.muted_foreground).child(format!("{:02}", index + 1)))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(Icon::new(IconName::GripVertical).size_4().text_color(if dragged { tw("blue-500") } else { with_alpha(t.muted_foreground, 0.3) }))
-                        .child(
-                            div()
-                                .tw_text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if dragged { tw("blue-500") } else if visible { t.foreground } else { t.muted_foreground })
-                                .when(!visible && !dragged, |d| d.line_through())
-                                .child(name),
-                        ),
+                        .flex_1()
+                        .tw_text_sm()
+                        .when(!visible, |d| d.text_color(t.muted_foreground))
+                        .child(section["name"].as_str().unwrap_or_default().to_owned()),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("cmd-eye-{id}")))
-                        .p_1()
-                        .rounded(px(4.))
-                        .hover(|s| s.bg(t.muted))
-                        .cursor_pointer()
-                        .text_color(if visible { with_alpha(t.foreground, 0.7) } else { t.muted_foreground })
-                        .on_click(move |_, _, cx| {
-                            m.update(cx, |m, cx| {
-                                let mut list = m.value("commandMenuSections").as_array().cloned().unwrap_or_default();
-                                for s in list.iter_mut() {
-                                    if s.get("id").and_then(|v| v.as_str()) == Some(id_toggle.as_str()) {
-                                        let v = s.get("isVisible").and_then(|v| v.as_bool()).unwrap_or(true);
-                                        s["isVisible"] = Value::Bool(!v);
-                                    }
-                                }
-                                m.set("commandMenuSections", Value::Array(list), cx);
-                            })
-                        })
-                        .child(Icon::new(IconName::Eye).size_4().when(!visible, |i| i.opacity(0.5))),
-                ),
+                .child(move_button(true))
+                .child(move_button(false))
+                .child(Switch::new(SharedString::from(format!("cmd-visible-{index}"))).checked(visible).on_change(move |value, _, cx| {
+                    toggle.update(cx, |m, cx| {
+                        let mut list = m.value("commandMenuSections");
+                        list[index]["isVisible"] = Value::Bool(value);
+                        m.set("commandMenuSections", list, cx);
+                    })
+                })),
         );
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .mt_8()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .when(view.hl("command-menu"), |d| d.tw_rounded_lg().border_2().border_color(with_alpha(t.primary, 0.5)))
-                .child(group_title("Command Menu Customization"))
-                .child(
-                    div()
-                        .tw_text_xs()
-                        .text_color(t.muted_foreground)
-                        .child("Drag to reorder or click the eye icon to show/hide sections in the command menu (\u{2318}K)."),
-                ),
-        )
-        .child(list)
+    page
 }
-
-#[allow(unused)]
-fn _b(_: Button, _: ButtonSize) {}

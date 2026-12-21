@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
+  <rect x="1" y="1" width="198" height="118" rx="9" fill="#111111" stroke="#333333" stroke-width="2"/>
+  <path fill="#222222" d="M2 10Q2 2 10 2H190Q198 2 198 10V19H52V118H10Q2 118 2 110Z"/>
+  <g fill="#555555" opacity=".44"><circle cx="11" cy="10" r="2.4"/><circle cx="19" cy="10" r="2.4"/><circle cx="27" cy="10" r="2.4"/></g>
+  <path stroke="#333333" fill="none" d="M2 19H198M52 19V118M53 41H198M53 56H198M53 71H198M53 86H198M53 101H198M77 41V117M140 41V117"/>
+  <g fill="#444444"><rect x="7" y="40" width="40" height="12" rx="3" opacity=".28"/><rect x="59" y="17" width="47" height="2"/><rect x="168" y="25" width="23" height="10" rx="4"/><path d="M53 71H198V86H53Z" opacity=".15"/></g>
+  <g stroke="#555555" stroke-linecap="round" stroke-width="3" opacity=".65">
+    <path d="M62 10H91M11 29H37M19 46H39M19 60H34M19 74H41M19 88H31"/>
+    <path d="M62 30H103M61 49H67M85 49H121M149 49H174"/>
+    <path opacity=".58" d="M62 64H65M62 79H65M62 94H65M62 109H65M85 64H107M85 79H124M85 94H116M85 109H102M149 64H169M149 79H181M149 94H174M149 109H179"/>
+  </g>
+  <path stroke="#555555" opacity=".65" fill="none" d="M10 44h5v5h-5zM10 58h5v5h-5zM10 72h5v5h-5zM10 86h5v5h-5z"/>
+</svg>

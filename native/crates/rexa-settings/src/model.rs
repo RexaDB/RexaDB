@@ -19,6 +19,7 @@ pub const DEFAULT_DARK_THEME_ID: &str = "rexadb-dark";
 const COMMAND_MENU_SECTIONS: &[(&str, &str)] = &[
     ("create", "Create"),
     ("navigation", "Navigation"),
+    ("data-tools", "Data Tools"),
     ("connections", "Connections"),
     ("tables", "Tables"),
     ("functions", "Functions"),
@@ -424,6 +425,7 @@ mod tests {
         assert_eq!(restored[0]["isVisible"], false);
         assert_eq!(restored[1]["id"], "navigation");
         assert_eq!(restored[2]["id"], "create");
+        assert!(restored.iter().any(|s| s["id"] == "data-tools" && s["isVisible"] == true));
         assert_eq!(
             super::command_menu_sections(Some(&serde_json::json!([]))),
             super::command_menu_sections(None)

@@ -11,6 +11,7 @@
 //!   studio tabs: `TabSpec::Settings { section }`.
 
 pub mod advanced;
+mod artwork;
 pub mod ai;
 pub mod app_icon;
 pub mod cloud_auth;

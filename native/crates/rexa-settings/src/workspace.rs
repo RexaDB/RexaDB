@@ -579,7 +579,13 @@ impl WorkspaceSection {
             .gap_3()
             .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.muted_foreground).child("Your workspaces"))
             .child(if saved.is_empty() {
-                div().tw_text_xs().text_color(with_alpha(t.muted_foreground, 0.5)).child("No workspaces saved yet.").into_any_element()
+                div().flex().flex_col().items_center().py_12().gap_3().border_1().border_color(t.border).tw_rounded_xl()
+                    .child(gpui::svg().path("ui/settings-workspace.svg").w(px(180.)).h(px(108.)).text_color(t.primary))
+                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("No saved workspaces"))
+                    .child(div().tw_text_xs().text_color(t.muted_foreground).child("Join with an invite or sign in to your Studio account."))
+                    .child(Button::new("ws-join").pill().size(ButtonSize::Sm).label("Connect workspace")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_add_page(true, cx))))
+                    .into_any_element()
             } else {
                 grid.into_any_element()
             })

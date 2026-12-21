@@ -421,11 +421,11 @@ impl Render for McpSection {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .child(group_title("Server"))
+                    .gap_4().p_4().border_1().border_color(t.border).tw_rounded_xl()
+                    .child(group_title(if enabled { "Server enabled" } else { "Server disabled" }))
                     .child(setting_row(
                         "Enable MCP server",
-                        "When off, all MCP tools refuse with a disabled error.",
+                        "Allow external AI clients to use the connections selected below.",
                         Switch::new("mcp-enabled").checked(enabled).on_change(move |v, _, cx| t1.update(cx, |s, cx| s.save_patch(json!({"enabled": v}), cx))),
                         false,
                         cx,
@@ -448,10 +448,10 @@ impl Render for McpSection {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_4().p_4().border_1().border_color(t.border).tw_rounded_xl()
                     .pt_4()
                     .child(div().flex().items_start().justify_between().gap_3().child(group_title("Permission mode")).child(
-                        Button::new("mcp-new-mode").outline().size(ButtonSize::Sm).label("New mode").on_click(move |_, w, cx| t3.update(cx, |s, cx| s.open_mode_dialog(None, w, cx))),
+                        Button::new("mcp-new-mode").outline().pill().size(ButtonSize::Sm).label("New mode").on_click(move |_, w, cx| t3.update(cx, |s, cx| s.open_mode_dialog(None, w, cx))),
                     ))
                     .child(setting_row(
                         "Active mode",
@@ -485,7 +485,7 @@ impl Render for McpSection {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_4().p_4().border_1().border_color(t.border).tw_rounded_xl()
                     .pt_4()
                     .child(
                         div()
@@ -497,7 +497,7 @@ impl Render for McpSection {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child(format!("Exposed connections ({}/{})", exposed.len(), self.connections.len())))
+                                    .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child(format!("Shared connections ({}/{})", exposed.len(), self.connections.len())))
                                     .child(div().tw_text_xs().text_color(t.muted_foreground).child("Only checked connections are visible to MCP clients.")),
                             )
                             .child({
@@ -505,11 +505,11 @@ impl Render for McpSection {
                                 div()
                                     .flex()
                                     .gap(px(6.))
-                                    .child(Button::new("mcp-all").outline().size(ButtonSize::Sm).label("All").on_click(move |_, _, cx| {
+                                    .child(Button::new("mcp-all").outline().pill().size(ButtonSize::Sm).label("All").on_click(move |_, _, cx| {
                                         let ids = all_ids.clone();
                                         ta.update(cx, |s, cx| s.save_patch(json!({"exposedConnectionIds": ids}), cx))
                                     }))
-                                    .child(Button::new("mcp-none").outline().size(ButtonSize::Sm).label("None").on_click(move |_, _, cx| {
+                                    .child(Button::new("mcp-none").outline().pill().size(ButtonSize::Sm).label("None").on_click(move |_, _, cx| {
                                         tn.update(cx, |s, cx| s.save_patch(json!({"exposedConnectionIds": []}), cx))
                                     }))
                             }),
@@ -521,7 +521,7 @@ impl Render for McpSection {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_4().p_4().border_1().border_color(t.border).tw_rounded_xl()
                     .pt_4()
                     .child(group_title("Client setup"))
                     .child(div().mt(px(-8.)).tw_text_xs().text_color(t.muted_foreground).child("Paths and data dir are filled in from the running sidecar, so these work from any working directory."))

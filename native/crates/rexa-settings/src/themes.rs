@@ -91,7 +91,7 @@ pub struct ThemesSection {
 
 impl ThemesSection {
     pub fn new(model: Entity<SettingsModel>, view: WeakEntity<SettingsView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search theme extensions from VS Code Marketplace..."));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search theme extensions from Open VSX..."));
         let subs = vec![cx.subscribe(&search, |this, s, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let q = s.read(cx).value().trim().to_string();
@@ -145,51 +145,21 @@ impl ThemesSection {
         let t = cx.tokens().clone();
         let url = format!("https://open-vsx.org/extension/{}/{}", ext.namespace, ext.name);
         let icon = format!("{OPEN_VSX_BASE}/{}/{}/{}/file/icon", ext.namespace, ext.name, ext.version);
-        div()
-            .px_2()
-            .py_3()
-            .border_b_1()
-            .border_color(with_alpha(t.studio_border, 0.4))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(div().size_10().flex_shrink_0().rounded(px(4.)).mt(px(2.)).bg(with_alpha(t.var_or("--secondary", t.muted), 0.3)).overflow_hidden().child(img(icon).size_full()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ext.display_name.clone()))
-                                    .when(ext.verified, |d| d.child(div().tw_text_10().px_1().py(px(2.)).rounded(px(4.)).bg(with_alpha(tw("blue-500"), 0.1)).text_color(tw("blue-500")).font_weight(FontWeight::MEDIUM).child("Verified"))),
-                            )
-                            .child(div().tw_text_xs().text_color(with_alpha(t.muted_foreground, 0.6)).child(ext.namespace.clone()))
-                            .child(div().mt(px(2.)).tw_text_xs().text_color(with_alpha(t.muted_foreground, 0.8)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ext.description.clone()))
-                            .child(
-                                div()
-                                    .mt_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(if ext.rating > 0. {
-                                        div().tw_text_xs().flex().gap_1().child(div().text_color(tw("yellow-500")).child(stars(ext.rating))).child(div().text_color(with_alpha(t.muted_foreground, 0.4)).child(format!("({})", ext.reviews)))
-                                    } else {
-                                        div().tw_text_10().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(with_alpha(tw("orange-500"), 0.1)).text_color(tw("orange-500")).font_weight(FontWeight::MEDIUM).child("New")
-                                    })
-                                    .child(div().tw_text_xs().text_color(with_alpha(t.muted_foreground, 0.4)).child(format!("{} installs", format_downloads(ext.downloads))))
-                                    .child(div().ml_auto().child(
-                                        Button::new(SharedString::from(format!("browse-{}-{}", ext.namespace, ext.name))).size(ButtonSize::Xs).icon(IconName::Palette).label("Browse").on_click(move |_, _, cx| cx.open_url(&url)),
-                                    )),
-                            ),
-                    ),
-            )
+        div().id(SharedString::from(format!("ext-{}-{}",ext.namespace,ext.name)))
+            .flex_1().min_w_0().flex().flex_col().gap_2().p_3().border_1().border_color(t.border)
+            .tw_rounded_xl().cursor_pointer().hover(|s| s.bg(t.muted).border_color(t.primary))
+            .on_click(move |_, _, cx| cx.open_url(&url))
+            .child(div().flex().items_center().gap_2()
+                .child(img(icon).size_10().flex_shrink_0())
+                .child(div().flex_1().min_w_0()
+                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ext.display_name.clone()))
+                    .child(div().tw_text_xs().text_color(t.muted_foreground).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ext.namespace.clone())))
+                .child(Icon::new(IconName::ArrowRight).size_4().text_color(t.muted_foreground)))
+            .child(div().tw_text_xs().text_color(t.muted_foreground).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ext.description.clone()))
+            .child(div().flex().gap_2().tw_text_xs().text_color(t.muted_foreground)
+                .child(format!("{} installs", format_downloads(ext.downloads)))
+                .when(ext.reviews > 0, |d| d.child(stars(ext.rating)))
+                .when(ext.verified, |d| d.child(div().text_color(t.primary).child("Verified"))))
     }
 }
 
@@ -199,7 +169,7 @@ impl Render for ThemesSection {
         let view = self.view.clone();
         let (v1, v2) = (view.clone(), view);
         let model = self.model.clone();
-        let mut list = div().flex().flex_col().mt_2();
+        let mut list = div().flex().flex_col().mt_2().gap_2().p_2();
         if let Some(e) = &self.error {
             list = list.child(div().px_3().py_2().mx_1().tw_rounded_md().tw_text_xs().text_color(tw("red-500")).bg(with_alpha(tw("red-500"), 0.05)).child(e.clone()));
         }
@@ -216,15 +186,33 @@ impl Render for ThemesSection {
                     .child(div().tw_text_xs().child(if self.loading { "Loading themes..." } else { "No themes found" })),
             );
         }
-        for ext in &self.extensions {
-            list = list.child(self.render_ext(ext, cx));
+        for pair in self.extensions.chunks(2) {
+            list = list.child(div().flex().gap_3().children(pair.iter().map(|ext| self.render_ext(ext, cx)))
+                .when(pair.len() == 1, |d| d.child(div().flex_1())));
+        }
+        let mut gallery = div().flex().gap_3();
+        for (id, name) in crate::model::builtin_app_themes() {
+            let selected = model.read(cx).app_theme_id == id;
+            let m = model.clone();
+            let preview = crate::artwork::preview(&id, cx);
+            let palette = rexa_ui::theme::load(Some(&id), None);
+            gallery = gallery.child(div().id(SharedString::from(format!("theme-{id}")))
+                .flex_1().min_w_0().p_1().border_1().tw_rounded_xl().cursor_pointer()
+                .border_color(if selected { t.primary } else { t.border })
+                .hover(|s| s.border_color(t.primary))
+                .on_click(move |_, _, cx| m.update(cx, |m, cx| m.set_app_theme(&id, cx)))
+                .child(preview)
+                .child(div().flex().p_2().items_center().justify_between().tw_text_xs().font_weight(FontWeight::SEMIBOLD)
+                    .child(name).when(selected, |d| d.child(Icon::new(IconName::Check).size_4().text_color(t.primary))))
+                .child(div().flex().px_2().pb_2().gap_1().children(
+                    [palette.sidebar,palette.muted,palette.primary,palette.foreground].map(|color| div().flex_1().h_2().rounded_full().bg(color)))));
         }
         if (self.extensions.len() as u64) < self.total {
             let remaining = self.total - self.extensions.len() as u64;
             list = list.child(
                 div().px_2().pt_2().pb_1().child(
                     Button::new("themes-more")
-                        .outline()
+                        .outline().pill()
                         .size(ButtonSize::Sm)
                         .w_full()
                         .disabled(self.loading)
@@ -246,11 +234,11 @@ impl Render for ThemesSection {
                     .items_start()
                     .justify_between()
                     .gap_4()
-                    .child(div().child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Themes")).child(div().tw_text_xs().text_color(t.muted_foreground).child("Browse and install themes from the VS Code Marketplace.")))
+                    .child(div().child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Theme library")).child(div().tw_text_xs().text_color(t.muted_foreground).child("Browse themes on Open VSX or create a custom theme.")))
                     .child(
                         DropdownMenu::new("themes-add")
                             .align(Align::End)
-                            .trigger(Button::new("themes-add-btn").outline().icon(IconName::Plus).label("Add Theme"))
+                            .trigger(Button::new("themes-add-btn").outline().pill().icon(IconName::Plus).label("Add Theme"))
                             .menu(move |m, _, _| {
                                 let (v1, v2, model) = (v1.clone(), v2.clone(), model.clone());
                                 m.w(208.)
@@ -264,36 +252,11 @@ impl Render for ThemesSection {
                             }),
                     ),
             )
-            .child(
-                div()
-                    .tw_rounded_lg()
-                    .border_1()
-                    .border_color(t.studio_border)
-                    .overflow_hidden()
-                    .bg(t.popover)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(with_alpha(t.studio_border, 0.4))
-                            .bg(with_alpha(t.muted, 0.2))
-                            .child(Icon::new(IconName::Palette).size_4().text_color(t.muted_foreground))
-                            .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).child("VS Code Marketplace")),
-                    )
-                    .child(
-                        div()
-                            .id("themes-market")
-                            .p_3()
-                            .max_h(px(500.))
-                            .overflow_y_scroll()
-                            .child(TextInput::new(&self.search).prefix(Icon::new(IconName::Search).size(px(14.)).text_color(with_alpha(t.muted_foreground, 0.4))))
-                            .child(list),
-                    ),
-            )
+            .child(gallery)
+            .child(div().flex().flex_col().gap_2()
+                .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Explore Open VSX"))
+                .child(TextInput::new(&self.search).prefix(Icon::new(IconName::Search).size(px(14.)).text_color(t.muted_foreground)))
+                .child(list))
     }
 }
 
@@ -343,7 +306,7 @@ pub fn open_editor_theme_dialog(model: Entity<SettingsModel>, cx: &mut App) {
                                             .justify_between()
                                             .gap_3()
                                             .child(div().tw_text_xs().text_color(t.muted_foreground).child(fl2.read(cx).clone().map_or("Upload a .json theme file".to_string(), |f| format!("Loaded: {f}"))))
-                                            .child(Button::new("theme-file").outline().size(ButtonSize::Xs).label("Choose File").on_click(move |_, _, cx| {
+                                            .child(Button::new("theme-file").outline().pill().size(ButtonSize::Xs).label("Choose File").on_click(move |_, _, cx| {
                                                 let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
                                                 let (fl, js, nm) = (fl3.clone(), j3.clone(), n3.clone());
                                                 cx.spawn(async move |cx| {
@@ -376,7 +339,7 @@ pub fn open_editor_theme_dialog(model: Entity<SettingsModel>, cx: &mut App) {
                                     ),
                             ),
                     )
-                    .footer(Button::new("theme-cancel").outline().label("Cancel").on_click(|_, _, cx| close_top(cx)))
+                    .footer(Button::new("theme-cancel").outline().pill().label("Cancel").on_click(|_, _, cx| close_top(cx)))
                     .footer(Button::new("theme-add").label("Add Theme").on_click(move |_, _, cx| {
                         let json_text = j2.read(cx).value().to_string();
                         let name_in = n2.read(cx).value().trim().to_string();

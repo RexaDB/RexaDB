@@ -95,7 +95,7 @@ fn open_reset_dialog(window: &mut Window, cx: &mut App) {
                     .child(bullet("App icon"))
                     .child(bullet("Keybindings and AI provider settings (including API keys)"))
                     .child(bullet("Per-connection content: open tabs, dashboards, notes, snippets, folders, query history, and search index"))
-                    .child(bullet("Local caches in this browser"))
+                    .child(bullet("Local app caches"))
                     .child(bullet("Workspace connection (you will be signed out of it)")),
             )
             .child(
@@ -112,7 +112,7 @@ fn open_reset_dialog(window: &mut Window, cx: &mut App) {
                 Button::new("reset-go")
                     .destructive()
                     .size(ButtonSize::Sm)
-                    .label(if resetting { "Resetting\u{2026}" } else { "Reset Everything" })
+                    .label(if resetting { "Resetting\u{2026}" } else { "Reset local data" })
                     .disabled(!confirmed || resetting)
                     .on_click(move |_, _, cx| run_reset(state2.clone(), cx)),
             )
@@ -147,7 +147,7 @@ fn run_reset(state: Entity<DangerState>, cx: &mut App) {
     .detach();
 }
 
-/// The Danger Zone card.
+/// The Reset local data card.
 pub fn render_danger_zone(highlight: bool, cx: &App) -> impl IntoElement {
     let t = cx.tokens().clone();
     div()
@@ -166,7 +166,7 @@ pub fn render_danger_zone(highlight: bool, cx: &App) -> impl IntoElement {
                 .gap(px(10.))
                 .child(div().mt(px(2.)).child(Icon::new(IconName::TriangleAlert).size_4().text_color(t.destructive)))
                 .child(crate::rows::title_block(
-                    "Danger Zone",
+                    "Reset local data",
                     "Reset all preferences to factory defaults, wipe per-connection workspace content and local caches, and disconnect the workspace. Saved connections are kept.",
                     None,
                     cx,
@@ -174,10 +174,10 @@ pub fn render_danger_zone(highlight: bool, cx: &App) -> impl IntoElement {
         )
         .child(
             div().flex().justify_end().child(
-                Button::new("danger-reset")
+                Button::new("danger-reset").pill()
                     .destructive()
                     .size(ButtonSize::Sm)
-                    .label("Reset Everything\u{2026}")
+                    .label("Review reset\u{2026}")
                     .on_click(|_, w, cx| open_reset_dialog(w, cx)),
             ),
         )
