@@ -27,6 +27,7 @@ pub struct AiHub {
     pub chats: Vec<StoredChat>,
     pub active_chat_id: Option<String>,
     pub messages: Vec<StoredMessage>,
+    pub dashboards: Vec<(String, String)>,
     pub steps: Vec<String>,
     pub is_sending: bool,
     pub is_loading: bool,
@@ -86,6 +87,10 @@ fn history_text(m: &StoredMessage) -> String {
     m.content.clone()
 }
 
+fn dashboard_names(connection_id: i64) -> Vec<(String, String)> {
+    rexa_store::open_read_only().and_then(|store| store.dashboard_names(connection_id)).unwrap_or_default()
+}
+
 impl AiHub {
     fn new(session: Arc<Session>, cx: &mut Context<Self>) -> Self {
         let connection_id = session.connection.id;
@@ -100,6 +105,7 @@ impl AiHub {
             chats,
             active_chat_id: active,
             messages,
+            dashboards: dashboard_names(connection_id),
             steps: Vec::new(),
             is_sending: false,
             is_loading: false,
@@ -336,6 +342,7 @@ impl AiHub {
         let session = self.session.clone();
         let permission_mode = settings::permission_mode(&self.settings);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<AgentEvent>();
+        let refresh_dashboards = cfg.is_none() && permission_mode == "schema_with_data";
         let run: std::pin::Pin<Box<dyn Future<Output = anyhow::Result<String>>>> = if let Some(cfg) = cfg {
             let db = DbCtx {
                 driver: session.driver.clone(),
@@ -362,7 +369,17 @@ impl AiHub {
             self.local_cancel = Some(stop);
             let mut mode = crate::app_modes::plan_mode();
             mode.allow_sql_read = permission_mode == "schema_with_data";
+            if mode.allow_sql_read {
+                mode.kind = "custom".into();
+                mode.id = "studio-chat".into();
+                mode.label = "Ask AI".into();
+                mode.prompt_rules = "Use RexaDB tools only. You can run read-only SQL with run_sql. Never modify source data. When asked to create a dashboard, inspect the schema, verify the queries with run_sql, then call create_dashboard. Only report success after it returns saved=true. Do not write files.".into();
+                if let Some(modes) = &mut mode.maps_to_provider_mode {
+                    modes.insert("claude-code".into(), "default".into());
+                }
+            }
             let req = AgentsChatRequest {
+                studio_chat: true,
                 provider: local_provider.unwrap_or_default().to_string(),
                 model: Some(self.current_model.clone()).filter(|m| m != "default"),
                 mode: None,
@@ -418,6 +435,10 @@ impl AiHub {
             }
             let result = run.await;
             this.update(cx, |this, cx| {
+                if refresh_dashboards {
+                    this.dashboards = dashboard_names(this.connection_id);
+                    rexa_core::emit_studio(rexa_core::StudioEvent::DashboardsChanged { connection_id: this.connection_id }, cx);
+                }
                 this.is_sending = false;
                 this.last_elapsed = this.sending_since.take().map(|s| s.elapsed());
                 this.cancel = None;
@@ -529,14 +550,21 @@ async fn run_local_chat(
     let consume = async move {
         let mut text = String::new();
         let mut error = None;
+        let mut after_tool = false;
         while let Some(event) = incoming.next().await {
             let content = event.content.or(event.message).unwrap_or_default();
             match event.kind.as_str() {
                 "text_delta" | "assistant_delta" => {
+                    if after_tool && !text.is_empty() && !content.is_empty() {
+                        text.push_str("\n\n");
+                        let _ = tx.unbounded_send(AgentEvent::Delta("\n\n".into()));
+                    }
+                    after_tool = false;
                     text.push_str(&content);
                     let _ = tx.unbounded_send(AgentEvent::Delta(content));
                 }
                 "tool_start" => {
+                    after_tool = true;
                     let label = event.label.unwrap_or_else(|| format!("Using {}", event.tool.as_deref().unwrap_or("tool")));
                     let _ = tx.unbounded_send(AgentEvent::Step(label));
                 }

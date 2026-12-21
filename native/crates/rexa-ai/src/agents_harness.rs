@@ -570,6 +570,7 @@ impl AgentsHarness {
                 .and_then(Result::ok)
                 .unwrap_or_else(|| session.connection.connection_string.clone());
             let req = AgentsChatRequest {
+                studio_chat: false,
                 provider,
                 prompt,
                 history,

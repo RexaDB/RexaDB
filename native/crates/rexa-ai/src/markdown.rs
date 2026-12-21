@@ -85,7 +85,7 @@ pub fn parse_blocks(source: &str) -> Vec<Block> {
         }
         let mut para: Vec<&str> = Vec::new();
         while i < lines.len() && !lines[i].trim().is_empty() {
-            if !para.is_empty() && lines[i].trim().starts_with("```") {
+            if !para.is_empty() && (lines[i].trim().starts_with("```") || list_item(lines[i]).is_some()) {
                 break;
             }
             para.push(lines[i].trim());
@@ -311,6 +311,14 @@ pub fn parse_approval_block(code: &str) -> Option<(Vec<ApprovalQuestion>, bool)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_after_heading_without_blank_line() {
+        assert_eq!(parse_blocks("**Metrics**\n- Sessions\n- Tokens"), vec![
+            Block::Paragraph("**Metrics**".into()),
+            Block::List(vec!["Sessions".into(), "Tokens".into()]),
+        ]);
+    }
 
     #[test]
     fn blocks() {

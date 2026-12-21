@@ -430,6 +430,24 @@ impl Studio {
                 cx.notify();
             }
             StudioEvent::NotesChanged { .. } => {}
+            StudioEvent::OpenDashboard { connection_id, id } => {
+                if *connection_id == self.connection_id {
+                    self.lists.dashboards = crate::sidebar::SideLists::load(self.connection_id).dashboards;
+                    if let Some(item) = self.lists.dashboards.iter().find(|item| item.id == *id) {
+                        self.open_tab(StudioTab::new(format!("dashboard-{id}"), "dashboard", item.name.clone()), false, cx);
+                    } else {
+                        self.sidebar_view = Some("dashboard".into());
+                        self.sidebar_visible = true;
+                        cx.notify();
+                    }
+                }
+            }
+            StudioEvent::DashboardsChanged { connection_id } => {
+                if *connection_id == self.connection_id {
+                    self.lists.dashboards = crate::sidebar::SideLists::load(self.connection_id).dashboards;
+                    cx.notify();
+                }
+            }
             StudioEvent::WorkflowsChanged { connection_id } if *connection_id == self.connection_id => {
                 self.lists.workflows = crate::sidebar::SideLists::load(self.connection_id).workflows;
                 cx.notify();

@@ -49,6 +49,7 @@ struct Server {
     connection_name: Option<String>,
     allow_read: bool,
     allow_write: bool,
+    chat_connection: Option<i64>,
     ctx: Option<DbCtx>,
 }
 
@@ -64,6 +65,7 @@ impl Server {
             connection_name: std::env::var("REXADB_CONNECTION_NAME").ok().filter(|s| !s.is_empty()),
             allow_read: env_flag("REXADB_ALLOW_SQL_READ", true),
             allow_write: env_flag("REXADB_ALLOW_SQL_WRITE", false),
+            chat_connection: std::env::var("REXADB_CHAT_CONNECTION_ID").ok().and_then(|v| v.parse().ok()),
             ctx: None,
         })
     }
@@ -87,7 +89,23 @@ impl Server {
         Ok(ctx)
     }
 
+    fn dashboard_target(&self) -> Option<i64> {
+        self.chat_connection.filter(|_| self.allow_read && !self.allow_write)
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        let mut tools = tool_list();
+        if self.dashboard_target().is_some() {
+            tools.push(crate::chat_dashboard::tool());
+        }
+        tools
+    }
+
     async fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
+        if name == "create_dashboard" {
+            let Some(connection) = self.dashboard_target() else { bail!("Dashboard creation unavailable") };
+            return crate::chat_dashboard::create(connection, args);
+        }
         let ctx = self.ctx().await?;
         db_tools::execute_db_tool(name, &ctx, args).await
     }
@@ -110,10 +128,10 @@ async fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
             "serverInfo": {"name": "rexadb", "version": "1.0.0"},
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tool_list()})),
+        "tools/list" => Ok(json!({"tools": server.tools()})),
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-            if !tool_list().iter().any(|t| t["name"] == name) {
+            if !server.tools().iter().any(|t| t["name"] == name) {
                 Err((-32602, format!("Tool {name} not found")))
             } else {
                 let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
@@ -179,8 +197,12 @@ mod tests {
         assert_eq!(names.len(), 8);
         assert!(names.contains(&"run_sql".to_string()));
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let mut s = Server { connection_string: "x".into(), db_type: String::new(), connection_name: None, allow_read: true, allow_write: false, ctx: None };
+        let mut s = Server { connection_string: "x".into(), db_type: String::new(), connection_name: None, allow_read: true, allow_write: false, chat_connection: None, ctx: None };
         let r = rt.block_on(handle(&mut s, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))).unwrap();
         assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 8);
+        s.chat_connection = Some(42);
+        assert!(s.tools().iter().any(|t| t["name"] == "create_dashboard"));
+        s.allow_read = false;
+        assert!(s.dashboard_target().is_none());
     }
 }

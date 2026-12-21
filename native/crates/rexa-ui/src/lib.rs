@@ -4,6 +4,7 @@
 //! gpui-component directly, so the look stays consistent and fixable in one place.
 
 pub mod app_font;
+pub mod ai_access;
 pub mod assets;
 pub mod badge;
 pub mod button;

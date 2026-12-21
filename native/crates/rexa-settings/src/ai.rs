@@ -227,7 +227,7 @@ impl AiSection {
 
     fn card(&self, cx: &gpui::App) -> gpui::Div {
         let t = cx.tokens();
-        div().tw_rounded_lg().border_1().border_color(t.border).bg(t.card).p_4()
+        div().border_t_1().border_color(t.border).pt_4()
     }
 
     fn label(text: &'static str, cx: &gpui::App) -> impl IntoElement {
@@ -274,16 +274,10 @@ impl AiSection {
                 cx.notify();
             }))
             .child(Self::avatar(id, &label, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child(label))
-                    .child(div().tw_text_xs().text_color(t.muted_foreground).child(count)),
-            )
+            .child(div().flex_1().tw_text_sm().font_weight(FontWeight::MEDIUM).child(label))
+            .child(div().tw_text_xs().text_color(t.muted_foreground).child(count))
             .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size_4().text_color(t.muted_foreground));
-        div().tw_rounded_lg().border_1().border_color(t.border).bg(t.card).overflow_hidden()
+        div().border_b_1().border_color(t.border)
             .child(header)
             .children(open.then(|| self.provider_editor(id, false, cx)))
             .into_any_element()
@@ -510,13 +504,11 @@ impl Render for AiSection {
         let active_models = usable_list.iter().find(|(p, _)| *p == active_provider).map(|(_, m)| m.clone()).unwrap_or_default();
         let dm = s["defaultModel"].as_str().unwrap_or("").to_string();
         let active_model = if active_models.contains(&dm) { dm } else { String::new() };
-        let model_count: usize = providers.values().map(|c| c["models"].as_array().map_or(0, |a| a.len())).sum();
-        let provider_count = usable_list.len();
         let this = cx.entity();
         let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
         let slash = self.model.read(cx).bool("slashAiTrigger");
         let m = self.model.clone();
-        let mut accordions = div().flex().flex_col().gap_2();
+        let mut accordions = div().flex().flex_col().border_t_1().border_color(t.border);
         for id in PINNED {
             if providers.contains_key(*id) {
                 accordions = accordions.child(self.provider_item(id, cx));
@@ -532,39 +524,22 @@ impl Render for AiSection {
                     .flex_col()
                     .gap_4()
                     .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child(rexa_ui::tight("Models")))
-                                    .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child("Configure provider access and permissions.")),
-                            )
-                            .child(Button::new("ai-configure").outline().size(ButtonSize::Sm).label("Configure providers").icon_end(IconName::ArrowRight).on_click(cx.listener(|this, _, _, cx| {
-                                this.show_catalog = true;
-                                cx.notify();
-                            }))),
-                    )
-                    .child(self.card(cx).child(Self::label("Permissions", cx)).child(
-                        div().mt_2().child(
-                            Select::new("ai-permission")
-                                .w(px(220.))
-                                .placeholder("Select permission mode")
-                                .options([SelectOption::new("schema_only", "Schema only"), SelectOption::new("schema_with_data", "Schema with database data (read only)")])
-                                .value(Some(s["permissionMode"].as_str().unwrap_or("schema_with_data").to_string()))
-                                .on_change(move |v, _, cx| t1.update(cx, |a, cx| {
+                        div().flex().flex_col().gap_2()
+                            .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Database permissions"))
+                            .child(rexa_ui::ai_access::choices(
+                                s["permissionMode"].as_str().unwrap_or("schema_with_data"),
+                                &t,
+                                move |value, _, cx| t1.update(cx, |a, cx| {
                                     let mut n = a.settings.clone();
-                                    n["permissionMode"] = Value::from(v.to_string());
+                                    n["permissionMode"] = Value::from(value);
                                     a.update_settings(n, cx);
-                                })),
-                        ),
-                    ))
+                                }),
+                            )),
+                    )
                     .child(
                         self.card(cx)
-                            .child(Self::label("Default provider", cx))
-                            .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child("Used for one-shot agent actions like AI filter from search."))
+                            .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Default model"))
+                            .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child("Choose the provider and model for quick actions like AI filters."))
                             .child(
                                 div()
                                     .mt_2()
@@ -600,30 +575,28 @@ impl Render for AiSection {
                     )
                     .child(
                         self.card(cx)
-                            .child(Self::label("Web search (Exa)", cx))
+                            .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Web search"))
                             .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child(
-                                "Lets the agent search the live web. Works out of the box with a free daily quota \u{2014} add a key for unlimited, richer results ($20 signup credits + $10 free every month). Get a free key",
+                                "Use the daily allowance or add your own Exa API key.",
                             ))
                             .child(div().mt_2().child(PasswordInput::new("ai-key-exa", &self.keys["exa"]))),
                     )
-                    .child(accordions)
-                    .child(div().flex().justify_center().tw_text_xs().text_color(t.muted_foreground).child(format!(
-                        "{model_count} API model{} across {provider_count} API provider{}.",
-                        if model_count == 1 { "" } else { "s" },
-                        if provider_count == 1 { "" } else { "s" }
-                    ))),
+                    .child(
+                        div().flex().items_center().justify_between()
+                            .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Model providers"))
+                            .child(Button::new("ai-configure").outline().size(ButtonSize::Sm).label("Configure providers").icon_end(IconName::ArrowRight).on_click(cx.listener(|this, _, _, cx| {
+                                this.show_catalog = true;
+                                cx.notify();
+                            }))),
+                    )
+                    .child(accordions),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .tw_rounded_lg()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.card)
-                    .p_4()
-                    .child(crate::rows::title_block("Slash AI Trigger", "Type / in an empty editor to activate AI mode.", None, cx))
+                    .child(crate::rows::title_block("Slash AI trigger", "Type / in an empty editor to activate AI mode.", None, cx))
                     .child(Switch::new("slash-ai").checked(slash).on_change(move |v, _, cx| m.update(cx, |m, cx| m.set("slashAiTrigger", v, cx)))),
             )
             .into_any_element()

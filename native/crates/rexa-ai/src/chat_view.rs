@@ -328,65 +328,18 @@ impl AiChat {
         rexa_ui::open_dialog(cx, move |_, cx| {
             let t = cx.tokens().clone();
             let sel = draft.read(cx).0.clone();
-            let option = |value: &'static str, title: &'static str, desc: &'static str| {
-                let selected = sel == value;
-                let d = draft.clone();
-                div()
-                    .id(value)
-                    .flex()
-                    .w_full()
-                    .items_start()
-                    .gap_3()
-                    .tw_rounded_lg()
-                    .border_1()
-                    .border_color(t.border)
-                    .px_4()
-                    .py_3()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(with_alpha(t.muted, 0.3)))
-                    .hover(|s| s.bg(with_alpha(t.muted, 0.4)))
-                    .on_click(move |_, _, cx| d.update(cx, |d, cx| {
-                        d.0 = value.into();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
-                            .size_5()
-                            .tw_rounded_lg()
-                            .border_1()
-                            .border_color(if selected { t.primary } else { t.border })
-                            .when(selected, |d| d.bg(t.primary))
-                            .when(selected, |d| d.child(icon(IconName::Check, 12., t.var("--primary-foreground").unwrap_or(t.background)))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().whitespace_normal().tw_text_sm().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(title))
-                            .child(div().whitespace_normal().tw_text_xs().text_color(t.muted_foreground).child(desc)),
-                    )
-            };
+            let draft = draft.clone();
             let (d2, h2) = (draft.clone(), hub.clone());
             Dialog::new()
-                .max_w(460.)
-                .title("Permissions")
-                .description("Choose how much access the assistant has in this chat.")
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(option("schema_only", "Schema only", "The assistant can inspect tables, columns, and structure, but not read database rows."))
-                        .child(option("schema_with_data", "Schema with database data (read only)", "The assistant can inspect schema and read database data through read-only access.")),
-                )
+                .max_w(480.)
+                .title("Assistant permissions")
+                .description("Choose what the assistant can read from your database.")
+                .child(rexa_ui::ai_access::choices(&sel, &t, move |value, _, cx| {
+                    draft.update(cx, |d, cx| {
+                        d.0 = value.into();
+                        cx.notify();
+                    });
+                }))
                 .footer(
                     div()
                         .flex()
@@ -1001,7 +954,7 @@ impl AiChat {
 
     fn message_content(&mut self, msg_id: &str, content: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
-        let mut col = div().flex().flex_col().gap_3().tw_text_sm().line_height(px(28.)).text_color(t.foreground);
+        let mut col = div().flex().flex_col().gap_3().tw_text_sm().line_height(px(21.)).text_color(t.foreground);
         let next = std::cell::Cell::new(0u64);
         let order = || {
             let n = next.get();
@@ -1573,6 +1526,8 @@ impl Render for AiChat {
         let t = cx.tokens().clone();
         let hub = self.hub.read(cx);
         let messages = hub.messages.clone();
+        let connection_id = hub.connection_id;
+        let dashboards = hub.dashboards.clone();
         let sending = hub.is_sending;
         let pending = hub.pending_approval.clone();
         if hub.is_sending {
@@ -1600,6 +1555,21 @@ impl Render for AiChat {
                     ),
                 );
             } else if !m.content.is_empty() || m.meta_json.is_some() {
+                // Resolve saved names against this connection, including older chats.
+                if m.content.to_ascii_lowercase().contains("dashboard") {
+                    for (id, name) in &dashboards {
+                        if name.is_empty() || !m.content.contains(&format!("**{name}**")) {
+                            continue;
+                        }
+                        let id = id.clone();
+                        list = list.child(div().flex().child(
+                            Button::new(SharedString::from(format!("open-dashboard-{}-{id}", m.id)))
+                                .outline().label(format!("Open {name}")).icon_end(IconName::ArrowRight)
+                                .on_click(move |_, _, cx| rexa_core::emit_studio(
+                                    StudioEvent::OpenDashboard { connection_id, id: id.clone() }, cx)),
+                        ));
+                    }
+                }
                 let el = self.message_content(&m.id, &m.content, window, cx);
                 list = list.child(el);
             }

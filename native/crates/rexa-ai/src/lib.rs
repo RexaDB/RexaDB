@@ -47,6 +47,7 @@ pub mod mcp;
 pub mod settings;
 pub mod sql_ai;
 pub mod sql_guards;
+mod chat_dashboard;
 pub mod system_prompt;
 pub mod threads_view;
 pub mod web;

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 pub struct AgentsChatRequest {
+    pub studio_chat: bool,
     pub provider: String,
     pub prompt: String,
     /// Last 20 user/assistant turns.
@@ -217,7 +218,12 @@ pub async fn stream_agents_chat(req: AgentsChatRequest, tx: UnboundedSender<Agen
         return Ok(());
     }
 
-    let mcp = (!req.connection_string.is_empty()).then(|| build_rexa_mcp_server_config(&req.connection_string, &req.db_type, Some(&req.connection_name), &mode));
+    let mut mcp = (!req.connection_string.is_empty()).then(|| build_rexa_mcp_server_config(&req.connection_string, &req.db_type, Some(&req.connection_name), &mode));
+    if req.studio_chat && mode.allow_sql_read && !mode.allow_sql_write {
+        if let Some(config) = &mut mcp {
+            config.env.push(("REXADB_CHAT_CONNECTION_ID".into(), req.connection_id.to_string()));
+        }
+    }
     let provider_mode = req.mode.clone().filter(|m| !m.is_empty()).or_else(|| resolve_provider_mode(&mode, &req.provider));
     let schema_path = cwd.join(AGENT_SCHEMA_FILENAME).to_string_lossy().to_string();
     let db_context = crate::system_prompt::build_agent_database_context(&req.db_type, Some(&req.connection_name), Some(req.connection_id), None, &req.schema_context, Some(&schema_path));
