@@ -75,6 +75,7 @@ pub struct Button {
     disabled: bool,
     selected: bool,
     full_width: bool,
+    pill: bool,
     join: Option<Join>,
     on_click: Option<ClickHandler>,
     /// Accessible name for agents / screen readers (icon-only buttons).
@@ -97,6 +98,7 @@ impl Button {
             disabled: false,
             selected: false,
             full_width: false,
+            pill: false,
             join: None,
             on_click: None,
             children: Vec::new(),
@@ -106,6 +108,10 @@ impl Button {
     }
     pub fn variant(mut self, v: ButtonVariant) -> Self {
         self.variant = v;
+        self
+    }
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
         self
     }
     pub fn outline(self) -> Self {
@@ -328,7 +334,7 @@ impl RenderOnce for Button {
             .text_color(look.fg)
             .whitespace_nowrap()
             .font_weight(if look.medium { FontWeight::MEDIUM } else { FontWeight::NORMAL });
-        el = if link { el.gap_1() } else { el.h(px(h)).rounded(px(10.)) };
+        el = if link { el.gap_1() } else { el.h(px(h)).rounded(px(if self.pill { h / 2. } else { 10. })) };
         el = if square { el.w(px(h)) } else if !link { el.px(px(pad_x)) } else { el };
         el = match (self.size, text_xs) {
             (ButtonSize::Lg, _) => el.tw_text_sm(),

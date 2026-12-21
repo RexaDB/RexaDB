@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use rexa_core::{runtime, Registry, Session, StudioEvent, TabSpec};
 use rexa_ui::{
-    tw, with_alpha, ActiveTokens, Badge, BadgeVariant, Button, ButtonSize, Checkbox, Dialog, IconName, Select, SelectOption, Switch, TextArea,
+    tw, with_alpha, ActiveTokens, Button, ButtonSize, Checkbox, Dialog, IconName, Select, SelectOption, TextArea,
     TextInput, Toast, Tw,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -223,6 +223,52 @@ struct RunRow {
     outputs: Vec<Value>,
     error: Option<String>,
     trigger: String,
+}
+
+fn selected_step<'a>(outputs: &'a [Value], selected: Option<&str>) -> Option<&'a Value> {
+    selected.and_then(|id| outputs.iter().find(|o| s(o, "nodeId") == id))
+        .or_else(|| outputs.iter().find(|o| !s(o, "error").is_empty()))
+        .or_else(|| outputs.first())
+}
+
+fn elapsed(ms: i64) -> String {
+    match ms.max(0) {
+        0 => "<1 ms".into(),
+        n if n < 1000 => format!("{n} ms"),
+        n if n < 60000 => format!("{:.1} s", n as f64 / 1000.),
+        n => format!("{}m {}s", n / 60000, n % 60000 / 1000),
+    }
+}
+
+fn step_details(o: &Value, t: &rexa_ui::Tokens) -> gpui::Div {
+    let error = s(o, "error");
+    let skipped = o["skipped"].as_bool() == Some(true);
+    let mut content = div().flex().flex_col().flex_shrink_0().gap_3();
+    let section = |label: &'static str, text: String| div().flex_shrink_0()
+        .child(div().mb_2().tw_text_xs().font_weight(FontWeight::MEDIUM).child(label))
+        .child(div().rounded(px(6.)).bg(t.muted).p_3().font_family(rexa_ui::MONO)
+            .text_size(px(12.)).line_height(px(19.)).whitespace_normal().child(text));
+    if !error.is_empty() {
+        content = content.child(div().flex_shrink_0().flex().items_start().gap_3().rounded(px(8.))
+            .border_1().border_color(with_alpha(t.destructive, 0.25)).bg(with_alpha(t.destructive, 0.05)).p_4()
+            .child(icon("icons/circle-alert.svg", 16., t.destructive))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).child("Step failed"))
+                .child(div().tw_text_sm().whitespace_normal().child(error.to_owned()))));
+    }
+    let logs = o["logs"].as_array().into_iter().flatten()
+        .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join("\n");
+    let has_logs = !logs.is_empty();
+    if has_logs {
+        content = content.child(section("Logs", logs));
+    }
+    if !o["output"].is_null() {
+        content = content.child(section("Output", serde_json::to_string_pretty(&o["output"]).unwrap_or_default()));
+    } else if error.is_empty() && (!has_logs || skipped) {
+        content = content.child(div().tw_text_xs().text_color(t.muted_foreground)
+            .child(if skipped { "Step skipped" } else { "Step completed without output." }));
+    }
+    content
 }
 
 fn load_runs(workflow_id: &str) -> Vec<RunRow> {
@@ -549,11 +595,11 @@ pub struct WorkflowEditor {
     selected: Option<String>,
     panel: Option<Panel>,
     statuses: HashMap<String, Status>,
-    tab: &'static str,
+    history_open: bool,
+    failures_only: bool,
     saving: bool,
     running: bool,
     last_outputs: Option<Vec<Value>>,
-    last_status: Option<String>,
     pan: (f32, f32),
     zoom: f32,
     fitted: bool,
@@ -611,11 +657,11 @@ impl WorkflowEditor {
             selected: None,
             panel: None,
             statuses: HashMap::new(),
-            tab: "canvas",
+            history_open: false,
+            failures_only: false,
             saving: false,
             running: false,
             last_outputs: None,
-            last_status: None,
             pan: (0., 0.),
             zoom: 1.,
             fitted: false,
@@ -911,16 +957,16 @@ impl WorkflowEditor {
             this.update(cx, |this, cx| {
                 this.running = false;
                 this.last_outputs = Some(outputs);
-                this.last_status = Some(status.into());
                 this.runs = load_runs(&wid);
                 this.selected_run = Some(run_id.clone());
+                this.selected_output = None;
                 match &failed {
                     None => {
                         Toast::success("Workflow completed successfully").show(cx);
                     }
                     Some(e) => {
                         Toast::error(e.clone()).show(cx);
-                        this.tab = "logs";
+                        this.history_open = true;
                     }
                 }
                 cx.notify();
@@ -1304,7 +1350,12 @@ impl WorkflowEditor {
         let paint_edges = edges.clone();
         let heights = self.heights.clone();
         let bg_canvas = canvas(
-            move |b, _, _| vp.set(b),
+            move |b, window, _| {
+                let previous = vp.replace(b);
+                if (previous.size.width < px(450.)) != (b.size.width < px(450.)) {
+                    window.refresh();
+                }
+            },
             move |b, _, window, _| {
                 let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
                 let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -1392,7 +1443,8 @@ impl WorkflowEditor {
                     .child(icon("icons/x.svg", 10., t.muted_foreground)),
             );
         }
-        // <Controls> bottom-left and the top-right <Panel>.
+        if self.history_open { return root.into_any_element(); }
+        // Canvas tools stay out of the history inspector.
         let (zi, zo, fv) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
         let ctrl = |id: &'static str, path: &'static str, last: bool| {
             div()
@@ -1414,7 +1466,7 @@ impl WorkflowEditor {
                 .left(px(15.))
                 .bottom(px(15.))
                 .overflow_hidden()
-                .rounded(px(10.))
+                .rounded_full()
                 .border_1()
                 .border_color(t.border)
                 .bg(t.card)
@@ -1441,20 +1493,22 @@ impl WorkflowEditor {
                     .ok();
                 })),
         );
+        let compact = self.viewport.get().size.width < px(450.);
         let (tidy_t, add_t) = (cx.entity().downgrade(), cx.entity().downgrade());
         root = root.child(
             div()
                 .absolute()
-                .right(px(15.))
-                .top(px(15.))
+                .right_4()
+                .top_4()
+                .rounded_full().p_1().bg(t.card).border_1().border_color(t.border).shadow_md()
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(Button::new("wf-tidy").outline().size(ButtonSize::Sm).child(div().flex().items_center().gap(px(6.)).child(icon("icons/wand-sparkles.svg", 14., t.foreground)).child("Tidy")).on_click(move |_, _, cx| {
+                .child(Button::new("wf-tidy").pill().aria_label("Tidy layout").ghost().size(ButtonSize::Sm).child(div().flex().items_center().gap(px(6.)).child(icon("icons/wand-sparkles.svg", 14., t.foreground)).when(!compact, |d| d.child("Tidy"))).on_click(move |_, _, cx| {
                     tidy_t.update(cx, |this, cx| this.tidy_layout(cx)).ok();
                 }))
-                .child(Button::new("wf-add").secondary().size(ButtonSize::Sm).icon(IconName::Plus).label("Add Node").on_click(move |_, window, cx| {
+                .child(Button::new("wf-add").pill().secondary().size(ButtonSize::Sm).icon(IconName::Plus).aria_label("Add node").when(!compact, |b| b.label("Add node")).on_click(move |_, window, cx| {
                     add_t.update(cx, |this, cx| this.open_palette(window, cx)).ok();
                 })),
         );
@@ -1616,27 +1670,19 @@ impl WorkflowEditor {
             return Some(div().w_72().flex_shrink_0().h_full().border_l_1().border_color(t.border).flex().items_center().justify_center().tw_text_sm().text_color(t.muted_foreground).child(format!("Unknown node type: {}", s(&node, "type"))).into_any_element());
         };
         let implemented = def.get("implemented").and_then(Value::as_bool) == Some(true);
-        let log = self.last_outputs.as_ref().and_then(|o| o.iter().find(|x| s(x, "nodeId") == panel.node_id).cloned());
+        let log = self.last_outputs.as_ref().and_then(|o| o.iter().find(|x| s(x, "nodeId") == panel.node_id));
         let (c1, c2, tab1, tab2) = (this.clone(), this.clone(), this.clone(), this.clone());
         let tab_btn = |id: &'static str, label: &'static str, active: bool| {
-            div().id(id).rounded_t(px(4.)).px(px(10.)).py(px(6.)).tw_text_xs().font_weight(FontWeight::MEDIUM).cursor_pointer().when(active, |d| d.bg(t.muted).text_color(t.foreground)).when(!active, |d| d.text_color(t.muted_foreground).hover(|s| s.text_color(t.foreground))).child(label)
+            div().id(id).border_b_2().border_color(if active { t.primary } else { gpui::transparent_black() }).px(px(10.)).py_2().tw_text_xs().font_weight(FontWeight::MEDIUM).cursor_pointer().when(active, |d| d.text_color(t.foreground)).when(!active, |d| d.text_color(t.muted_foreground).hover(|s| s.text_color(t.foreground))).child(label)
         };
         let mut body = div().id("panel-body").flex_1().min_h_0().overflow_y_scroll().p_4().flex().flex_col().gap_4();
         if panel.tab == "logs" {
-            let pre = |text: String| div().max_h_64().overflow_hidden().rounded(px(6.)).bg(t.muted).p(px(10.)).font_family(rexa_ui::MONO).text_size(px(11.)).line_height(px(17.875)).child(text);
-            let label = |text: &str| div().mb_1().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(rexa_ui::tracked_text::tracked(text.to_uppercase(), 0.025));
-            body = body.gap_3();
-            if let Some(st) = &self.last_status {
-                body = body.child(div().text_size(px(11.)).text_color(t.muted_foreground).child(format!("Last run · {st}")));
-            }
-            if let Some(e) = log.as_ref().map(|l| s(l, "error").to_string()).filter(|e| !e.is_empty()) {
-                body = body.child(div().rounded(px(6.)).bg(with_alpha(t.destructive, 0.1)).px(px(10.)).py_2().tw_text_xs().text_color(t.destructive).child(e));
-            }
-            let logs: Vec<String> = log.as_ref().and_then(|l| l.get("logs")).and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect()).unwrap_or_default();
-            let dur = log.as_ref().and_then(|l| l.get("durationMs")).and_then(Value::as_u64);
-            body = body.child(div().child(label(&format!("Logs{}", dur.map(|d| format!(" · {d}ms")).unwrap_or_default()))).child(if logs.is_empty() { div().text_size(px(11.)).text_color(t.muted_foreground).child("No logs for this node yet. Run the workflow, then check back here.") } else { pre(logs.join("\n")) }));
-            if let Some(out) = log.as_ref().and_then(|l| l.get("output")) {
-                body = body.child(div().child(label("Output")).child(pre(serde_json::to_string_pretty(out).unwrap_or_default())));
+            if let Some(o) = log {
+                let duration = o["durationMs"].as_i64().map(|ms| format!(" · {}", elapsed(ms))).unwrap_or_default();
+                body = body.child(div().tw_text_xs().text_color(t.muted_foreground).child(format!("Last run{duration}")))
+                    .child(step_details(o, &t));
+            } else {
+                body = body.child(div().tw_text_xs().text_color(t.muted_foreground).child("No recent result for this node."));
             }
         } else {
             body = body.child(div().flex().flex_col().gap(px(6.)).child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).child("Node Name")).child(TextInput::new(&panel.name)));
@@ -1743,7 +1789,7 @@ impl WorkflowEditor {
                         }))
                         .child(
                             tab_btn("log-tab", "Logs", panel.tab == "logs")
-                                .when(log.as_ref().is_some_and(|l| !s(l, "error").is_empty()), |d| d.child(div().ml_1().size(px(6.)).rounded_full().bg(t.destructive)))
+                                .when(log.is_some_and(|l| !s(l, "error").is_empty()), |d| d.child(div().ml_1().size(px(6.)).rounded_full().bg(t.destructive)))
                                 .flex()
                                 .items_center()
                                 .on_click(move |_, _, cx| {
@@ -1765,93 +1811,123 @@ impl WorkflowEditor {
         )
     }
 
-    fn render_logs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn show_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = true;
+        self.runs = load_runs(&self.wid());
+        self.selected_run = None;
+        self.selected_output = None;
+        cx.notify();
+    }
+
+    fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let this = cx.entity().downgrade();
         let fmt_time = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %H:%M:%S").to_string()).unwrap_or_default();
-        let badge = |status: &str| match status {
-            "success" => Badge::new("success").variant(BadgeVariant::Secondary),
-            "error" => Badge::new("error").variant(BadgeVariant::Destructive),
-            _ => Badge::new(status.to_string()).variant(BadgeVariant::Outline),
+        let detail = self.selected_run.as_ref().and_then(|id| self.runs.iter().find(|r| &r.id == id));
+        let status = |state: &str| {
+            let (glyph, color, label) = match state {
+                "success" => ("icons/circle-check.svg", tw("green-600"), "Succeeded"),
+                "error" | "failed" => ("icons/circle-x.svg", t.destructive, "Failed"),
+                "running" => ("icons/loader-circle.svg", t.primary, "Running"),
+                _ => ("icons/clock.svg", t.muted_foreground, state),
+            };
+            div().flex().items_center().gap_2().tw_text_xs().font_weight(FontWeight::MEDIUM)
+                .child(icon(glyph, 14., color)).child(label.to_owned())
         };
+        let close = this.clone();
+        let back = this.clone();
         let refresh = this.clone();
-        let mut list = div().id("runs").flex_1().min_h_0().overflow_y_scroll();
-        if self.running {
-            list = list.child(div().m_2().flex().items_center().gap_2().rounded(px(6.)).border_1().border_color(t.border).bg(with_alpha(t.muted, 0.5)).px(px(10.)).py_2().text_size(px(11.)).child(icon("icons/loader-circle.svg", 14., t.muted_foreground)).child("Running…"));
-        }
-        if self.runs.is_empty() {
-            list = list.child(div().flex().flex_col().items_center().gap_2().p_6().text_center().child(icon("icons/play.svg", 24., with_alpha(t.muted_foreground, 0.5))).child(div().tw_text_xs().text_color(t.muted_foreground).child("No runs yet.")).child(div().tw_text_xs().text_color(t.muted_foreground).child("Press Run to execute.")));
-        } else {
-            let mut col = div().p(px(6.)).flex().flex_col().gap_1();
-            for r in &self.runs {
-                let sel = self.selected_run.as_deref() == Some(r.id.as_str());
-                let (rid, this) = (r.id.clone(), this.clone());
-                col = col.child(
-                    div()
-                        .id(SharedString::from(format!("run-{}", r.id)))
-                        .rounded(px(6.))
-                        .px_2()
-                        .py(px(6.))
-                        .cursor_pointer()
-                        .when(sel, |d| d.bg(t.muted))
-                        .hover(|s| s.bg(with_alpha(t.muted, 0.5)))
+        let filter = this.clone();
+        let header = div().flex().flex_shrink_0().items_center().gap_2().px_3().h(px(48.))
+            .border_b_1().border_color(t.border)
+            .when(detail.is_some(), |d| d.child(Button::new("runs-back").ghost().size(ButtonSize::Sm)
+                .child(icon("icons/arrow-left.svg", 15., t.foreground)).aria_label("Back to history")
+                .on_click(move |_, _, cx| {
+                    back.update(cx, |this, cx| {
+                        this.selected_run = None;
+                        this.selected_output = None;
+                        cx.notify();
+                    }).ok();
+                })))
+            .child(div().flex_1().min_w_0().truncate().tw_text_sm().font_weight(FontWeight::SEMIBOLD)
+                .child(if detail.is_some() { "Run details" } else { "Run history" }))
+            .when(detail.is_none() && !self.runs.is_empty(), |d| d.child(
+                Button::new("runs-filter").ghost().size(ButtonSize::Sm)
+                    .child(div().flex().items_center().gap_1()
+                        .child(icon(if self.failures_only { "icons/check.svg" } else { "icons/list-filter.svg" }, 14.,
+                            if self.failures_only { t.primary } else { t.muted_foreground }))
+                        .child("Failed only"))
+                    .on_click(move |_, _, cx| {
+                        filter.update(cx, |this, cx| {
+                            this.failures_only = !this.failures_only;
+                            cx.notify();
+                        }).ok();
+                    })))
+            .child(Button::new("runs-refresh").ghost().size(ButtonSize::Sm)
+                .child(icon("icons/refresh-cw.svg", 14., t.muted_foreground)).aria_label("Refresh history")
+                .on_click(move |_, _, cx| {
+                    refresh.update(cx, |this, cx| {
+                        this.runs = load_runs(&this.wid());
+                        cx.notify();
+                    }).ok();
+                }))
+            .child(Button::new("runs-close").ghost().size(ButtonSize::Sm)
+                .child(icon("icons/x.svg", 15., t.foreground)).aria_label("Close history")
+                .on_click(move |_, _, cx| {
+                    close.update(cx, |this, cx| {
+                        this.history_open = false;
+                        cx.notify();
+                    }).ok();
+                }));
+        let body = match detail {
+            None => {
+                let mut list = div().id("runs").flex_1().min_h_0().overflow_y_scroll().p_2();
+                let mut count = 0;
+                for r in &self.runs {
+                    let failed = matches!(r.status.as_str(), "error" | "failed");
+                    if self.failures_only && !failed { continue; }
+                    count += 1;
+                    let rid = r.id.clone();
+                    let select = this.clone();
+                    let summary = r.outputs.iter().find(|o| !s(o, "error").is_empty())
+                        .map(|o| s(o, "nodeName").to_owned()).filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("{} step{}", r.outputs.len(), if r.outputs.len() == 1 { "" } else { "s" }));
+                    list = list.child(div().id(SharedString::from(format!("run-{rid}")))
+                        .flex().items_center().gap_3().rounded(px(8.)).px_3().py_2().cursor_pointer()
+                        .hover(|style| style.bg(t.muted))
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                            .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).child(fmt_time(r.started)))
+                            .child(div().text_size(px(11.)).text_color(t.muted_foreground).truncate()
+                                .child(format!("{} · {summary}", r.trigger))))
+                        .child(div().w(px(100.)).child(status(&r.status)))
+                        .child(div().w(px(60.)).text_right().tw_text_xs().text_color(t.muted_foreground)
+                            .child(r.finished.map(|f| elapsed(f - r.started)).unwrap_or_default()))
+                        .child(icon("icons/chevron-right.svg", 14., t.muted_foreground))
                         .on_click(move |_, _, cx| {
-                            let rid = rid.clone();
-                            this.update(cx, |this, cx| {
-                                this.selected_run = Some(rid);
+                            select.update(cx, |this, cx| {
+                                this.selected_run = Some(rid.clone());
                                 this.selected_output = None;
                                 cx.notify();
-                            })
-                            .ok();
-                        })
-                        .child(div().flex().items_center().justify_between().gap_1().child(badge(&r.status)).child(div().text_size(px(10.)).text_color(t.muted_foreground).child(r.finished.map(|f| format!("{}ms", f - r.started)).unwrap_or_default())))
-                        .child(div().mt_1().text_size(px(11.)).font_weight(FontWeight::MEDIUM).child(fmt_time(r.started)))
-                        .child(div().text_size(px(10.)).text_color(t.muted_foreground).child(r.trigger.clone()))
-                        .when_some(r.error.clone(), |d, e| d.child(div().mt(px(2.)).truncate().text_size(px(10.)).text_color(t.destructive).child(e))),
-                );
+                            }).ok();
+                        }));
+                }
+                if count == 0 {
+                    let message = if self.running { "Workflow running…" }
+                        else if self.failures_only && !self.runs.is_empty() { "No failed runs in recent history" }
+                        else { "Run the workflow to see its history" };
+                    list = list.child(div().size_full().flex().flex_col().items_center().justify_center().gap_3()
+                        .text_color(t.muted_foreground).tw_text_xs()
+                        .child(icon("icons/history.svg", 28., t.muted_foreground)).child(message));
+                }
+                div().flex().flex_col().flex_1().min_h_0().child(list)
             }
-            list = list.child(col);
-        }
-        let left = div()
-            .w_56()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .border_r_1()
-            .border_color(t.border)
-            .bg(t.background)
-            .child(
-                div()
-                    .h_10()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .px_3()
-                    .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(rexa_ui::tracked_text::tracked("RUNS".to_string(), 0.025)))
-                    .child(Button::new("runs-refresh").ghost().size(ButtonSize::Xs).child(div().flex().items_center().gap_1().text_size(px(11.)).child(icon("icons/refresh-cw.svg", 12., t.muted_foreground)).child("Refresh")).on_click(move |_, _, cx| {
-                        refresh
-                            .update(cx, |this, cx| {
-                                let wid = this.wid();
-                                this.runs = load_runs(&wid);
-                                cx.notify();
-                            })
-                            .ok();
-                    })),
-            )
-            .child(list);
-        let detail = self.selected_run.as_ref().and_then(|id| self.runs.iter().find(|r| &r.id == id)).cloned();
-        let right = match detail {
-            None => div().flex_1().min_w_0().flex().flex_col().child(div().h_10().flex_shrink_0().border_b_1().border_color(t.border)).child(div().flex_1().flex().items_center().justify_center().p_6().tw_text_xs().text_color(t.muted_foreground).child("Select a run to view per-node logs.")),
             Some(r) => {
-                let sel = self.selected_output.clone().or_else(|| r.outputs.first().map(|o| s(o, "nodeId").to_string()));
-                let mut chips = div().flex().flex_shrink_0().items_center().gap_1().border_b_1().border_color(t.border).px_2().py(px(6.));
+                let entry = selected_step(&r.outputs, self.selected_output.as_deref());
+                let mut chips = div().id("run-steps").max_h(px(120.)).overflow_y_scroll().flex().flex_wrap().flex_shrink_0().items_center().gap_1().border_b_1().border_color(t.border).px_3().py_2();
                 for o in &r.outputs {
                     let nid = s(o, "nodeId").to_string();
-                    let active = sel.as_deref() == Some(nid.as_str());
+                    let active = entry.is_some_and(|step| s(step, "nodeId") == nid);
+                    let skipped = o["skipped"].as_bool() == Some(true);
                     let this = this.clone();
                     let err = !s(o, "error").is_empty();
                     chips = chips.child(
@@ -1867,7 +1943,8 @@ impl WorkflowEditor {
                             .cursor_pointer()
                             .when(active, |d| d.bg(t.muted).text_color(t.foreground))
                             .when(!active, |d| d.text_color(t.muted_foreground))
-                            .child(icon(if err { "icons/circle-x.svg" } else if o.get("skipped").and_then(Value::as_bool) == Some(true) { "icons/chevron-right.svg" } else { "icons/circle-check.svg" }, 12., if err { t.destructive } else { tw("green-600") }))
+                            .child(icon(if err { "icons/circle-x.svg" } else if skipped { "icons/skip-forward.svg" } else { "icons/circle-check.svg" },
+                                12., if err { t.destructive } else if skipped { t.muted_foreground } else { tw("green-600") }))
                             .child(div().truncate().child(s(o, "nodeName").to_string()))
                             .on_click(move |_, _, cx| {
                                 let nid = nid.clone();
@@ -1879,44 +1956,55 @@ impl WorkflowEditor {
                             }),
                     );
                 }
-                let entry = sel.and_then(|id| r.outputs.iter().find(|o| s(o, "nodeId") == id)).cloned();
-                let pre = |text: String| div().max_h_64().overflow_hidden().rounded(px(6.)).bg(t.muted).p(px(10.)).font_family(rexa_ui::MONO).text_size(px(11.)).line_height(px(17.875)).child(text);
-                let mut content = div().id("run-detail").flex_1().min_h_0().overflow_y_scroll().p_3().flex().flex_col().gap_3();
-                match entry {
-                    Some(o) => {
-                        content = content.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).child(s(&o, "nodeName").to_string()))
-                                .child(Badge::new(s(&o, "nodeType").to_string()).variant(BadgeVariant::Outline))
-                                .child(if !s(&o, "error").is_empty() { Badge::new("failed").variant(BadgeVariant::Destructive) } else if o.get("skipped").and_then(Value::as_bool) == Some(true) { Badge::new("skipped").variant(BadgeVariant::Outline) } else { Badge::new("ok").variant(BadgeVariant::Secondary) })
-                                .child(div().text_size(px(11.)).text_color(t.muted_foreground).child(format!("{}ms", o.get("durationMs").and_then(Value::as_u64).unwrap_or(0)))),
-                        );
-                        if !s(&o, "error").is_empty() {
-                            content = content.child(div().rounded(px(6.)).bg(with_alpha(t.destructive, 0.1)).px(px(10.)).py_2().tw_text_xs().text_color(t.destructive).child(s(&o, "error").to_string()));
-                        }
-                        let logs: Vec<String> = o.get("logs").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect()).unwrap_or_default();
-                        content = content.child(div().child(div().mb_1().flex().items_center().gap_1().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(icon("icons/terminal.svg", 12., t.muted_foreground)).child(rexa_ui::tracked_text::tracked("LOGS".to_string(), 0.025))).child(if logs.is_empty() { div().text_size(px(11.)).text_color(t.muted_foreground).child("No logs for this node in this run.") } else { pre(logs.join("\n")) }));
-                        content = content.child(div().child(div().mb_1().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(rexa_ui::tracked_text::tracked("OUTPUT".to_string(), 0.025))).child(pre(serde_json::to_string_pretty(o.get("output").unwrap_or(&Value::Null)).unwrap_or_default())));
-                    }
-                    None => content = content.child(div().tw_text_xs().text_color(t.muted_foreground).child("No node outputs recorded for this run.")),
+                let mut content = div().id("run-detail").flex_1().min_h_0().overflow_y_scroll().p_5().flex().flex_col().gap_4();
+                if let Some(o) = entry {
+                    let nid = s(o, "nodeId").to_string();
+                    let exists = self.nodes.iter().any(|n| s(n, "id") == nid);
+                    let edit = this.clone();
+                    content = content.child(div().flex().items_center().gap_2().flex_shrink_0()
+                        .child(div().flex_1().min_w_0().truncate().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child(s(o, "nodeName").to_string()))
+                        .when_some(o["durationMs"].as_i64(), |d, ms| d.child(div().tw_text_xs().text_color(t.muted_foreground).child(elapsed(ms))))
+                        .when(exists, |d| d.child(Button::new("wf-open-step").outline().size(ButtonSize::Sm)
+                            .child(div().flex().items_center().gap_1().child("Open node").child(icon("icons/arrow-up-right.svg", 14., t.foreground)))
+                            .on_click(move |_, window, cx| {
+                                edit.update(cx, |this, cx| {
+                                    this.history_open = false;
+                                    this.select(Some(nid.clone()), window, cx);
+                                    if let Some(panel) = &mut this.panel {
+                                        panel.tab = "config";
+                                    }
+                                    this.fitted = false;
+                                    cx.notify();
+                                }).ok();
+                            }))));
+                    content = content.child(step_details(o, &t));
+                } else if r.error.is_none() {
+                    content = content.child(div().tw_text_xs().text_color(t.muted_foreground).child("No steps recorded."));
                 }
+                let run_error = r.error.as_ref().filter(|e| !entry.is_some_and(|o| {
+                    let cause = s(o, "error");
+                    !cause.is_empty() && e.ends_with(cause)
+                }));
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(div().h_10().flex_shrink_0().flex().items_center().gap_2().border_b_1().border_color(t.border).px_3().child(badge(&r.status)).child(Badge::new(r.trigger.clone()).variant(BadgeVariant::Outline)).child(div().flex().items_center().gap_1().text_size(px(11.)).text_color(t.muted_foreground).child(icon("icons/clock.svg", 12., t.muted_foreground)).child(fmt_time(r.started))))
-                    .when_some(r.error.clone(), |d, e| d.child(div().flex_shrink_0().border_b_1().border_color(t.border).bg(with_alpha(t.destructive, 0.05)).px_3().py_2().tw_text_xs().text_color(t.destructive).child(e)))
-                    .child(chips)
+                    .child(div().h_10().flex_shrink_0().flex().items_center().gap_3().border_b_1().border_color(t.border).px_4()
+                        .child(status(&r.status))
+                        .child(div().tw_text_xs().text_color(t.muted_foreground).child(format!("{} · {}", fmt_time(r.started), r.trigger))))
+                    .when_some(run_error, |d, e| d.child(div().flex_shrink_0().px_4().py_3().tw_text_xs().whitespace_normal().child(e.clone())))
+                    .when(r.outputs.len() > 1, |d| d.child(chips))
                     .child(content)
             }
         };
-        div().flex().size_full().min_h_0().overflow_hidden().child(left).child(right).into_any_element()
+        div().absolute().top(px(72.)).bottom(px(76.)).left_4().right_4()
+            .flex().justify_center().items_start()
+            .child(div().occlude().flex().flex_col().w_full().max_w(px(620.)).h_full().max_h(px(480.))
+                .rounded(px(16.)).overflow_hidden().bg(t.background).border_1().border_color(t.border)
+                .shadow_lg().child(header).child(body))
+            .into_any_element()
     }
 
     fn render_schedule(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2065,10 +2153,10 @@ impl WorkflowEditor {
             }
         }
         body = body.child(div().rounded(px(6.)).bg(with_alpha(t.muted, 0.5)).px_3().py_2().tw_text_xs().text_color(t.muted_foreground).child(describe(&v)));
-        let (cancel, save) = (this.clone(), this.clone());
+        let (cancel, save, disable) = (this.clone(), this.clone(), this.clone());
         let dialog = Dialog::new()
             .title("Schedule workflow")
-            .description("Choose how often this workflow should run. Schedule is only enabled after you save these settings.")
+            .description("Apply your changes here, then save the workflow to update its schedule.")
             .max_w(448.)
             .child(body)
             .footer(
@@ -2076,6 +2164,14 @@ impl WorkflowEditor {
                     .flex()
                     .justify_end()
                     .gap_2()
+                    .when(self.schedule_enabled, |d| d.child(Button::new("sch-disable").ghost().size(ButtonSize::Sm)
+                        .label("Disable schedule").on_click(move |_, _, cx| {
+                            disable.update(cx, |this, cx| {
+                                this.schedule_enabled = false;
+                                this.schedule = None;
+                                cx.notify();
+                            }).ok();
+                        })))
                     .child(Button::new("sch-cancel").ghost().size(ButtonSize::Sm).label("Cancel").on_click(move |_, _, cx| {
                         cancel
                             .update(cx, |this, cx| {
@@ -2084,7 +2180,7 @@ impl WorkflowEditor {
                             })
                             .ok();
                     }))
-                    .child(Button::new("sch-save").size(ButtonSize::Sm).child(div().flex().items_center().gap(px(6.)).child(icon("icons/clock.svg", 14., gpui::white())).child("Save schedule")).on_click(move |_, _, cx| {
+                    .child(Button::new("sch-save").size(ButtonSize::Sm).child(div().flex().items_center().gap(px(6.)).child(icon("icons/clock.svg", 14., gpui::white())).child("Apply schedule")).on_click(move |_, _, cx| {
                         save.update(cx, |this, cx| {
                             let Some(v) = this.schedule.clone() else { return };
                             let err = if v.frequency == "once" && v.datetime.trim().is_empty() { Some("Pick a date and time") } else if v.frequency == "weekly" && v.weekdays.is_empty() { Some("Pick at least one weekday") } else { None };
@@ -2176,121 +2272,67 @@ impl gpui::Render for WorkflowEditor {
                 .into_any_element();
         }
 
-        // ---- toolbar ----
-        let seg = |id: &'static str, icon_p: &'static str, label: &'static str, active: bool| {
-            div()
-                .id(id)
-                .flex()
-                .h_6()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(4.))
-                .px(px(10.))
-                .tw_text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .when(active, |d| d.bg(t.background).text_color(t.foreground).shadow_sm())
-                .when(!active, |d| d.text_color(t.muted_foreground).hover(|s| s.text_color(t.foreground)))
-                .child(icon(icon_p, 12., if active { t.foreground } else { t.muted_foreground }))
-                .child(label)
-        };
-        let (tc, tl, sch, sch2, sv, rn, sb) = (this.clone(), this.clone(), this.clone(), this.clone(), this.clone(), this.clone(), this.clone());
-        let label = if self.schedule_enabled { Some(describe(&parse_schedule(Some(&self.schedule_type), Some(&self.schedule_value)))) } else { None };
-        let open_sched = move |this: &mut Self, cx: &mut Context<Self>| {
-            this.schedule = Some(parse_schedule(Some(&this.schedule_type), Some(&this.schedule_value)).clone());
-            cx.notify();
-        };
-        let toolbar = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(t.border)
-            .bg(t.background)
-            .px_4()
-            .py_2()
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .flex_1()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .rounded(px(6.))
-                            .bg(t.muted)
-                            .p(px(2.))
-                            .child(seg("tab-canvas", "icons/git-branch.svg", "Canvas", self.tab == "canvas").on_click(move |_, _, cx| {
-                                tc.update(cx, |this, cx| {
-                                    this.tab = "canvas";
-                                    cx.notify();
-                                })
-                                .ok();
-                            }))
-                            .child(seg("tab-logs", "icons/scroll-text.svg", "Logs", self.tab == "logs").when(self.running, |d| d.child(icon("icons/loader-circle.svg", 12., t.muted_foreground))).on_click(move |_, _, cx| {
-                                tl.update(cx, |this, cx| {
-                                    this.tab = "logs";
-                                    let wid = this.wid();
-                                    this.runs = load_runs(&wid);
-                                    cx.notify();
-                                })
-                                .ok();
-                            })),
-                    )
-                    .when_some(label, |d, l| {
-                        d.child(div().id("sched-badge").cursor_pointer().on_click(move |_, _, cx| {
-                            sb.update(cx, |this, cx| open_sched(this, cx)).ok();
-                        }).child(Badge::new(l).variant(BadgeVariant::Secondary)))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .tw_text_xs()
-                            .text_color(t.muted_foreground)
-                            .child(Switch::new("schedule-toggle").checked(self.schedule_enabled || self.schedule.is_some()).on_change(move |on, _, cx| {
-                                sch.update(cx, |this, cx| {
-                                    if on {
-                                        this.schedule = Some(parse_schedule(Some(&this.schedule_type), Some(&this.schedule_value)));
-                                    } else {
-                                        this.schedule_enabled = false;
-                                        this.schedule = None;
-                                    }
-                                    cx.notify();
-                                })
-                                .ok();
-                            }))
-                            .child(div().id("schedule-label").cursor_pointer().child("Schedule").on_click(move |_, _, cx| {
-                                sch2.update(cx, |this, cx| {
-                                    this.schedule = Some(parse_schedule(Some(&this.schedule_type), Some(&this.schedule_value)));
-                                    cx.notify();
-                                })
-                                .ok();
-                            })),
-                    )
-                    .child(Button::new("wf-save").outline().size(ButtonSize::Sm).disabled(self.saving).child(div().flex().items_center().gap(px(6.)).child(icon("icons/save.svg", 12., t.foreground)).child("Save")).on_click(move |_, _, cx| {
-                        sv.update(cx, |this, cx| this.save(cx)).ok();
-                    }))
-                    .child(Button::new("wf-run").size(ButtonSize::Sm).disabled(self.running || self.nodes.is_empty()).child(div().flex().items_center().gap(px(6.)).child(icon(if self.running { "icons/loader-circle.svg" } else { "icons/play.svg" }, 12., t.var_or("--primary-foreground", gpui::white()))).child("Run")).on_click(move |_, _, cx| {
-                        rn.update(cx, |this, cx| this.run(cx)).ok();
-                    })),
-            );
-
-        let content = if self.tab == "logs" {
-            div().flex_1().min_h_0().overflow_hidden().child(self.render_logs(cx)).into_any_element()
+        // Keep the graph mounted when inspecting historical runs.
+        let dock = || div().flex().items_center().gap_1().p(px(4.)).occlude()
+            .rounded_full().border_1().border_color(t.border).bg(t.card).shadow_md();
+        let compact = !self.nodes.is_empty() && self.viewport.get().size.width < px(450.);
+        let history = self.history_open;
+        let mut recent = div().flex().items_center().gap(px(3.)).ml_1();
+        // Left to right, oldest to newest. The full history includes text labels.
+        for run in self.runs.iter().take(8).rev() {
+            let color = match run.status.as_str() {
+                "success" => tw("green-600"),
+                "error" | "failed" => t.destructive,
+                _ => t.muted_foreground,
+            };
+            recent = recent.child(div().w(px(4.)).h(px(15.)).rounded_full().bg(color));
+        }
+        let navigation = dock().absolute().left_4().top_4().child(
+            div().id("wf-navigator").flex().items_center().gap_2().px_2().h(px(30.))
+                .rounded_full().cursor_pointer().hover(|style| style.bg(t.muted))
+                .tw_text_xs().font_weight(FontWeight::MEDIUM)
+                .child(icon(if history { "icons/arrow-left.svg" } else { "icons/history.svg" }, 15., t.foreground))
+                .child(if history { "Canvas" } else { "History" })
+                .when(!history && !compact && !self.runs.is_empty(), |d| d.child(recent))
+                .when(!history, |d| d.child(icon("icons/chevron-down.svg", 12., t.muted_foreground)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.history_open {
+                        this.history_open = false;
+                        cx.notify();
+                    } else {
+                        this.show_history(cx);
+                    }
+                })),
+        );
+        let schedule_hint = if self.schedule_enabled {
+            describe(&parse_schedule(Some(&self.schedule_type), Some(&self.schedule_value)))
         } else {
+            "Schedule workflow".to_string()
+        };
+        let schedule = Button::new("schedule-label").pill().ghost().size(ButtonSize::Sm).aria_label("Schedule workflow")
+            .child(div().flex().items_center().gap_2()
+                .child(icon("icons/calendar-clock.svg", 15., if self.schedule_enabled { t.primary } else { t.foreground }))
+                .when(!compact, |d| d.child(if self.schedule_enabled { "Scheduled" } else { "Schedule" })
+                    .child(icon("icons/chevron-down.svg", 12., t.muted_foreground))))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.schedule = Some(parse_schedule(Some(&this.schedule_type), Some(&this.schedule_value)));
+                cx.notify();
+            }));
+        let actions = dock()
+            .child(rexa_ui::Tooltip::studio(schedule_hint).id("wf-schedule-hint").child(schedule))
+            .child(div().w(px(1.)).h_4().bg(t.border))
+            .child(Button::new("wf-save").pill().ghost().size(ButtonSize::Sm).disabled(self.saving)
+                .child(div().flex().items_center().gap_2().child(icon("icons/save.svg", 14., t.foreground))
+                    .child(if self.saving { "Saving…" } else { "Save" }))
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx))))
+            .child(Button::new("wf-run").pill().size(ButtonSize::Sm).disabled(self.running || self.nodes.is_empty())
+                .child(div().flex().items_center().gap_2()
+                    .child(icon(if self.running { "icons/loader-circle.svg" } else { "icons/play.svg" }, 14.,
+                        t.var_or("--primary-foreground", gpui::white())))
+                    .child(if self.running { "Running…" } else { "Run" }))
+                .on_click(cx.listener(|this, _, _, cx| this.run(cx))));
+        let action_bar = div().absolute().left(if compact && !history { px(44.) } else { px(0.) }).right_0().bottom_4().flex().justify_center().child(actions);
+        let content = {
             let main = if self.nodes.is_empty() {
                 let add = this.clone();
                 div()
@@ -2303,14 +2345,20 @@ impl gpui::Render for WorkflowEditor {
                     .child(div().rounded_full().bg(t.muted).p_4().child(icon("icons/play.svg", 32., t.muted_foreground)))
                     .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("No nodes yet"))
                     .child(div().tw_text_xs().text_color(t.muted_foreground).child("Add nodes to build your workflow"))
-                    .child(Button::new("wf-first").size(ButtonSize::Sm).label("Add First Node").on_click(move |_, window, cx| {
+                    .child(Button::new("wf-first").pill().size(ButtonSize::Sm).label("Add First Node").on_click(move |_, window, cx| {
                         add.update(cx, |this, cx| this.open_palette(window, cx)).ok();
                     }))
                     .into_any_element()
             } else {
                 self.render_canvas(window, cx)
             };
-            div().relative().flex().flex_1().min_h_0().overflow_hidden().child(div().flex_1().min_w_0().h_full().child(main)).children(self.render_panel(cx)).into_any_element()
+            let workspace = div().relative().flex_1().min_w_0().h_full().overflow_hidden()
+                .child(main)
+                .child(navigation)
+                .when(self.history_open, |d| d.child(self.render_history(cx)))
+                .child(action_bar);
+            div().flex().flex_1().min_h_0().overflow_hidden().child(workspace)
+                .when(!self.history_open, |d| d.children(self.render_panel(cx))).into_any_element()
         };
 
         div()
@@ -2324,7 +2372,6 @@ impl gpui::Render for WorkflowEditor {
             .on_mouse_move(cx.listener(Self::on_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_up))
-            .child(toolbar)
             .child(content)
             .children(self.render_schedule(cx))
             .children(self.render_palette(cx))
@@ -2372,6 +2419,16 @@ mod tests {
         let saved = parse_edges(r#"[{"id":"e","source":"a","target":"c"}]"#, &nodes);
         assert_eq!(saved.len(), 1);
         assert!(parse_edges("[]", &nodes[..1]).is_empty());
+    }
+    #[test]
+    fn run_selection_prefers_failure_unless_explicit() {
+        let steps = [json!({"nodeId":"start"}), json!({"nodeId":"sql","error":"missing connection"})];
+        assert_eq!(selected_step(&steps, None), Some(&steps[1]));
+        assert_eq!(selected_step(&steps, Some("old")), Some(&steps[1]));
+        assert_eq!(selected_step(&steps, Some("start")), Some(&steps[0]));
+        assert_eq!(selected_step(&[], None), None);
+        assert_eq!(elapsed(0), "<1 ms");
+        assert_eq!(elapsed(65000), "1m 5s");
     }
     #[test]
     fn once_schedule_is_editable() {
