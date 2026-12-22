@@ -208,6 +208,15 @@ Thank you to our sponsors for supporting RexaDB:
 
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
 
+### Sponsored by Neon
+
+<a href="https://neon.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://neon.com/brand/neon-logo-dark-color.svg" />
+    <img src="https://neon.com/brand/neon-logo-light-color.svg" alt="Sponsored by Neon" width="157" />
+  </picture>
+</a>
+
 ## License
 
 RexaDB is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later).
