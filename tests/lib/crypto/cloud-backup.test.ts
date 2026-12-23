@@ -10,8 +10,11 @@ const c = {
   connectionString: "postgres://private-host/db",
   password: "private-password",
   authToken: "private-token",
+  tags: JSON.stringify(["test-tag"]),
+  groups: ["Work","QA"],
+  icon: "emoji:🚀",
   credentialRef: "keychain:local",
-} as Connection;
+} as unknown as Connection;
 
 test("backup protects metadata and separate credentials and binds the owner", async () => {
   const payload = await seal("alice", pass, [c]);
@@ -26,6 +29,9 @@ test("backup protects metadata and separate credentials and binds the owner", as
     iv: payload.p_iv,
   };
   const [restored] = await unseal("alice", pass, row);
+  assert.deepEqual(restored.tags, ["test-tag"]);
+  assert.deepEqual(restored.groups, ["Work","QA"]);
+  assert.equal(restored.icon, c.icon);
   assert.equal(restored.password, c.password);
   assert.equal(restored.authToken, c.authToken);
   assert.equal(restored.name, c.name);

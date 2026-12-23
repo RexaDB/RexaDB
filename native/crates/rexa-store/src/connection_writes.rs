@@ -413,8 +413,9 @@ impl Store {
         if let Some(i) = &d.icon {
             set("icon", text(&normalize_icon(i.as_deref())?));
         }
-        // `group: Array.isArray(groups) ? groups[0] || null : (data.group || null)` — always written.
-        set("\"group\"", text(&d.groups.as_ref().and_then(|g| g.first().cloned())));
+        if let Some(groups) = &d.groups {
+            set("\"group\"", text(&groups.first().cloned()));
+        }
         if let Some(f) = d.is_favorite {
             set("is_favorite", V::Integer(f as i64));
         }
@@ -927,12 +928,18 @@ mod tests {
         assert!(!saved);
         assert_ne!(key,store.sync_inventory("b")?[0].1);
         store.mark_synced("a",1,&key,rev)?;
-        store.db.execute("UPDATE connections SET last_active=2 WHERE id=1",[])?;
+        store.update_connection(1,ConnectionDraft {last_active:Some(2),..Default::default()})?;
         assert!(store.sync_inventory("a")?[0].3);
         assert!(!store.sync_inventory("b")?[0].3);
         store.db.execute("UPDATE connections SET name='Changed' WHERE id=1",[])?;
         store.mark_synced("a",1,&key,rev)?;
         assert!(!store.sync_inventory("a")?[0].3);
+        let fresh=store.snapshot_rows("a",&[1])?;
+        assert_eq!(fresh[0].0.conn.name,"Changed");
+        assert!(fresh[0].2>rev);
+        store.ensure_restore_groups(&["Work".into(),"QA".into(),"Work".into()])?;
+        store.update_connection(1,ConnectionDraft {groups:Some(vec!["Work".into(),"QA".into()]),..Default::default()})?;
+        assert_eq!(store.connection_rows()?[0].groups,["Work","QA"]);
         store.db.execute("DELETE FROM connections WHERE id=1",[])?;
         assert!(store.sync_inventory("a")?.is_empty());
         store.db.execute("INSERT INTO connections(id,name,connection_string,created_at) VALUES (2,'Demo','sqlite::memory:',2)",[])?;
@@ -1007,6 +1014,28 @@ mod tests {
 // Device-only correspondence. No credential material or hashes are used to
 // identify a connection. Different accounts get unrelated random IDs.
 impl Store {
+    pub fn snapshot_rows(&self, owner: &str, ids: &[i64]) -> Result<Vec<(ConnectionRow, String, i64)>> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut inventory: HashMap<_,_> = self.sync_inventory(owner)?.into_iter()
+            .map(|(id,key,revision,_)|(id,(key,revision))).collect();
+        let mut rows: HashMap<_,_> = self.connection_rows()?.into_iter().map(|r|(r.conn.id,r)).collect();
+        let mut result = Vec::new();
+        for id in ids {
+            let (key,revision) = inventory.remove(id).context("Choose a local connection.")?;
+            result.push((rows.remove(id).context("Connection no longer available.")?, key, revision));
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn ensure_restore_groups(&self, groups: &[String]) -> Result<()> {
+        self.ensure_connection_tables()?;
+        for name in groups {
+            self.db.execute("INSERT INTO connection_groups(name,created_at) VALUES (?1,?2) ON CONFLICT(name) DO NOTHING", (name,now_secs()))?;
+        }
+        Ok(())
+    }
+
     pub fn sync_inventory(&self, owner: &str) -> Result<Vec<(i64,String,i64,bool)>> {
         self.ensure_connection_tables()?;
         self.db.execute_batch(r#"
@@ -1017,10 +1046,25 @@ impl Store {
             );
             CREATE TRIGGER IF NOT EXISTS sync_forget AFTER DELETE ON connections
             BEGIN DELETE FROM device_sync_ids WHERE local_id=OLD.id; END;
-            CREATE TRIGGER IF NOT EXISTS sync_changed AFTER UPDATE OF
-                name,connection_string,connection_type,host,port,database,username,password,
-                ssl_mode,auth_token,credential_ref,credential_secret,color,tags,icon,"group",is_favorite
-                ON connections
+            DROP TRIGGER IF EXISTS sync_changed;
+            CREATE TRIGGER IF NOT EXISTS sync_changed_v2 AFTER UPDATE ON connections
+            WHEN OLD.name IS NOT NEW.name
+              OR OLD.connection_string IS NOT NEW.connection_string
+              OR OLD.connection_type IS NOT NEW.connection_type
+              OR OLD.host IS NOT NEW.host
+              OR OLD.port IS NOT NEW.port
+              OR OLD.database IS NOT NEW.database
+              OR OLD.username IS NOT NEW.username
+              OR OLD.password IS NOT NEW.password
+              OR OLD.ssl_mode IS NOT NEW.ssl_mode
+              OR OLD.auth_token IS NOT NEW.auth_token
+              OR OLD.credential_ref IS NOT NEW.credential_ref
+              OR OLD.credential_secret IS NOT NEW.credential_secret
+              OR OLD.color IS NOT NEW.color
+              OR OLD.tags IS NOT NEW.tags
+              OR OLD.icon IS NOT NEW.icon
+              OR OLD."group" IS NOT NEW."group"
+              OR OLD.is_favorite IS NOT NEW.is_favorite
             BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=NEW.id; END;
         "#)?;
         self.db.execute("INSERT OR IGNORE INTO device_sync_ids(account,local_id,opaque)

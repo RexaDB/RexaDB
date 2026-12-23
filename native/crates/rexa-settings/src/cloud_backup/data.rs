@@ -263,15 +263,12 @@ pub async fn save(
     rows: Vec<ConnectionRow>,
     vault: Option<&Vault>,
 ) -> Result<()> {
-    let inventory = super::index::Inventory::read(owner, &[])?;
+    let ids: Vec<_> = rows.into_iter().map(|r| r.conn.id).collect();
     let mut links = vec![];
     let mut items = vec![];
-    for row in rows {
+    for (row,key,revision) in Store::open()?.snapshot_rows(owner,&ids)? {
         let local = row.conn.id;
-        let &(id, revision, _) = inventory
-            .local
-            .get(&local)
-            .ok_or_else(|| anyhow!("Choose a local connection."))?;
+        let id = uuid::Uuid::parse_str(&key)?;
         let mut item = Item::capture(row, vault)?;
         item.sync_id = Some(id);
         links.push((local, id, revision));
@@ -364,8 +361,10 @@ pub async fn restore(owner: &str, items: Vec<Item>, vault: Option<&Vault>) -> Re
             item.name = format!("{original} (restored {suffix})");
             suffix += 1;
         }
+        let draft = item.draft();
+        store.ensure_restore_groups(draft.groups.as_deref().unwrap_or_default())?;
         let local = store
-            .create_connection_with_vault(item.draft(), vault)
+            .create_connection_with_vault(draft, vault)
             .map_err(|_| anyhow!("Restored {count}. Check local credential storage and retry."))?;
         store.link_restored(owner, local, &id.simple().to_string())?;
         count += 1;

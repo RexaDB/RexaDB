@@ -15,7 +15,12 @@ export function portable(c: Connection) {
     c.connectionString.startsWith("workspace:")
   )
     throw Error("Unavailable connection");
+  const groups = (c as Connection & { groups?: string[] }).groups;
+  const tags = typeof c.tags === "string" && c.tags ? JSON.parse(c.tags) : c.tags;
   return {
+    tags: Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string") : undefined,
+    groups: Array.isArray(groups) ? groups.filter(g => typeof g === "string") : undefined,
+    icon: c.icon ?? undefined,
     name: c.name,
     connectionString: c.connectionString,
     connectionType: c.connectionType ?? undefined,
