@@ -5588,6 +5588,19 @@ export function ConnectionManager({
               connections={connections}
               unlock={unlockConnectionSecrets}
               restore={async (draft) => {
+                if (draft.groups?.length) {
+                  const existing = new Set((await fetchConnectionGroups()).map(g => g.name));
+                  for (const folderName of new Set(draft.groups)) {
+                    if (existing.has(folderName)) continue;
+                    const created = await sidecarFetch("/api/connections/groups/add", {
+                      method: "POST",
+                      body: JSON.stringify({ folderName }),
+                    });
+                    if (!created.success && !(await fetchConnectionGroups()).some(g => g.name === folderName)) {
+                      return false;
+                    }
+                  }
+                }
                 const result = await createConnection({
                   ...draft,
                   connectionType: draft.connectionType ??
