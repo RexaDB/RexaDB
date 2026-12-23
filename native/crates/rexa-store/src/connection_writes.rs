@@ -235,6 +235,14 @@ impl Store {
     }
 
     fn sync_group_members(&self, id: i64, groups: &[String]) -> Result<()> {
+        let mut stmt = self.db.prepare(
+            "SELECT g.name FROM connection_group_members m JOIN connection_groups g ON g.id=m.group_id
+             WHERE m.connection_id=?1 ORDER BY m.id",
+        )?;
+        let current = stmt.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if current == groups {
+            return Ok(());
+        }
         self.db.execute("DELETE FROM connection_group_members WHERE connection_id = ?1", [id])?;
         for name in groups {
             let gid: Option<i64> = self
@@ -940,6 +948,21 @@ mod tests {
         store.ensure_restore_groups(&["Work".into(),"QA".into(),"Work".into()])?;
         store.update_connection(1,ConnectionDraft {groups:Some(vec!["Work".into(),"QA".into()]),..Default::default()})?;
         assert_eq!(store.connection_rows()?[0].groups,["Work","QA"]);
+        for (folders, unchanged) in [
+            (vec!["Work", "QA"], true),
+            (vec!["Work"], false),
+            (vec!["Work", "QA"], false),
+        ] {
+            store.mark_synced("a", 1, &key, store.sync_inventory("a")?[0].2)?;
+            store.update_connection(1, ConnectionDraft {
+                groups: Some(folders.into_iter().map(str::to_owned).collect()),
+                ..Default::default()
+            })?;
+            assert_eq!(store.sync_inventory("a")?[0].3, unchanged);
+        }
+        store.mark_synced("a", 1, &key, store.sync_inventory("a")?[0].2)?;
+        store.rename_connection_group("QA", "Testing")?;
+        assert!(!store.sync_inventory("a")?[0].3);
         store.db.execute("DELETE FROM connections WHERE id=1",[])?;
         assert!(store.sync_inventory("a")?.is_empty());
         store.db.execute("INSERT INTO connections(id,name,connection_string,created_at) VALUES (2,'Demo','sqlite::memory:',2)",[])?;
@@ -1046,6 +1069,17 @@ impl Store {
             );
             CREATE TRIGGER IF NOT EXISTS sync_forget AFTER DELETE ON connections
             BEGIN DELETE FROM device_sync_ids WHERE local_id=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_added AFTER INSERT ON connection_group_members
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=NEW.connection_id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_removed AFTER DELETE ON connection_group_members
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=OLD.connection_id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_moved AFTER UPDATE ON connection_group_members
+            WHEN OLD.group_id IS NOT NEW.group_id OR OLD.connection_id IS NOT NEW.connection_id
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id IN (NEW.connection_id,OLD.connection_id); END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_renamed AFTER UPDATE OF name ON connection_groups
+            WHEN OLD.name IS NOT NEW.name
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id IN
+                (SELECT connection_id FROM connection_group_members WHERE group_id=NEW.id); END;
             DROP TRIGGER IF EXISTS sync_changed;
             CREATE TRIGGER IF NOT EXISTS sync_changed_v2 AFTER UPDATE ON connections
             WHEN OLD.name IS NOT NEW.name
