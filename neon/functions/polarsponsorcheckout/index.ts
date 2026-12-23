@@ -17,15 +17,8 @@ const log = (step: string, data?: unknown) => {
   console.log(JSON.stringify({ ts: new Date().toISOString(), step, data }));
 };
 
-/** Public prefix avatar URLs must stay under. Transitional: Neon storage
- * prefix via AVATAR_BASE_URL, else the legacy Supabase public path. */
 function avatarPrefix(): string | null {
-  const configured = (process.env.AVATAR_BASE_URL || "").replace(/\/+$/, "");
-  if (configured) return configured;
-  const legacy = (process.env.LEGACY_SUPABASE_URL || "").replace(/\/+$/, "");
-  return legacy
-    ? `${legacy}/storage/v1/object/public/avatars/sponsors/`
-    : null;
+  return process.env.AVATAR_BASE_URL?.replace(/\/+$/, "") || null;
 }
 
 export default {

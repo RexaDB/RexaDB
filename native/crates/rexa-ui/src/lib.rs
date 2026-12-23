@@ -11,6 +11,7 @@ pub mod button;
 pub mod calendar;
 pub mod command;
 pub mod controls;
+pub mod data_table;
 pub mod disclosure;
 pub mod display;
 pub mod gallery;

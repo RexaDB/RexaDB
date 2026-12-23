@@ -3,6 +3,22 @@ import { json } from "../_shared/cors";
 
 const pool = makePool();
 
+// Historical Polar events can carry the pre-import UUID.
+async function accountId(value: unknown): Promise<string | null> {
+  if (typeof value !== "string") return null;
+  const { rows } = await pool.query(
+    `SELECT u.id FROM neon_auth."user" u
+     LEFT JOIN rexa_private.account_import m ON m.new_id = u.id
+     WHERE u.id::text = $1 OR m.old_id::text = $1`, [value],
+  );
+  return rows.length === 1 ? rows[0].id : null;
+}
+
+function metadataId(value: unknown) {
+  const meta = value as Record<string, unknown> | undefined;
+  return meta?.neon_user_id ?? meta?.supabase_user_id;
+}
+
 const log = (step: string, data?: unknown) => {
   console.log(JSON.stringify({ ts: new Date().toISOString(), step, data }));
 };
@@ -215,12 +231,11 @@ export default {
       if (eventType.startsWith("customer.")) {
         const customer = resolvedData as Record<string, unknown>;
         const customerId = (customer.id as string | undefined) ?? null;
-        const userId =
+        const userId = await accountId(
           (customer.external_id as string | undefined) ??
           (customer.user_id as string | undefined) ??
-          ((customer.metadata as Record<string, unknown> | undefined)
-            ?.supabase_user_id as string | undefined) ??
-          null;
+          metadataId(customer.metadata) ??
+          null);
         const email = (customer.email as string | undefined) ?? null;
 
         await upsertBillingCustomer({ userId, providerCustomerId: customerId, email });
@@ -241,13 +256,11 @@ export default {
           (payload.customer_id as string | undefined) ??
           ((customerObj as Record<string, unknown>).id as string | undefined) ??
           null;
-        const userId =
+        const userId = await accountId(
           ((customerObj as Record<string, unknown>).external_id as string | undefined) ??
           (payload.user_id as string | undefined) ??
-          ((payload.metadata as Record<string, unknown> | undefined)?.supabase_user_id as
-            | string
-            | undefined) ??
-          null;
+          metadataId(payload.metadata) ??
+          null);
         const email =
           (payload.customer_email as string | undefined) ??
           ((customerObj as Record<string, unknown>).email as string | undefined) ??
@@ -355,11 +368,11 @@ export default {
         if (orderType === "otl" || orderPlanCode === "otl") {
           const customerObj2 =
             (payload.customer as Record<string, unknown> | undefined) ?? {};
-          const otlUserId =
-            (metadata.supabase_user_id as string | undefined) ??
+          const otlUserId = await accountId(
+            metadataId(metadata) ??
             (customerObj2.external_id as string | undefined) ??
             (payload.user_id as string | undefined) ??
-            null;
+            null);
 
           if (!otlUserId) {
             log("otl:skip_no_user_id", { eventType });
@@ -384,11 +397,11 @@ export default {
           (payload.metadata as Record<string, unknown> | undefined) ?? {};
         const customerObj =
           (payload.customer as Record<string, unknown> | undefined) ?? {};
-        const userId =
-          (metadata.supabase_user_id as string | undefined) ??
+        const userId = await accountId(
+          metadataId(metadata) ??
           (customerObj.external_id as string | undefined) ??
           (payload.user_id as string | undefined) ??
-          null;
+          null);
         const planCode = (metadata.plan_code as string | undefined) ?? null;
         const interval =
           (metadata.interval as string | undefined) ??

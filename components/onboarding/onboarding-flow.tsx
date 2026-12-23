@@ -14,6 +14,7 @@ import { getBackendAuth } from "@/lib/supabase/backend-client";
 import {
   activateLocalUserProfile,
   syncAuthenticatedUserProfile,
+  saveProfileName,
 } from "@/lib/auth/user-profile";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -153,7 +154,7 @@ export function OnboardingFlow({
     const { data, error } = await (await getBackendAuth()).verifyOtp({
       email: email.trim().toLowerCase(),
       token,
-      type: authMode === "sign-up" ? "signup" : "email",
+      type: "email",
     });
     setLoading(false);
 
@@ -168,7 +169,12 @@ export function OnboardingFlow({
       return;
     }
 
-    const synced = await syncAuthenticatedUserProfile(user);
+    const synced = authMode === "sign-up"
+      ? await saveProfileName(fullName, user.id).catch(() => {
+          toast.error("Signed in. Open Profile to retry syncing your name.");
+          return syncAuthenticatedUserProfile({ ...user, user_metadata: { ...user.user_metadata, name: fullName.trim() } });
+        })
+      : await syncAuthenticatedUserProfile(user);
     if (!synced.result.success) {
       toast.error(synced.result.error || "Signed in, but your profile did not sync yet.");
     }

@@ -131,6 +131,24 @@ export function loadStoredDisplayName(): string {
   return displayName?.trim() ?? "";
 }
 
+export async function saveProfileName(value: string, expectedId?: string) {
+  const name = value.trim();
+  if (!name) throw new Error("Enter your name.");
+  const client = await getBackendClient();
+  const { data: { user } } = await client.auth.getUser();
+  if (!user || (expectedId && expectedId !== user.id)) throw new Error("Sign in again.");
+  const updated = await client.auth.updateUser({ data: { name } });
+  if (updated.error) throw updated.error;
+  const { data, error } = await client.from("profiles").update({ full_name: name })
+    .eq("id", user.id).select("id");
+  if (error) throw error;
+  if (!data?.length) {
+    const inserted = await client.from("profiles").insert({ id: user.id, email: user.email, full_name: name });
+    if (inserted.error) throw inserted.error;
+  }
+  return syncAuthenticatedUserProfile({ ...user, user_metadata: { ...user.user_metadata, name } });
+}
+
 export async function syncAuthenticatedUserProfile<T extends UserLike>(user: T) {
   const name = await resolveSupabaseUserDisplayName(user);
   clearLocalModePreference();

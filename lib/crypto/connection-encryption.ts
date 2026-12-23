@@ -18,7 +18,7 @@ function fromBase64(value: string) {
   return bytes;
 }
 
-async function deriveKey(passphrase: string, salt: Uint8Array) {
+async function deriveKey(passphrase: string, salt: Uint8Array, iterations: number) {
   const baseKey = await crypto.subtle.importKey(
     "raw",
     textEncoder.encode(passphrase),
@@ -31,7 +31,7 @@ async function deriveKey(passphrase: string, salt: Uint8Array) {
     {
       name: "PBKDF2",
       salt: saltBuffer,
-      iterations: 250_000,
+      iterations,
       hash: "SHA-256",
     },
     baseKey,
@@ -41,10 +41,10 @@ async function deriveKey(passphrase: string, salt: Uint8Array) {
   );
 }
 
-export async function encryptConnectionString(passphrase: string, plaintext: string) {
+export async function encryptConnectionString(passphrase: string, plaintext: string, iterations = 250_000) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt, iterations);
   const ciphertext = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv },
     key,
@@ -61,9 +61,10 @@ export async function decryptConnectionString(
   passphrase: string,
   encrypted: string,
   iv: string,
-  salt: string
+  salt: string,
+  iterations = 250_000
 ) {
-  const key = await deriveKey(passphrase, fromBase64(salt));
+  const key = await deriveKey(passphrase, fromBase64(salt), iterations);
   const plaintext = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: fromBase64(iv) },
     key,

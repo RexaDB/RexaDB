@@ -130,7 +130,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 import type { User } from "@supabase/supabase-js";
-import { getBackendAuth, getBackendClient } from "@/lib/supabase/backend-client";
+import { getBackendAuth } from "@/lib/supabase/backend-client";
 import { getConnectionsResult, getStoredUserProfile } from "@/lib/api/actions-client";
 import {
   deleteConnectionCredential,
@@ -147,10 +147,7 @@ import {
   syncAuthenticatedUserProfile,
 } from "@/lib/auth/user-profile";
 import { useEntitlementState } from "@/hooks/use-entitlement-state";
-import {
-  encryptConnectionString,
-  decryptConnectionString,
-} from "@/lib/crypto/connection-encryption";
+import { CloudBackup } from "./cloud-backup";
 import { mergeConnections } from "@/lib/studio/connection-merge";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
@@ -247,13 +244,6 @@ import { PLANETSCALE_LOGIN_ENABLED } from "@/lib/planetscale/auth";
 
 // Removed Pattern import
 
-function fmtErr(error: unknown, fallback: string): string {
-  return error instanceof Error
-    ? error.message
-    : typeof error === "string"
-      ? error
-      : JSON.stringify(error);
-}
 
 type ConnectionScreen =
   | "list"
@@ -1301,27 +1291,9 @@ export function ConnectionManager({
   const [isSessionActive, setIsSessionActive] = useState(false);
   const [authResolved, setAuthResolved] = useState(false);
   const [localMode, setLocalMode] = useState(false);
-  const cloudSyncEnabledKey = "rexa-db-cloud-sync-enabled";
-  const cloudSyncKeyStorage = "rexa-db-cloud-sync-key";
-
-  const reportRendererError = useCallback((context: string, error: unknown) => {
-    const payload = {
-      context,
-      error:
-        error instanceof Error
-          ? { message: error.message, stack: error.stack }
-          : error,
-    };
-    try {
-      console.error("[cloud-sync]", payload);
-    } catch {
-      // ignore
-    }
-    try {
-      console.log("[debug:renderer]", payload);
-    } catch {
-      // ignore
-    }
+  useEffect(() => {
+    sessionStorage.removeItem("rexa-db-cloud-sync-key");
+    sessionStorage.removeItem("rexa-db-cloud-sync-enabled");
   }, []);
   const [localDisplayName, setLocalDisplayName] = useState("");
   const [manageMenuOpen, setManageMenuOpen] = useState(false);
@@ -1346,15 +1318,9 @@ export function ConnectionManager({
   const [deleteOption, setDeleteOption] = useState<
     "with-connections" | "keep-connections"
   >("keep-connections");
-  const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
-  const [cloudSyncLoading, setCloudSyncLoading] = useState(false);
-  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
-  const [cloudSyncKey, setCloudSyncKey] = useState<string | null>(null);
-  const [cloudSyncKeyInput, setCloudSyncKeyInput] = useState("");
-  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
-  const cloudSyncTimerRef = useRef<number | null>(null);
+
   const supabaseImportReloadTimerRef = useRef<number | null>(null);
-  const cloudSyncInFlightRef = useRef(false);
+
   const [isThemeCreatorOpen, setIsThemeCreatorOpen] = useState(false);
 
   const selectedAppTheme = useMemo(() => {
@@ -1414,7 +1380,7 @@ export function ConnectionManager({
   }>({ open: false, conn: null, data: null, loading: false });
 
   const connectionsRef = useRef<Connection[]>([]);
-  const cloudSyncKeyRef = useRef<string | null>(null);
+
   const can = useCallback(
     (permission: string): boolean => {
       if (!workspaceMode) return true;
@@ -2139,151 +2105,12 @@ export function ConnectionManager({
     }
   };
 
-  const canUseCloudSync = Boolean(user && plan.cloudEnabled && !localMode);
 
-  const listCloudConnections = useCallback(async () => {
-    const supabase = await getBackendClient();
-    const { data, error } = await supabase
-      .from("cloud_connections")
-      .select("id, name, encrypted_connection, iv, salt, sort_order")
-      .order("sort_order", { ascending: true });
-    if (error) throw error;
-    return Array.isArray(data) ? data : [];
-  }, []);
-
-  const tryBeginCloudSync = (): boolean => {
-    if (!canUseCloudSync || !cloudSyncKeyRef.current) return false;
-    if (cloudSyncInFlightRef.current) return false;
-    cloudSyncInFlightRef.current = true;
-    setCloudSyncLoading(true);
-    setCloudSyncError(null);
-    return true;
-  };
-
-  const pushLocalConnectionsToCloud = useCallback(async () => {
-    if (!tryBeginCloudSync()) return;
-    const supabase = await getBackendClient();
-    try {
-      const localConnections = connectionsRef.current;
-      const cloudConnections = await listCloudConnections();
-      const localNames = new Set(localConnections.map((conn) => conn.name));
-      await Promise.all(
-        cloudConnections
-          .filter((row: any) => !localNames.has(row.name))
-          .map((row: any) =>
-            supabase.rpc("delete_cloud_connection", { p_id: row.id }),
-          ),
-      );
-
-      for (let i = 0; i < localConnections.length; i += 1) {
-        const conn = localConnections[i];
-        const { encrypted, iv, salt } = await encryptConnectionString(
-          cloudSyncKeyRef.current!,
-          conn.connectionString,
-        );
-        const { error } = await supabase.rpc("save_cloud_connection", {
-          p_id: null,
-          p_name: conn.name,
-          p_encrypted_connection: encrypted,
-          p_iv: iv,
-          p_salt: salt,
-          p_sort_order: i,
-        });
-        if (error) throw error;
-      }
-      setLastCloudSyncAt(Date.now());
-    } catch (error: any) {
-      reportRendererError("pushLocalConnectionsToCloud", error);
-      setCloudSyncError(fmtErr(error, "Failed to sync connections."));
-    } finally {
-      cloudSyncInFlightRef.current = false;
-      setCloudSyncLoading(false);
-    }
-  }, [canUseCloudSync, listCloudConnections]);
-
-  const pullCloudConnections = useCallback(async () => {
-    if (!tryBeginCloudSync()) return;
-    try {
-      const cloudConnections = await listCloudConnections();
-      const localConnections = connectionsRef.current;
-      const localNames = new Set(localConnections.map((conn) => conn.name));
-      let created = 0;
-      for (const row of cloudConnections) {
-        if (localNames.has(row.name)) continue;
-        const connectionString = await decryptConnectionString(
-          cloudSyncKeyRef.current!,
-          row.encrypted_connection,
-          row.iv,
-          row.salt,
-        );
-        const res = await createConnection({
-          name: row.name,
-          connectionString,
-          connectionType: detectProvider(connectionString, null) ?? undefined,
-          maxConnections: plan.maxConnections,
-        });
-        if (res.success) {
-          created += 1;
-        }
-      }
-      if (created > 0) {
-        await loadConnections();
-      }
-      setLastCloudSyncAt(Date.now());
-    } catch (error: any) {
-      reportRendererError("pullCloudConnections", error);
-      setCloudSyncError(fmtErr(error, "Failed to sync connections."));
-    } finally {
-      cloudSyncInFlightRef.current = false;
-      setCloudSyncLoading(false);
-    }
-  }, [canUseCloudSync, listCloudConnections, plan.maxConnections]);
-
-  const runInitialCloudSync = useCallback(async () => {
-    if (!canUseCloudSync || !cloudSyncKeyRef.current) return;
-    setCloudSyncLoading(true);
-    setCloudSyncError(null);
-    try {
-      const cloudConnections = await listCloudConnections();
-      const localConnections = connectionsRef.current;
-      if (localConnections.length === 0 && cloudConnections.length > 0) {
-        await pullCloudConnections();
-      } else if (localConnections.length > 0 && cloudConnections.length === 0) {
-        await pushLocalConnectionsToCloud();
-      } else if (localConnections.length > 0 && cloudConnections.length > 0) {
-        await pullCloudConnections();
-        await pushLocalConnectionsToCloud();
-      }
-    } catch (error: any) {
-      reportRendererError("runInitialCloudSync", error);
-      setCloudSyncError(fmtErr(error, "Failed to sync connections."));
-    } finally {
-      setCloudSyncLoading(false);
-    }
-  }, [
-    canUseCloudSync,
-    listCloudConnections,
-    pullCloudConnections,
-    pushLocalConnectionsToCloud,
-  ]);
-
-  const queueCloudPush = useCallback(() => {
-    if (!canUseCloudSync || !cloudSyncKeyRef.current) return;
-    if (cloudSyncTimerRef.current) {
-      window.clearTimeout(cloudSyncTimerRef.current);
-    }
-    cloudSyncTimerRef.current = window.setTimeout(() => {
-      void pushLocalConnectionsToCloud();
-    }, 600);
-  }, [canUseCloudSync, pushLocalConnectionsToCloud]);
 
   useEffect(() => {
     connectionsRef.current = connections;
   }, [connections]);
 
-  useEffect(() => {
-    cloudSyncKeyRef.current = cloudSyncKey;
-  }, [cloudSyncKey]);
 
   useEffect(() => {
     initStudioAuth()
@@ -2524,35 +2351,7 @@ export function ConnectionManager({
     };
   }, []);
 
-  useEffect(() => {
-    if (!canUseCloudSync) {
-      setCloudSyncEnabled(false);
-      setCloudSyncKey(null);
-      return;
-    }
-    if (typeof window === "undefined") return;
-    const enabled = window.sessionStorage.getItem(cloudSyncEnabledKey) === "1";
-    const storedKey = window.sessionStorage.getItem(cloudSyncKeyStorage);
-    if (enabled && storedKey) {
-      setCloudSyncEnabled(true);
-      setCloudSyncKey(storedKey);
-    }
-  }, [canUseCloudSync, cloudSyncEnabledKey, cloudSyncKeyStorage]);
 
-  useEffect(() => {
-    if (!cloudSyncEnabled || !cloudSyncKey || !canUseCloudSync) return;
-    void runInitialCloudSync();
-    const intervalId = window.setInterval(() => {
-      void pullCloudConnections();
-    }, 60_000);
-    return () => window.clearInterval(intervalId);
-  }, [
-    cloudSyncEnabled,
-    cloudSyncKey,
-    canUseCloudSync,
-    pullCloudConnections,
-    runInitialCloudSync,
-  ]);
 
   const validateTursoCandidate = (candidate: string): boolean => {
     if (selectedProvider !== "turso") return true;
@@ -2568,61 +2367,6 @@ export function ConnectionManager({
     return true;
   };
 
-  const getCloudSyncKeyOrWarn = (): string | null => {
-    // Totally free: cloud sync available to any signed-in user.
-    if (!user || localMode) {
-      toast.error("Sign in to enable cloud sync.");
-      return null;
-    }
-    const key = cloudSyncKeyInput.trim();
-    if (!key) {
-      toast.error("Enter your encryption key.");
-      return null;
-    }
-    return key;
-  };
-
-  const handleEnableCloudSync = async () => {
-    const key = getCloudSyncKeyOrWarn();
-    if (!key) return;
-    try {
-      setCloudSyncKey(key);
-      setCloudSyncEnabled(true);
-      if (typeof window !== "undefined") {
-        window.sessionStorage.setItem(cloudSyncEnabledKey, "1");
-        window.sessionStorage.setItem(cloudSyncKeyStorage, key);
-      }
-      await runInitialCloudSync();
-    } catch (error: any) {
-      reportRendererError("handleEnableCloudSync", error);
-      setCloudSyncError(fmtErr(error, "Failed to enable sync."));
-    }
-  };
-
-  const handleFetchCloudConnections = async () => {
-    const key = getCloudSyncKeyOrWarn();
-    if (!key) return;
-    setCloudSyncError(null);
-    setCloudSyncKey(key);
-    cloudSyncKeyRef.current = key;
-    try {
-      await pullCloudConnections();
-    } catch (error: any) {
-      reportRendererError("handleFetchCloudConnections", error);
-      setCloudSyncError(fmtErr(error, "Failed to fetch connections."));
-    }
-  };
-
-  const handleDisableCloudSync = () => {
-    setCloudSyncEnabled(false);
-    setCloudSyncKey(null);
-    setCloudSyncKeyInput("");
-    setCloudSyncError(null);
-    if (typeof window !== "undefined") {
-      window.sessionStorage.removeItem(cloudSyncEnabledKey);
-      window.sessionStorage.removeItem(cloudSyncKeyStorage);
-    }
-  };
 
   const handleLogout = async () => {
     const { error } = await (await getBackendAuth()).signOut();
@@ -3030,7 +2774,6 @@ export function ConnectionManager({
           navigateConnectionScreen("list");
           setEditingConnection(null);
           await loadConnections();
-          queueCloudPush();
         } else {
           toast.error(res.error ?? "Failed to save connection.");
         }
@@ -3054,7 +2797,6 @@ export function ConnectionManager({
           resetConnectionDraft();
           navigateConnectionScreen("list");
           await loadConnections();
-          queueCloudPush();
         } else {
           toast.error(res.error ?? "Failed to save connection.");
         }
@@ -3611,7 +3353,6 @@ export function ConnectionManager({
         // Ignore.
       }
       await loadConnections();
-      if (!workspaceMode) queueCloudPush();
     } else {
       toast.error(res.error ?? "Failed to delete connection.");
     }
@@ -3622,7 +3363,6 @@ export function ConnectionManager({
     const res = await updateConnection(conn.id, { isFavorite: nextValue });
     if (res.success) {
       await loadConnections();
-      if (!workspaceMode) queueCloudPush();
       toast.success(
         nextValue ? "Added to favorites" : "Removed from favorites",
       );
@@ -3641,7 +3381,6 @@ export function ConnectionManager({
     const res = await updateConnection(conn.id, { groups: next });
     if (res.success) {
       await loadConnections();
-      if (!workspaceMode) queueCloudPush();
     } else {
       toast.error(res.error ?? "Failed to update folders.");
     }
@@ -3940,9 +3679,8 @@ export function ConnectionManager({
         toast.error(result.error ?? "Failed to save connection order.");
         return;
       }
-      queueCloudPush();
     },
-    [dragReorderEnabled, updateConnectionOrder, queueCloudPush],
+    [dragReorderEnabled, updateConnectionOrder],
   );
 
   const reorderConnections = useCallback(
@@ -5843,108 +5581,37 @@ export function ConnectionManager({
               </div>
             </div>
           ) : connectionScreen === "cloud-sync" ? (
-            <div className="flex flex-col h-full w-full max-w-3xl mx-auto px-6 py-8 text-foreground">
-              <div className="flex items-center justify-between mb-8">
-                <div className="flex items-center gap-3">
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-9 w-9 text-muted-foreground hover:text-foreground"
-                    onClick={() => navigateConnectionScreen("list")}
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                  </Button>
-                  <div>
-                    <h2 className="text-sm font-bold tracking-tight">
-                      Cloud Sync
-                    </h2>
-                    <p className="text-muted-foreground text-sm mt-1">
-                      Encrypted sync across devices.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-studio-border/60 bg-studio-bg/40 p-4 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-semibold">
-                      Cloud Sync (Encrypted)
-                    </h3>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Connections stay local unless you enable encrypted sync.
-                      We never store your key.
-                    </p>
-                  </div>
-                  <Switch
-                    checked={cloudSyncEnabled}
-                    onCheckedChange={(checked) => {
-                      if (checked) {
-                        void handleEnableCloudSync();
-                      } else {
-                        handleDisableCloudSync();
-                      }
-                    }}
-                    disabled={!plan.cloudEnabled}
-                  />
-                </div>
-                {plan.cloudEnabled && !cloudSyncEnabled && (
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <Input
-                      type="password"
-                      value={cloudSyncKeyInput}
-                      onChange={(event) =>
-                        setCloudSyncKeyInput(event.target.value)
-                      }
-                      placeholder="Encryption key"
-                      className="h-9 text-sm border-border/60 bg-background"
-                    />
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-9 border-border/60"
-                        onClick={() => void handleFetchCloudConnections()}
-                      >
-                        Get Connections
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-9 bg-primary text-primary-foreground hover:bg-primary/90"
-                        onClick={() => void handleEnableCloudSync()}
-                      >
-                        Enable Sync
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                {cloudSyncEnabled && (
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-xs text-muted-foreground">
-                      {cloudSyncLoading
-                        ? "Syncing..."
-                        : lastCloudSyncAt
-                          ? `Last synced ${new Date(lastCloudSyncAt).toLocaleTimeString()}`
-                          : "Syncing enabled."}
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-8 text-xs border-border/60"
-                      onClick={() => void runInitialCloudSync()}
-                    >
-                      Sync now
-                    </Button>
-                  </div>
-                )}
-                {cloudSyncError && (
-                  <p className="text-xs text-destructive">{cloudSyncError}</p>
-                )}
-              </div>
-            </div>
+            <CloudBackup
+              key={isSessionActive && !localMode && !workspaceMode ? user?.id : "offline"}
+              owner={isSessionActive && !localMode && !workspaceMode ? user?.id : undefined}
+              email={user?.email}
+              connections={connections}
+              unlock={unlockConnectionSecrets}
+              restore={async (draft) => {
+                if (draft.groups?.length) {
+                  const existing = new Set((await fetchConnectionGroups()).map(g => g.name));
+                  for (const folderName of new Set(draft.groups)) {
+                    if (existing.has(folderName)) continue;
+                    const created = await sidecarFetch("/api/connections/groups/add", {
+                      method: "POST",
+                      body: JSON.stringify({ folderName }),
+                    });
+                    if (!created.success && !(await fetchConnectionGroups()).some(g => g.name === folderName)) {
+                      return false;
+                    }
+                  }
+                }
+                const result = await createConnection({
+                  ...draft,
+                  connectionType: draft.connectionType ??
+                    detectProvider(draft.connectionString, null) ?? undefined,
+                  maxConnections: plan.maxConnections,
+                });
+                return result.success;
+              }}
+              reload={loadConnections}
+              back={() => navigateConnectionScreen("list")}
+            />
           ) : connectionScreen === "compare" ? (
             <ConnectionSchemaCompareScreen
               connections={connections}
@@ -7352,7 +7019,6 @@ export function ConnectionManager({
               result.skippedLimit;
             if (result.imported > 0) {
               void loadConnections();
-              queueCloudPush();
               if (result.skippedLimit > 0) {
                 toast.warning(
                   `Imported ${result.imported} of ${totalActive} active projects — ${result.skippedLimit} skipped by connection limit`,
@@ -7400,7 +7066,6 @@ export function ConnectionManager({
               result.skippedNameless;
             if (result.imported > 0) {
               void loadConnections();
-              queueCloudPush();
               if (result.skippedLimit > 0) {
                 toast.warning(
                   `Imported ${result.imported} of ${total} databases — ${result.skippedLimit} skipped by connection limit`,
@@ -7551,14 +7216,14 @@ export function ConnectionManager({
             <ArrowRightLeft className="w-4 h-4" /> Transfer Project
           </DropdownMenuItem>
           <DropdownMenuSeparator className="bg-border/60" />
-          <DropdownMenuItem
+          <DropdownMenuItem disabled={!isSessionActive || localMode || !!workspaceMode}
             onClick={() => {
               navigateConnectionScreen("cloud-sync");
               setManageMenuOpen(false);
             }}
             className="gap-2 focus:bg-muted/50"
           >
-            <ShieldCheck className="w-4 h-4" /> Cloud Sync
+            <ShieldCheck className="w-4 h-4" /> Cloud sync
           </DropdownMenuItem>
           <DropdownMenuSeparator className="bg-border/60" />
           <DropdownMenuItem

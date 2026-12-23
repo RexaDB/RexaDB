@@ -87,6 +87,9 @@ pub struct ConnectionsScreen {
     tags: HashMap<String, Hsla>,
     icons: HashMap<i64, Arc<Image>>,
     avatar: Option<Arc<Image>>,
+    sync_status: (IconName,String),
+    sync_requested: bool,
+    sync_running: bool,
     user_name: String,
     user_email: String,
     pub(crate) accounts: accounts::AccountSummary,
@@ -131,6 +134,9 @@ impl ConnectionsScreen {
             tags: HashMap::new(),
             icons: HashMap::new(),
             avatar: None,
+            sync_status: (IconName::CloudOff,"Checking cloud…".into()),
+            sync_requested: true,
+            sync_running: false,
             user_name: "User".into(),
             user_email: String::new(),
             accounts: accounts::AccountSummary::default(),
@@ -157,11 +163,25 @@ impl ConnectionsScreen {
         // EditProfileModal saved a new avatar: reload it (the header keeps the loaded image).
         let profile_sub = cx.subscribe(&rexa_core::studio_bus(cx), |this, _, ev: &rexa_core::StudioEvent, cx| {
             if matches!(ev, rexa_core::StudioEvent::ProfileChanged) {
+                this.sync_requested=true;
+                this.user_name = rexa_settings::profile::local_display_name();
                 this.avatar = crate::profile_modal::stored_avatar().and_then(|v| images::from_data_url(&v));
                 cx.notify();
             }
         });
         this._subs.push(profile_sub);
+        this._subs.push(cx.observe_window_activation(window, |this,window,cx| {
+            if window.is_window_active() { this.sync_requested=true; cx.notify(); }
+        }));
+        cx.spawn(async move |this,cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                if this.update(cx,|s,cx|{
+                    s.sync_requested=true;
+                    cx.notify();
+                }).is_err(){break;}
+            }
+        }).detach();
         this.reload();
         window.focus(&this.focus, cx);
         this
@@ -189,6 +209,7 @@ impl ConnectionsScreen {
 
     /// `loadConnections` (+ tag library, folders, accounts, profile).
     pub fn reload(&mut self) {
+        self.sync_requested=true;
         let loaded = Store::open().and_then(|s| {
             Ok((s.connection_rows()?, s.connection_groups()?, s.connection_tag_library()?, s.stored_user_profile().ok().flatten()))
         });
@@ -969,8 +990,28 @@ impl ConnectionsScreen {
         )
     }
 
+    fn check_cloud(&mut self,cx:&mut Context<Self>) {
+        if self.sync_running || !self.sync_requested {return;}
+        self.sync_running=true;
+        self.sync_requested=false;
+        let task=rexa_core::runtime::spawn(rexa_settings::check_sync());
+        cx.spawn(async move |this,cx|{
+            let result=task.await;
+            this.update(cx,|s,cx|{
+                s.sync_running=false;
+                s.sync_status=match result {
+                    Ok(Some((true,label))) => (IconName::Cloud,label),
+                    Ok(Some((false,label))) => (IconName::CloudOff,label),
+                    Ok(None) => (IconName::CloudOff,"Sign in to sync".into()),
+                    Err(_) => (IconName::CloudOff,"Couldn’t check cloud".into()),
+                };
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
     fn render_nav_user(&self, _t: &Tokens, cx: &App) -> impl IntoElement {
-        rexa_ui::NavUser::new("nav-user", self.user_name.clone(), self.user_email.clone(), self.avatar.clone()).render(cx)
+        rexa_ui::NavUser::new("nav-user", self.user_name.clone(), self.user_email.clone(), self.avatar.clone()).with_connection_sync(self.sync_status.0.clone(), self.sync_status.1.clone()).render(cx)
     }
 
     fn render_title_row(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1305,7 +1346,7 @@ impl ConnectionsScreen {
                                 rexa_core::navigate(rexa_core::Route::ConnectionScreen("transfer".into()), cx)
                             }))
                             .separator()
-                            .item(MenuItem::new("Cloud Sync").icon(IconName::ShieldCheck).on_select(|_, cx| {
+                            .item(MenuItem::new("Cloud sync").icon(IconName::ShieldCheck).on_select(|_, cx| {
                                 rexa_core::navigate(rexa_core::Route::ConnectionScreen("cloud-sync".into()), cx)
                             }))
                             .separator()
@@ -1399,6 +1440,9 @@ impl ConnectionsScreen {
                         .on_select(act(Box::new(move |this, _, cx| this.toggle_favorite(id, cx)))),
                     )
                     .item(item("Copy URI").on_select(act(Box::new(move |this, _, cx| this.copy_uri(id, cx)))))
+                    .item(item("Cloud sync").icon(IconName::Cloud).icon_size(if list { 14. } else { 16. }).on_select(move |_, cx| {
+                        rexa_settings::open_connection_backup(id, providers::backup_provider, cx);
+                    }))
                     .item(item("Transfer Project").icon(IconName::ArrowRightLeft).icon_size(if list { 14. } else { 16. }).on_select(move |_, cx| {
                         rexa_core::navigate(rexa_core::Route::ConnectionScreen(format!("transfer:{id}")), cx)
                     }))
@@ -1975,6 +2019,7 @@ impl Focusable for ConnectionsScreen {
 impl Render for ConnectionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
+        if matches!(self.screen,Screen::List) { self.check_cloud(cx); }
         let content = match self.screen.clone() {
             Screen::List => div().flex().size_full().child(self.render_list_screen(&t, cx)).into_any_element(),
             Screen::NewSelect => self.render_new_select(&t, window, cx),

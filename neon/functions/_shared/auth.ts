@@ -44,37 +44,25 @@ export interface VerifiedUser {
   user_metadata?: Record<string, unknown>;
 }
 
-/**
- * Transitional caller verification: validates the caller's Supabase JWT
- * against the legacy Supabase Auth server and returns the user.
- *
- * TODO(neon-cutover): verify against Neon Auth (Better Auth session/JWKS)
- * once clients sign in via Neon, then drop LEGACY_SUPABASE_* env.
- */
-export async function verifySupabaseUser(
-  authHeader: string | null,
-): Promise<VerifiedUser | null> {
-  if (!authHeader) return null;
-  const base = (process.env.LEGACY_SUPABASE_URL || "").replace(/\/+$/, "");
-  const anon = process.env.LEGACY_SUPABASE_ANON_KEY || "";
-  if (!base || !anon) return null;
-  try {
-    const res = await fetch(`${base}/auth/v1/user`, {
-      headers: { apikey: anon, Authorization: authHeader },
-    });
-    if (!res.ok) return null;
-    const user = (await res.json()) as {
-      id?: string;
-      email?: string | null;
-      user_metadata?: Record<string, unknown>;
-    };
-    if (!user?.id) return null;
-    return {
-      id: user.id,
-      email: user.email ?? null,
-      user_metadata: user.user_metadata,
-    };
-  } catch {
-    return null;
-  }
+// Use the same verified identity and import checks as RLS. Never trust a
+// user ID or email supplied in the request body.
+const identityPool = makePool();
+export async function verifyNeonUser(authHeader: string | null): Promise<VerifiedUser | null> {
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  const base = process.env.NEON_DATA_API_URL;
+  if (!base) return null;
+  const response = await fetch(base.replace(/\/+$/, "") + "/rpc/auth_uid", {
+    method: "POST",
+    headers: { Authorization: authHeader, "Content-Type": "application/json" },
+    redirect: "error",
+    body: "{}",
+  });
+  if (!response.ok) return null;
+  const id = await response.json();
+  if (typeof id !== "string") return null;
+  const result = await identityPool.query(
+    `SELECT id, email, json_build_object('name', name, 'full_name', name) AS user_metadata
+     FROM neon_auth."user" WHERE id=$1 AND "emailVerified"`, [id],
+  );
+  return result.rows[0] ?? null;
 }

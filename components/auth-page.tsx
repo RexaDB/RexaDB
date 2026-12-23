@@ -16,6 +16,7 @@ import {
   LOCAL_MODE_STORAGE_KEY,
   LOCAL_NAME_STORAGE_KEY,
   syncAuthenticatedUserProfile,
+  saveProfileName,
 } from "@/lib/auth/user-profile";
 import { toast } from "sonner";
 
@@ -132,7 +133,7 @@ export function AuthPage() {
     const { data: otpData, error } = await (await getBackendAuth()).verifyOtp({
       email: email.trim().toLowerCase(),
       token,
-      type: authMode === "sign-up" ? "signup" : "email",
+      type: "email",
     });
     setAuthLoading(false);
 
@@ -159,7 +160,12 @@ export function AuthPage() {
     // authenticated user on the auth screen just because the best-effort
     // local profile sync (e.g. sidecar hiccup) failed. Warn and proceed;
     // the profile will resync on next hydrate (see hooks/use-auth-state.ts).
-    const syncResult = await syncAuthenticatedUserProfile(user);
+    const syncResult = authMode === "sign-up"
+      ? await saveProfileName(fullName, user.id).catch(() => {
+          toast.error("Signed in. Open Profile to retry syncing your name.");
+          return syncAuthenticatedUserProfile({ ...user, user_metadata: { ...user.user_metadata, name: fullName.trim() } });
+        })
+      : await syncAuthenticatedUserProfile(user);
     if (!syncResult.result.success) {
       console.error("[AUTH TRACE] profile sync failed:", syncResult.result.error);
       toast.error(

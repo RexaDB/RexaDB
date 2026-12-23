@@ -1,4 +1,4 @@
-import { makePool, verifySupabaseUser } from "../_shared/auth";
+import { makePool, verifyNeonUser } from "../_shared/auth";
 import { corsHeaders } from "../_shared/cors";
 import { polarRequest } from "../_shared/polar";
 
@@ -22,7 +22,7 @@ export default {
         process.env.APP_URL?.replace(/\/+$/, "") ?? "http://localhost:3000";
       const polarAccessToken = process.env.POLAR_ACCESS_TOKEN;
 
-      const user = await verifySupabaseUser(req.headers.get("Authorization"));
+      const user = await verifyNeonUser(req.headers.get("Authorization"));
       if (!user) {
         return new Response(JSON.stringify({ error: "Unauthorized" }), {
           status: 401,

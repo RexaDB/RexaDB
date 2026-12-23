@@ -235,6 +235,14 @@ impl Store {
     }
 
     fn sync_group_members(&self, id: i64, groups: &[String]) -> Result<()> {
+        let mut stmt = self.db.prepare(
+            "SELECT g.name FROM connection_group_members m JOIN connection_groups g ON g.id=m.group_id
+             WHERE m.connection_id=?1 ORDER BY m.id",
+        )?;
+        let current = stmt.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if current == groups {
+            return Ok(());
+        }
         self.db.execute("DELETE FROM connection_group_members WHERE connection_id = ?1", [id])?;
         for name in groups {
             let gid: Option<i64> = self
@@ -413,8 +421,9 @@ impl Store {
         if let Some(i) = &d.icon {
             set("icon", text(&normalize_icon(i.as_deref())?));
         }
-        // `group: Array.isArray(groups) ? groups[0] || null : (data.group || null)` — always written.
-        set("\"group\"", text(&d.groups.as_ref().and_then(|g| g.first().cloned())));
+        if let Some(groups) = &d.groups {
+            set("\"group\"", text(&groups.first().cloned()));
+        }
         if let Some(f) = d.is_favorite {
             set("is_favorite", V::Integer(f as i64));
         }
@@ -919,6 +928,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sync_inventory_tracks_only_the_saved_revision() -> Result<()> {
+        let store=Store { db: rusqlite::Connection::open_in_memory()? };
+        store.ensure_connection_tables()?;
+        store.db.execute("INSERT INTO connections(id,name,connection_string,created_at) VALUES (1,'Demo','sqlite::memory:',1)",[])?;
+        let (_,key,rev,saved)=store.sync_inventory("a")?.remove(0);
+        assert!(!saved);
+        assert_ne!(key,store.sync_inventory("b")?[0].1);
+        store.mark_synced("a",1,&key,rev)?;
+        store.update_connection(1,ConnectionDraft {last_active:Some(2),..Default::default()})?;
+        assert!(store.sync_inventory("a")?[0].3);
+        assert!(!store.sync_inventory("b")?[0].3);
+        store.db.execute("UPDATE connections SET name='Changed' WHERE id=1",[])?;
+        store.mark_synced("a",1,&key,rev)?;
+        assert!(!store.sync_inventory("a")?[0].3);
+        let fresh=store.snapshot_rows("a",&[1])?;
+        assert_eq!(fresh[0].0.conn.name,"Changed");
+        assert!(fresh[0].2>rev);
+        store.ensure_restore_groups(&["Work".into(),"QA".into(),"Work".into()])?;
+        store.update_connection(1,ConnectionDraft {groups:Some(vec!["Work".into(),"QA".into()]),..Default::default()})?;
+        assert_eq!(store.connection_rows()?[0].groups,["Work","QA"]);
+        for (folders, unchanged) in [
+            (vec!["Work", "QA"], true),
+            (vec!["Work"], false),
+            (vec!["Work", "QA"], false),
+        ] {
+            store.mark_synced("a", 1, &key, store.sync_inventory("a")?[0].2)?;
+            store.update_connection(1, ConnectionDraft {
+                groups: Some(folders.into_iter().map(str::to_owned).collect()),
+                ..Default::default()
+            })?;
+            assert_eq!(store.sync_inventory("a")?[0].3, unchanged);
+        }
+        store.mark_synced("a", 1, &key, store.sync_inventory("a")?[0].2)?;
+        store.rename_connection_group("QA", "Testing")?;
+        assert!(!store.sync_inventory("a")?[0].3);
+        store.db.execute("DELETE FROM connections WHERE id=1",[])?;
+        assert!(store.sync_inventory("a")?.is_empty());
+        store.db.execute("INSERT INTO connections(id,name,connection_string,created_at) VALUES (2,'Demo','sqlite::memory:',2)",[])?;
+        store.link_restored("a",2,&key)?;
+        assert_eq!(store.sync_inventory("a")?[0],(2,key,0,true));
+        Ok(())
+    }
+
+    #[test]
     fn strips_and_detects_secrets() {
         assert!(has_connection_secret("postgresql://u:p@h:5432/db", None, None));
         assert!(!has_connection_secret("postgresql://u@h:5432/db?sslmode=require", None, None));
@@ -978,5 +1031,96 @@ mod tests {
                 .unwrap();
             self.set_setting(key, value).unwrap();
         }
+    }
+}
+
+// Device-only correspondence. No credential material or hashes are used to
+// identify a connection. Different accounts get unrelated random IDs.
+impl Store {
+    pub fn snapshot_rows(&self, owner: &str, ids: &[i64]) -> Result<Vec<(ConnectionRow, String, i64)>> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut inventory: HashMap<_,_> = self.sync_inventory(owner)?.into_iter()
+            .map(|(id,key,revision,_)|(id,(key,revision))).collect();
+        let mut rows: HashMap<_,_> = self.connection_rows()?.into_iter().map(|r|(r.conn.id,r)).collect();
+        let mut result = Vec::new();
+        for id in ids {
+            let (key,revision) = inventory.remove(id).context("Choose a local connection.")?;
+            result.push((rows.remove(id).context("Connection no longer available.")?, key, revision));
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn ensure_restore_groups(&self, groups: &[String]) -> Result<()> {
+        self.ensure_connection_tables()?;
+        for name in groups {
+            self.db.execute("INSERT INTO connection_groups(name,created_at) VALUES (?1,?2) ON CONFLICT(name) DO NOTHING", (name,now_secs()))?;
+        }
+        Ok(())
+    }
+
+    pub fn sync_inventory(&self, owner: &str) -> Result<Vec<(i64,String,i64,bool)>> {
+        self.ensure_connection_tables()?;
+        self.db.execute_batch(r#"
+            CREATE TABLE IF NOT EXISTS device_sync_ids (
+                account TEXT NOT NULL, local_id INTEGER NOT NULL, opaque TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0, saved INTEGER,
+                PRIMARY KEY(account,local_id), UNIQUE(account,opaque)
+            );
+            CREATE TRIGGER IF NOT EXISTS sync_forget AFTER DELETE ON connections
+            BEGIN DELETE FROM device_sync_ids WHERE local_id=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_added AFTER INSERT ON connection_group_members
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=NEW.connection_id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_removed AFTER DELETE ON connection_group_members
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=OLD.connection_id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_moved AFTER UPDATE ON connection_group_members
+            WHEN OLD.group_id IS NOT NEW.group_id OR OLD.connection_id IS NOT NEW.connection_id
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id IN (NEW.connection_id,OLD.connection_id); END;
+            CREATE TRIGGER IF NOT EXISTS sync_folder_renamed AFTER UPDATE OF name ON connection_groups
+            WHEN OLD.name IS NOT NEW.name
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id IN
+                (SELECT connection_id FROM connection_group_members WHERE group_id=NEW.id); END;
+            DROP TRIGGER IF EXISTS sync_changed;
+            CREATE TRIGGER IF NOT EXISTS sync_changed_v2 AFTER UPDATE ON connections
+            WHEN OLD.name IS NOT NEW.name
+              OR OLD.connection_string IS NOT NEW.connection_string
+              OR OLD.connection_type IS NOT NEW.connection_type
+              OR OLD.host IS NOT NEW.host
+              OR OLD.port IS NOT NEW.port
+              OR OLD.database IS NOT NEW.database
+              OR OLD.username IS NOT NEW.username
+              OR OLD.password IS NOT NEW.password
+              OR OLD.ssl_mode IS NOT NEW.ssl_mode
+              OR OLD.auth_token IS NOT NEW.auth_token
+              OR OLD.credential_ref IS NOT NEW.credential_ref
+              OR OLD.credential_secret IS NOT NEW.credential_secret
+              OR OLD.color IS NOT NEW.color
+              OR OLD.tags IS NOT NEW.tags
+              OR OLD.icon IS NOT NEW.icon
+              OR OLD."group" IS NOT NEW."group"
+              OR OLD.is_favorite IS NOT NEW.is_favorite
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=NEW.id; END;
+        "#)?;
+        self.db.execute("INSERT OR IGNORE INTO device_sync_ids(account,local_id,opaque)
+            SELECT ?1,id,lower(hex(randomblob(16))) FROM connections c
+            WHERE c.connection_string NOT LIKE 'workspace:%' AND NOT EXISTS
+            (SELECT 1 FROM device_sync_ids d WHERE d.local_id=c.id AND d.account=?1)",[owner])?;
+        let mut stmt=self.db.prepare("SELECT local_id,opaque,revision,saved IS revision FROM device_sync_ids d
+            JOIN connections c ON d.local_id=c.id WHERE account=?1 AND c.connection_string NOT LIKE 'workspace:%'")?;
+        let rows=stmt.query_map([owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn mark_synced(&self, owner:&str, id:i64, opaque:&str, revision:i64) -> Result<()> {
+        self.db.execute("UPDATE device_sync_ids SET saved=?4 WHERE account=?1 AND local_id=?2 AND opaque=?3",
+            (owner,id,opaque,revision))?;
+        Ok(())
+    }
+
+    pub fn link_restored(&self, owner:&str, id:i64, opaque:&str) -> Result<()> {
+        self.db.execute("INSERT INTO device_sync_ids(account,local_id,opaque,saved) VALUES (?1,?2,?3,0)
+            ON CONFLICT(account,local_id) DO UPDATE SET opaque=excluded.opaque,saved=revision",
+            (owner,id,opaque))?;
+        Ok(())
     }
 }

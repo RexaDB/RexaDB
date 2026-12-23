@@ -153,6 +153,55 @@ pub fn provider_of(conn: &SavedConnection) -> String {
     detect(&conn.connection_string, Some(&conn.kind)).unwrap_or_else(|| "postgresql".into())
 }
 
+/// Display metadata only. Never use a user-supplied JDBC URL as an asset path.
+pub fn backup_provider(saved_type: &str, connection_string: &str) -> (String, Option<&'static str>) {
+    let kind = detect(connection_string, Some(saved_type)).unwrap_or_else(|| "Database".into()).to_ascii_lowercase();
+    let id = match kind.strip_suffix("-mgmt").unwrap_or(&kind) {
+        "mongo" => "mongodb",
+        "postgres" => "postgresql",
+        "sqlserver" => "mssql",
+        "libsql" => "turso",
+        "cloudflare" | "cloudflare-d1" => "d1",
+        "starbasedb" => "starbase",
+        other => other,
+    };
+    if id == "jdbc" {
+        let form = crate::fields::parse_jdbc(connection_string);
+        let url = if form.url.is_empty() { connection_string } else { &form.url };
+        // Several vendors share these URL prefixes and driver classes.
+        // A generic URL only tells us the protocol, not the vendor.
+        let protocol = url.split(':').nth(1).unwrap_or_default();
+        let base = match protocol.to_ascii_lowercase().as_str() {
+            "postgresql" => Some("postgresql"),
+            "mysql" => Some("mysql"),
+            "" if form.driver_class == "org.postgresql.Driver" => Some("postgresql"),
+            "" if form.driver_class == "com.mysql.cj.jdbc.Driver" => Some("mysql"),
+            _ => None,
+        };
+        if let Some(base) = base {
+            let (label, logo) = backup_provider(base, "");
+            return (format!("{label} (JDBC)"), logo);
+        }
+        let template = crate::fields::detect_driver_template(url).or_else(|| {
+            crate::fields::jdbc_templates().iter().find(|t| !form.driver_class.is_empty() && t.driver_class == form.driver_class)
+        });
+        if let Some(t) = template {
+            return (t.name.clone(), t.logo.as_deref().map(|s| s.trim_start_matches('/')));
+        }
+        return ("JDBC".into(), Some(logo_for("jdbc")));
+    }
+    match card(id) {
+        Some(c) => (c.label.into(), Some(match id {
+            "supabase" => "brand/supabase.svg",
+            "neon" => "brand/neon.svg",
+            "spacetimedb" => "brand/spacetimedb.svg",
+            "postgresql" => "providers/postgresql-brand.svg",
+            _ => c.logo,
+        })),
+        None => (id.replace(['-', '_'], " "), None),
+    }
+}
+
 /// `getConnectionTarget`: the monospace line at the bottom of a card.
 pub fn target(conn: &SavedConnection) -> String {
     let raw = conn.connection_string.as_str();
@@ -243,6 +292,21 @@ mod tests {
             database: None, username: None, password: None, auth_token: None, credential_ref: None,
             credential_secret: None, tags: vec![], icon: None, last_active: None,
         }
+    }
+
+    #[test]
+    fn backup_provider_uses_registered_metadata() {
+        for c in PROVIDER_CARDS {
+            let (label, logo) = backup_provider(c.id, "");
+            assert_eq!(label, if c.id == "jdbc" { "JDBC" } else { c.label });
+            assert!(std::path::Path::new("../../assets").join(logo.unwrap()).is_file());
+        }
+        assert_eq!(backup_provider("supabase-mgmt", "").0, "Supabase");
+        let (driver, mark) = backup_provider("jdbc", "jdbc://?jdbcUrl=jdbc%3Aoracle%3Athin%3A%40%2F%2Fhost");
+        assert_eq!(backup_provider("jdbc", "jdbc://?jdbcUrl=jdbc%3Apostgresql%3A%2F%2Fdb").0, "PostgreSQL (JDBC)");
+        assert_eq!(backup_provider("jdbc", "jdbc:mysql://db").0, "MySQL (JDBC)");
+        assert_eq!(driver, "Oracle");
+        assert_eq!(mark, Some("providers/jdbc/Oracle.svg"));
     }
 
     #[test]

@@ -13,11 +13,17 @@ pub struct NavUser {
     avatar: Option<Arc<Image>>,
     align: Align,
     side: Option<Side>,
+    connection_sync: Option<(IconName, String)>,
 }
 
 impl NavUser {
     pub fn new(id: impl Into<ElementId>, name: impl Into<String>, email: impl Into<String>, avatar: Option<Arc<Image>>) -> Self {
-        Self { id: id.into(), name: name.into(), email: email.into(), avatar, align: Align::End, side: None }
+        Self { id: id.into(), name: name.into(), email: email.into(), avatar, align: Align::End, side: None, connection_sync: None }
+    }
+    /// The connections manager exposes its backup page through the profile menu.
+    pub fn with_connection_sync(mut self, icon: IconName, summary: String) -> Self {
+        self.connection_sync = Some((icon,summary));
+        self
     }
     /// `dropdownAlign`.
     pub fn align(mut self, a: Align) -> Self {
@@ -37,14 +43,30 @@ impl NavUser {
             Some(image) => img(image.clone()).size(px(size)).rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             None => FallbackAvatar::new(name.to_string(), size).into_any_element(),
         };
-        let trigger = div().cursor_pointer().child(avatar_el(28., &avatar, &name));
+        let sync = self.connection_sync;
+        let trigger = div().relative().cursor_pointer().child(avatar_el(28., &avatar, &name))
+            .when_some(sync.as_ref(), |d,(icon,_)| d.child(
+                div()
+                    .absolute()
+                    .bottom(px(-3.))
+                    .right(px(-4.))
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(t.background)
+                    .border_1()
+                    .border_color(t.border)
+                    .child(crate::widgets::Icon::new(icon.clone()).size(px(12.)).text_color(t.foreground)),
+            ));
         let (fg, muted) = (t.foreground, t.muted_foreground);
         let mut menu = DropdownMenu::new(self.id).align(self.align).trigger(trigger);
         if let Some(s) = self.side {
             menu = menu.side(s);
         }
         menu.menu(move |menu, _, _| {
-            menu.w(240.)
+            let menu = menu.w(240.)
                 .custom(
                     div()
                         .flex()
@@ -63,8 +85,15 @@ impl NavUser {
                 .separator()
                 .item(MenuItem::new("Profile").icon(IconName::User).on_select(|_, cx| {
                     rexa_core_nav(cx, "profile");
-                }))
-                .separator()
+                }));
+            let menu = if let Some((icon,summary))=&sync {
+                menu.item(MenuItem::new("Cloud sync").icon(icon.clone()).on_select(|_, cx| {
+                    rexa_core_nav(cx, "cloud-sync");
+                })).custom(div().pl_8().pr_2().pb_2().tw_text_xs().text_color(muted).child(summary.clone()))
+            } else {
+                menu
+            };
+            menu.separator()
                 .item(MenuItem::new("Sign in").icon(IconName::LogIn).on_select(|_, cx| rexa_core_nav(cx, "auth")))
         })
         .into_any_element()
@@ -78,7 +107,7 @@ fn rexa_core_nav(cx: &mut gpui::App, target: &str) {
     }
 }
 
-/// Installed by rexa-core: `navigate` receives "profile" or "auth".
+/// Installed by rexa-core: `navigate` receives "profile", "cloud-sync" or "auth".
 #[derive(Clone, Copy)]
 pub struct NavUserActions {
     pub navigate: fn(&str, &mut gpui::App),

@@ -1,4 +1,4 @@
-import { makePool, verifySupabaseUser } from "../_shared/auth";
+import { makePool, verifyNeonUser } from "../_shared/auth";
 import { corsHeaders } from "../_shared/cors";
 
 const pool = makePool();
@@ -25,7 +25,7 @@ export default {
     log("request:received", { url: req.url });
 
     try {
-      const user = await verifySupabaseUser(req.headers.get("Authorization"));
+      const user = await verifyNeonUser(req.headers.get("Authorization"));
       log("auth:get_user_result", {
         hasUser: !!user,
         userId: user?.id ?? null,
