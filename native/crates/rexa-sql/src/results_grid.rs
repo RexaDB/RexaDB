@@ -6,19 +6,23 @@
 //! widths from `computeAutoColumnWidths` (7.5px/char, 150–600px), a trailing
 //! "Add column" column, and the theme from `useGlideGridTheme`.
 //!
-//! Approximations: no cell editing, column resize, sorting menu or frozen
-//! first column (rexa-grid owns the full table editor); the header chevron
-//! is drawn but has no menu. Cmd+C copies the selected cell.
+//! Approximations: no column resize, sorting menu or frozen first column
+//! (rexa-grid owns the full table editor); the header chevron is drawn but
+//! has no menu. Cmd+C copies the selected cell (or the checked rows),
+//! double-click edits the cell when the owner marked its column editable
+//! ([`ResultsGrid::set_editable`]) and copies it otherwise, and right-click
+//! opens Copy / Edit / Set NULL.
 
 use gpui::{
     div, point, prelude::*, px, uniform_list, AnyElement, App, Bounds, ClipboardItem, Context, Element, ElementId,
-    FocusHandle, Focusable, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, ScrollHandle,
+    Entity, EventEmitter, Subscription, FocusHandle, Focusable, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, ScrollHandle,
     Hsla, ListHorizontalSizingBehavior, MouseButton, Rgba, ScrollStrategy, SharedString, UniformListScrollHandle,
     Window,
 };
 use gpui_component::Icon;
 use rexa_drivers::{Cell, QueryResult, TypeCategory};
-use rexa_ui::{square_check, tw, with_alpha, ActiveTokens, IconName, Tokens, Tw};
+use rexa_ui::widgets::{InputEvent, InputState};
+use rexa_ui::{square_check, toast, tw, with_alpha, ActiveTokens, ContextMenu, IconName, MenuItem, TextInput, Tokens, Tw};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -46,7 +50,21 @@ pub struct ResultsGrid {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     pub cell_renderer: Option<CellRenderer>,
+    /// Per result column: double-click edits instead of copying.
+    editable: Vec<bool>,
+    /// `(row, col, input)` of the open inline editor.
+    editing: Option<(usize, usize, Entity<InputState>)>,
+    /// Cell the context menu was opened on (`None` outside the cells).
+    menu_cell: Option<(usize, usize)>,
+    _edit_sub: Option<Subscription>,
 }
+
+/// Inline edits for the owner to write back (`value: None` = SQL NULL).
+pub enum ResultsGridEvent {
+    CommitEdit { row: usize, col: usize, value: Option<String> },
+}
+
+impl EventEmitter<ResultsGridEvent> for ResultsGrid {}
 
 impl Focusable for ResultsGrid {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -102,6 +120,14 @@ impl GridTheme {
     }
 }
 
+/// Editor text equals the cell (an empty editor over NULL is no change).
+fn same_value(cell: &Cell, text: &str) -> bool {
+    match cell {
+        Cell::Null => text.is_empty(),
+        Cell::Text(s) => s == text,
+    }
+}
+
 fn type_icon(category: TypeCategory) -> IconName {
     match category {
         TypeCategory::Integer | TypeCategory::Decimal => IconName::Hash,
@@ -127,6 +153,10 @@ impl ResultsGrid {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             cell_renderer: None,
+            editable: Vec::new(),
+            editing: None,
+            menu_cell: None,
+            _edit_sub: None,
         }
     }
 
@@ -138,8 +168,133 @@ impl ResultsGrid {
         self.result = result;
         self.selected_rows.clear();
         self.selected_cell = None;
+        self.editable.clear();
+        self.editing = None;
+        self._edit_sub = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    pub fn result(&self) -> &Arc<QueryResult> {
+        &self.result
+    }
+
+    /// Swap in an edited copy of the current result, keeping selection,
+    /// scroll and widths.
+    pub fn patch_result(&mut self, result: Arc<QueryResult>, cx: &mut Context<Self>) {
+        self.result = result;
+        cx.notify();
+    }
+
+    /// Which columns of `for_result` accept inline edits (ignored when the
+    /// grid has moved on to another result meanwhile).
+    pub fn set_editable(&mut self, for_result: &Arc<QueryResult>, editable: Vec<bool>, cx: &mut Context<Self>) {
+        if Arc::ptr_eq(&self.result, for_result) {
+            self.editable = editable;
+            cx.notify();
+        }
+    }
+
+    fn is_editable(&self, col: usize) -> bool {
+        self.editable.get(col).copied().unwrap_or(false)
+    }
+
+    fn cell_text(&self, row: usize, col: usize) -> Option<String> {
+        self.result.rows.get(row).and_then(|r| r.get(col)).map(|c| c.as_str().unwrap_or("").to_string())
+    }
+
+    fn copy_cell(&self, row: usize, col: usize, cx: &mut App) {
+        if let Some(text) = self.cell_text(row, col) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            toast::success("Copied to clipboard", cx);
+        }
+    }
+
+    fn row_json(&self, row: usize) -> Option<serde_json::Value> {
+        let r = self.result.rows.get(row)?;
+        let map = self
+            .result
+            .columns
+            .iter()
+            .zip(r)
+            .map(|(k, c)| (k.clone(), c.as_str().map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_string()))))
+            .collect();
+        Some(serde_json::Value::Object(map))
+    }
+
+    fn copy_rows_json(&self, rows: &[usize], cx: &mut App) {
+        let values: Vec<_> = rows.iter().filter_map(|r| self.row_json(*r)).collect();
+        let text = if values.len() == 1 {
+            serde_json::to_string_pretty(&values[0])
+        } else {
+            serde_json::to_string_pretty(&values)
+        };
+        if let Ok(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            toast::success("Copied to clipboard", cx);
+        }
+    }
+
+    /// Tab-separated rows with a header line (pastes into spreadsheets).
+    fn copy_rows_tsv(&self, rows: &[usize], cx: &mut App) {
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let mut lines = vec![self.result.columns.iter().map(|c| clean(c)).collect::<Vec<_>>().join("\t")];
+        for r in rows {
+            if let Some(row) = self.result.rows.get(*r) {
+                lines.push(row.iter().map(|c| clean(c.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\t"));
+            }
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
+        toast::success(format!("Copied {} row{}", rows.len(), if rows.len() == 1 { "" } else { "s" }), cx);
+    }
+
+    fn start_edit(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_editable(col) {
+            return;
+        }
+        let Some(text) = self.cell_text(row, col) else { return };
+        let state = cx.new(|cx| InputState::new(window, cx));
+        state.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        self._edit_sub = Some(cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_edit(window, cx),
+            // Blur only saves a real change (a menu or focus hop must not close a fresh editor).
+            InputEvent::Blur if this.edit_changed(cx) => this.commit_edit(window, cx),
+            _ => {}
+        }));
+        self.selected_cell = Some((row, col));
+        self.editing = Some((row, col, state));
+        cx.notify();
+    }
+
+    fn edit_changed(&self, cx: &App) -> bool {
+        self.editing.as_ref().is_some_and(|(r, c, state)| {
+            let value = state.read(cx).value();
+            self.result.rows.get(*r).and_then(|row| row.get(*c)).is_some_and(|cell| !same_value(cell, &value))
+        })
+    }
+
+    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((row, col, state)) = self.editing.take() else { return };
+        self._edit_sub = None;
+        let value = state.read(cx).value().to_string();
+        let original = self.result.rows.get(row).and_then(|r| r.get(col));
+        let unchanged = original.is_some_and(|c| same_value(c, &value));
+        if !unchanged {
+            cx.emit(ResultsGridEvent::CommitEdit { row, col, value: Some(value) });
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self._edit_sub = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
     }
 
     pub fn set_widths(&mut self, widths: Vec<f32>) {
@@ -148,9 +303,10 @@ impl ResultsGrid {
 
     fn copy_selection(&self, cx: &mut App) {
         if let Some((r, c)) = self.selected_cell {
-            if let Some(cell) = self.result.rows.get(r).and_then(|row| row.get(c)) {
-                cx.write_to_clipboard(ClipboardItem::new_string(cell.as_str().unwrap_or("").to_string()));
-            }
+            self.copy_cell(r, c, cx);
+        } else if !self.selected_rows.is_empty() {
+            let rows: Vec<usize> = self.selected_rows.iter().copied().collect();
+            self.copy_rows_tsv(&rows, cx);
         }
     }
 }
@@ -249,6 +405,7 @@ impl Render for ResultsGrid {
         let hovered = self.hovered_row;
         let show_add = self.show_add_column;
         let renderer = self.cell_renderer.clone();
+        let editing = self.editing.as_ref().map(|(r, c, s)| (*r, *c, s.clone()));
         let entity = cx.entity();
         let g2 = GridTheme::new(&t);
         let t2 = t.clone();
@@ -308,6 +465,8 @@ impl Render for ResultsGrid {
                                             if !this.selected_rows.remove(&ix) {
                                                 this.selected_rows.insert(ix);
                                             }
+                                            // Cmd+C copies the checked rows.
+                                            this.selected_cell = None;
                                             cx.notify();
                                         })
                                     }
@@ -329,8 +488,9 @@ impl Render for ResultsGrid {
                                     div().text_color(g2.text_dark).child(SharedString::from(text)).into_any_element()
                                 }
                             });
-                            let e = e.clone();
-                            div()
+                            let editor = editing.as_ref().filter(|(r, c, _)| *r == ix && *c == ci).map(|(_, _, s)| s.clone());
+                            let (e, e_right) = (e.clone(), e.clone());
+                            let cell_el = div()
                                 .id(("cell", ix * 4096 + ci))
                                 .flex_shrink_0()
                                 .w(px(widths[ci]))
@@ -346,14 +506,52 @@ impl Render for ResultsGrid {
                                 .border_r_1()
                                 .border_b_1()
                                 .border_color(g2.border)
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                                     e.update(cx, |this, cx| {
+                                        if this.editing.as_ref().is_some_and(|(r, c, _)| *r == ix && *c == ci) {
+                                            return;
+                                        }
+                                        this.commit_edit(window, cx);
                                         this.selected_cell = Some((ix, ci));
+                                        if ev.click_count >= 2 {
+                                            if this.is_editable(ci) {
+                                                this.start_edit(ix, ci, window, cx);
+                                                // Keep the grid's track_focus from taking focus back from the editor.
+                                                window.prevent_default();
+                                                return;
+                                            }
+                                            this.copy_cell(ix, ci, cx);
+                                        }
                                         window.focus(&this.focus, cx);
                                         cx.notify();
                                     })
                                 })
+                                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                    e_right.update(cx, |this, cx| {
+                                        this.selected_cell = Some((ix, ci));
+                                        this.menu_cell = Some((ix, ci));
+                                        cx.notify();
+                                    })
+                                })
                                 .child(content)
+                                .when_some(editor, |d, state| {
+                                    let e = entity.clone();
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .bg(g2.bg_cell)
+                                            .on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
+                                                if ev.keystroke.key == "escape" {
+                                                    e.update(cx, |this, cx| this.cancel_edit(window, cx));
+                                                    cx.stop_propagation();
+                                                }
+                                            })
+                                            .child(TextInput::new(&state).h(row_height - 2.).xs()),
+                                    )
+                                })
                                 .when(is_sel, |d| {
                                     d.child(
                                         div()
@@ -365,7 +563,8 @@ impl Render for ResultsGrid {
                                             .border_1()
                                             .border_color(tw("blue-500")),
                                     )
-                                })
+                                });
+                            cell_el
                         }))
                         .when(show_add, |d| {
                             d.child(
@@ -387,7 +586,7 @@ impl Render for ResultsGrid {
         .min_h_0();
 
 
-        div()
+        let root = div()
             .track_focus(&self.focus)
             .key_context("SqlResultsGrid")
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
@@ -412,7 +611,53 @@ impl Render for ResultsGrid {
             .child(body)
             // Prepaint the list first while keeping the header inside the grid's clip.
             .with_dynamic_prepaint_order(|_, _| [1, 0].into_iter().collect())
-            .tw_text_xs()
+            .tw_text_xs();
+
+        let weak = cx.entity().downgrade();
+        ContextMenu::new("sql-results-menu")
+            .size_full()
+            .menu(move |m, _, cx| {
+                let Some(this) = weak.upgrade() else { return m };
+                let grid = this.read(cx);
+                let checked: Vec<usize> = grid.selected_rows.iter().copied().collect();
+                let all: Vec<usize> = (0..grid.result.rows.len()).collect();
+                let cell = grid.menu_cell;
+                let can_edit = cell.is_some_and(|(_, c)| grid.is_editable(c));
+                let w = weak.clone();
+                let act = move |f: Rc<dyn Fn(&mut ResultsGrid, &mut Window, &mut Context<ResultsGrid>)>| {
+                    let w = w.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        w.update(cx, |this, cx| f(this, window, cx)).ok();
+                    }
+                };
+                let mut m = m.w(200.);
+                if let Some((r, c)) = cell {
+                    m = m
+                        .item(MenuItem::new("Copy value").icon(IconName::Copy).text_xs().on_select(act(Rc::new(move |this, _, cx| this.copy_cell(r, c, cx)))))
+                        .item(MenuItem::new("Copy row as JSON").text_xs().on_select(act(Rc::new(move |this, _, cx| this.copy_rows_json(&[r], cx)))))
+                        .item(MenuItem::new("Copy row as TSV").text_xs().on_select(act(Rc::new(move |this, _, cx| this.copy_rows_tsv(&[r], cx)))));
+                }
+                if !checked.is_empty() {
+                    let (a, b) = (checked.clone(), checked.clone());
+                    m = m
+                        .separator()
+                        .item(MenuItem::new(format!("Copy {} checked rows as JSON", a.len())).text_xs().on_select(act(Rc::new(move |this, _, cx| this.copy_rows_json(&a, cx)))))
+                        .item(MenuItem::new(format!("Copy {} checked rows as TSV", b.len())).text_xs().on_select(act(Rc::new(move |this, _, cx| this.copy_rows_tsv(&b, cx)))));
+                }
+                m = m
+                    .separator()
+                    .item(MenuItem::new("Copy all rows as TSV").text_xs().disabled(all.is_empty()).on_select(act(Rc::new(move |this, _, cx| this.copy_rows_tsv(&all, cx)))));
+                if let (true, Some((r, c))) = (can_edit, cell) {
+                    m = m
+                        .separator()
+                        .item(MenuItem::new("Edit cell").icon(IconName::Pencil).text_xs().on_select(act(Rc::new(move |this, window, cx| this.start_edit(r, c, window, cx)))))
+                        .item(MenuItem::new("Set NULL").text_xs().on_select(act(Rc::new(move |_, _, cx| cx.emit(ResultsGridEvent::CommitEdit { row: r, col: c, value: None })))));
+                }
+                m
+            })
+            .child(
+                root.capture_any_mouse_down(cx.listener(|this, _, _, _| this.menu_cell = None)),
+            )
     }
 }
 

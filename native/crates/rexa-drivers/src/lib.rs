@@ -35,6 +35,7 @@ pub mod catalog;
 pub mod ddl;
 pub mod detect;
 pub mod dialect;
+pub mod edit_target;
 pub mod grid;
 pub mod postgres_compat;
 pub mod records;

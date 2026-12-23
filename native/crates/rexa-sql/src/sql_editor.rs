@@ -13,7 +13,7 @@ use crate::format::{format_query, FormatSettings};
 use crate::monaco_input::{MonacoEvent, MonacoSqlInput};
 use crate::params;
 use crate::plan_viz;
-use crate::results_grid::ResultsGrid;
+use crate::results_grid::{ResultsGrid, ResultsGridEvent};
 use crate::sql_text::{editor_badge, get_sql_ai_prompt, is_sql_ai_prompt, split_sql_statements};
 use crate::store::{now_millis, random_id, uid, record_query_history, Folder, QueryCaller, Snippet, SnippetVersion, SqlStore};
 use crate::suggestions::SchemaEntry;
@@ -24,7 +24,7 @@ use gpui::{
 };
 use gpui_component::Icon;
 use rexa_core::{runtime, Session, StudioEvent, TabSpec};
-use rexa_drivers::{explain_sql, Kind, QueryResult, DEFAULT_ROW_LIMIT};
+use rexa_drivers::{explain_sql, Cell as DataCell, Kind, QueryResult, RowUpdate, TableRef, TypeCategory, Value as SqlValue, DEFAULT_ROW_LIMIT};
 use rexa_ui::widgets::InputState;
 use rexa_ui::{
     tight, toast, tw, white, with_alpha, ActiveTokens, Align, Button, ButtonSize, ContextMenu, Dialog, DropdownMenu,
@@ -89,6 +89,19 @@ fn sheen(base: Hsla, alpha: f32) -> Hsla {
     Rgba { r: mix(b.r), g: mix(b.g), b: mix(b.b), a: b.a.max(alpha) }.into()
 }
 
+/// Where inline edits in the results grid are written: the single table a
+/// plain `SELECT` read, with its primary key present in the result.
+#[derive(Clone)]
+struct EditBinding {
+    result: Arc<QueryResult>,
+    table: TableRef,
+    /// Source column (structure name) per result column.
+    source_cols: Vec<Option<String>>,
+    categories: Vec<TypeCategory>,
+    /// Primary-key columns and their result column index.
+    pk: Vec<(String, usize)>,
+}
+
 pub struct SqlEditor {
     session: Arc<Session>,
     pub connection_id: i64,
@@ -119,6 +132,7 @@ pub struct SqlEditor {
     result_tabs: Vec<ResultTab>,
     active_result_tab: Option<String>,
     grid: Entity<ResultsGrid>,
+    edit_binding: Option<EditBinding>,
     explain_plan: Option<Value>,
     show_plan_view: bool,
     plan_toggled: HashSet<String>,
@@ -172,6 +186,9 @@ impl SqlEditor {
             .and_then(|s| Ok((s.snippets(connection_id)?, s.folders(connection_id)?)))
             .unwrap_or_default();
         let mut subs = vec![
+            cx.subscribe(&grid, |this, _, ev: &ResultsGridEvent, cx| match ev {
+                ResultsGridEvent::CommitEdit { row, col, value } => this.commit_cell_edit(*row, *col, value.clone(), cx),
+            }),
             cx.subscribe_in(&input, window, |this, _, ev: &MonacoEvent, window, cx| this.on_input_event(ev.clone(), window, cx)),
             cx.observe(&input, |this, input, cx| {
                 // `onSelectionChange(selectedText)`
@@ -237,6 +254,7 @@ impl SqlEditor {
             result_tabs: Vec::new(),
             active_result_tab: None,
             grid,
+            edit_binding: None,
             explain_plan: None,
             show_plan_view: false,
             plan_toggled: HashSet::new(),
@@ -444,7 +462,7 @@ impl SqlEditor {
         self.results = None;
         self.error = None;
         self.execution_time = 0.;
-        self.set_results(None, cx);
+        self.set_results(None, None, cx);
         if !self.result_tabs_enabled {
             self.run_statements(vec![query], true, cx);
             return;
@@ -623,7 +641,7 @@ impl SqlEditor {
                         }
                         this.error = error;
                         this.execution_time = time;
-                        this.set_results(results, cx);
+                        this.set_results(results, Some(&sql), cx);
                         if ok {
                             this.after_success(&sql, cx);
                         }
@@ -732,14 +750,126 @@ impl SqlEditor {
     }
 
     /// Sets `results` and re-derives the explain plan (the `useEffect([results])`).
-    fn set_results(&mut self, results: Option<Arc<QueryResult>>, cx: &mut Context<Self>) {
+    fn set_results(&mut self, results: Option<Arc<QueryResult>>, sql: Option<&str>, cx: &mut Context<Self>) {
         self.results = results.clone();
         self.explain_plan = results.as_deref().and_then(extract_explain_plan);
         self.show_plan_view = self.explain_plan.is_some();
         self.plan_toggled.clear();
+        self.edit_binding = None;
         if let Some(r) = results {
-            self.grid.update(cx, |g, cx| g.set_result(r, cx));
+            self.grid.update(cx, |g, cx| g.set_result(r.clone(), cx));
+            if let Some(sql) = sql {
+                self.resolve_editability(r, sql.to_string(), cx);
+            }
         }
+    }
+
+    // ---- inline edits ------------------------------------------------------------
+
+    /// Marks the result's columns editable when it came from a plain
+    /// single-table `SELECT` that includes the table's primary key.
+    fn resolve_editability(&mut self, result: Arc<QueryResult>, sql: String, cx: &mut Context<Self>) {
+        if !self.session.driver.capabilities().row_edit || result.columns.is_empty() {
+            return;
+        }
+        let Some(target) = rexa_drivers::edit_target::edit_target(self.kind, &sql) else { return };
+        let Some(mapped) = target.map_columns(&result.columns) else { return };
+        let schema = target.schema.clone().unwrap_or_else(|| self.kind.default_schema(&self.session.connection.connection_string));
+        let table = TableRef::new(schema, target.table.clone());
+        let driver = self.session.driver.clone();
+        let connection_id = self.connection_id;
+        cx.spawn(async move |this, cx| {
+            let t = table.clone();
+            let Ok(structure) = runtime::spawn(async move { driver.table_structure(&t).await }).await else { return };
+            // Resolve each source name to the structure's spelling (exact, then case-insensitive).
+            let find = |name: &str| {
+                structure.iter().find(|c| c.column_name == name).or_else(|| {
+                    let mut it = structure.iter().filter(|c| c.column_name.eq_ignore_ascii_case(name));
+                    let first = it.next();
+                    if it.next().is_some() { None } else { first }
+                })
+            };
+            let details: Vec<_> = mapped.iter().map(|m| m.as_deref().and_then(find)).collect();
+            let masked = rexa_store::masking::load(connection_id).column_strategies(Some(&table.name), &result.columns);
+            let is_masked = |i: usize| masked.get(i).is_some_and(|m| m.is_some());
+            let source_cols: Vec<Option<String>> =
+                details.iter().enumerate().map(|(i, d)| d.filter(|_| !is_masked(i)).map(|d| d.column_name.clone())).collect();
+            let mut pk = Vec::new();
+            for key in structure.iter().filter(|c| c.is_primary_key) {
+                let Some(i) = source_cols.iter().position(|s| s.as_deref() == Some(key.column_name.as_str())) else { return };
+                pk.push((key.column_name.clone(), i));
+            }
+            if pk.is_empty() {
+                return;
+            }
+            let categories: Vec<TypeCategory> = (0..result.columns.len())
+                .map(|i| {
+                    let c = result.column_type(i).category;
+                    match (c, details[i]) {
+                        (TypeCategory::Other, Some(d)) => TypeCategory::classify(&d.data_type),
+                        _ => c,
+                    }
+                })
+                .collect();
+            let editable: Vec<bool> = source_cols.iter().map(|s| s.is_some()).collect();
+            this.update(cx, |this, cx| {
+                if !this.results.as_ref().is_some_and(|r| Arc::ptr_eq(r, &result)) {
+                    return;
+                }
+                this.grid.update(cx, |g, cx| g.set_editable(&result, editable, cx));
+                this.edit_binding = Some(EditBinding { result, table, source_cols, categories, pk });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes one edited cell back (`UPDATE … SET col = v WHERE pk = …`) and
+    /// patches the shown result in place on success.
+    fn commit_cell_edit(&mut self, row: usize, col: usize, value: Option<String>, cx: &mut Context<Self>) {
+        let Some(b) = self.edit_binding.clone() else { return };
+        let Some(source) = b.source_cols.get(col).cloned().flatten() else { return };
+        let Some(cells) = b.result.rows.get(row) else { return };
+        let category = |i: usize| b.categories.get(i).copied().unwrap_or(TypeCategory::Other);
+        let r#where: Vec<(String, SqlValue)> =
+            b.pk.iter().map(|(name, i)| (name.clone(), SqlValue::from_cell_typed(&cells[*i], category(*i)))).collect();
+        let set_value = value.as_deref().map_or(SqlValue::Null, |v| SqlValue::from_text_typed(v, category(col)));
+        let update = RowUpdate { r#where, set: vec![(source, set_value)] };
+        let (driver, table) = (self.session.driver.clone(), b.table.clone());
+        cx.spawn(async move |this, cx| {
+            let res = runtime::spawn(async move { driver.update_rows(&table, &[update]).await }).await;
+            this.update(cx, |this, cx| match res {
+                Err(e) => {
+                    toast::error(format!("Couldn't save: {e:#}"), cx);
+                }
+                Ok(()) => {
+                    toast::success("Row updated", cx);
+                    // Patch whatever result is showing now, if it is still the edited one.
+                    let Some(current) = this.edit_binding.as_ref().map(|b| b.result.clone()) else { return };
+                    if !Arc::ptr_eq(&current, &b.result) {
+                        return;
+                    }
+                    let mut next = (*current).clone();
+                    if let Some(cell) = next.rows.get_mut(row).and_then(|r| r.get_mut(col)) {
+                        *cell = value.map_or(DataCell::Null, DataCell::Text);
+                    }
+                    let next = Arc::new(next);
+                    for tab in &mut this.result_tabs {
+                        if tab.results.as_ref().is_some_and(|r| Arc::ptr_eq(r, &current)) {
+                            tab.results = Some(next.clone());
+                        }
+                    }
+                    this.results = Some(next.clone());
+                    if let Some(b) = &mut this.edit_binding {
+                        b.result = next.clone();
+                    }
+                    this.grid.update(cx, |g, cx| g.patch_result(next, cx));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ---- result tabs ------------------------------------------------------------
@@ -749,7 +879,8 @@ impl SqlEditor {
         self.active_result_tab = id;
         self.error = tab.as_ref().and_then(|t| t.error.clone());
         self.execution_time = tab.as_ref().map_or(0., |t| t.execution_time);
-        self.set_results(tab.and_then(|t| t.results), cx);
+        let sql = tab.as_ref().map(|t| t.query.clone());
+        self.set_results(tab.and_then(|t| t.results), sql.as_deref(), cx);
         cx.notify();
     }
 
