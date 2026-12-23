@@ -193,7 +193,7 @@ async function persistEntitlement(userId: string, envelope: SignedEntitlementEnv
 async function fetchSignedEntitlement(accessToken: string) {
   const { getEdgeFunctionUrl } = await import("@/lib/supabase/backend-client");
   const url = getEdgeFunctionUrl("entitlement");
-  if (!url) throw new Error("Missing NEXT_PUBLIC_NEON_URL or NEXT_PUBLIC_SUPABASE_URL");
+  if (!url) throw new Error("Entitlement service unavailable");
   const response = await fetch(url, {
     method: "GET",
     headers: {

@@ -6634,6 +6634,7 @@ dependencies = [
  "image",
  "rexa-core",
  "rexa-drivers",
+ "rexa-settings",
  "rexa-store",
  "rexa-ui",
  "ring",
@@ -6813,6 +6814,7 @@ dependencies = [
  "rexa-drivers",
  "rexa-store",
  "rexa-ui",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -6820,6 +6822,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

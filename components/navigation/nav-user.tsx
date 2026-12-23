@@ -17,12 +17,11 @@ import {
 import { UserIcon, LogOutIcon, LogInIcon } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
 import { EditProfileModal } from "@/components/edit-profile-modal";
-import type { ProfileData, PlanTier } from "@/components/edit-profile-modal";
+import type { ProfileData } from "@/components/edit-profile-modal";
 import FallbackAvatar from "@/components/fallback-avatar";
 import { getStoredUserProfile } from "@/lib/api/actions-client";
 import { getBackendAuth } from "@/lib/supabase/backend-client";
-import { useEntitlementState } from "@/hooks/use-entitlement-state";
-import { activateLocalUserProfile, getStoredLocalModeName } from "@/lib/auth/user-profile";
+import { activateLocalUserProfile, getStoredLocalModeName, saveProfileName } from "@/lib/auth/user-profile";
 import { toast } from "sonner";
 
 export type NavUserProps = {
@@ -44,22 +43,17 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 		fullName: name?.trim() || "User",
 		email: email?.trim() || "",
 		avatarUrl: storedAvatar || avatar || undefined,
-		plan: "free",
 	});
 
 	const [resolvedName, setResolvedName] = useState(name?.trim() || "");
 	const [resolvedEmail, setResolvedEmail] = useState(email?.trim() || "");
-	const [userId, setUserId] = useState<string | null>(null);
-	const [accessToken, setAccessToken] = useState<string | null>(null);
 	const [isSessionActive, setIsSessionActive] = useState(false);
 
 	useEffect(() => {
 		let mounted = true;
 
-		const applySession = (u: User, accessTokenValue: string | null) => {
+		const applySession = (u: User) => {
 			if (!mounted) return;
-			setUserId(u.id);
-			setAccessToken(accessTokenValue);
 			setIsSessionActive(true);
 			if (!name?.trim()) {
 				const n =
@@ -75,8 +69,6 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 
 		const applyLocal = () => {
 			if (!mounted) return;
-			setUserId(null);
-			setAccessToken(null);
 			setIsSessionActive(false);
 			const localName = getStoredLocalModeName();
 			if (!name?.trim()) setResolvedName(localName || "User");
@@ -95,7 +87,7 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 				if (!mounted) return;
 				const u = data.session?.user;
 				if (u) {
-					applySession(u, data.session!.access_token ?? null);
+					applySession(u);
 				} else {
 					applyLocal();
 				}
@@ -108,7 +100,7 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 			if (cancelled) return;
 			const { data } = auth.onAuthStateChange((_event: any, session: any) => {
 				if (session?.user) {
-					applySession(session.user, session.access_token ?? null);
+					applySession(session.user);
 				} else {
 					applyLocal();
 				}
@@ -123,7 +115,6 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 		};
 	}, []);
 
-	const { entitlement, refreshEntitlement } = useEntitlementState({ userId, accessToken, isSessionActive });
 
 	const displayAvatar = storedAvatar || avatar || "";
 	const displayName = name?.trim() || resolvedName || "User";
@@ -136,19 +127,6 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 
 	useEffect(() => {
 		if (!profileOpen) return;
-
-		const planCode = entitlement.effectivePlanCode ?? "free";
-		const plan: PlanTier =
-			planCode === "pro" ? "pro"
-			: planCode === "team" ? "team"
-			: planCode === "enterprise" ? "enterprise"
-			: planCode === "otl" ? "otl"
-			: "free";
-		const accessEndsAt = entitlement.accessEndsAt;
-		const daysRemaining =
-			accessEndsAt && plan !== "free"
-				? Math.max(0, Math.ceil((accessEndsAt - Date.now()) / 86_400_000))
-				: undefined;
 
 		const load = async () => {
 			try {
@@ -178,13 +156,11 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 						email?.trim() ||
 						"",
 					avatarUrl,
-					plan,
-					daysRemaining,
 				});
 			} catch {}
 		};
 		void load();
-	}, [profileOpen, entitlement]);
+	}, [profileOpen]);
 
 	return (
 		<>
@@ -235,8 +211,6 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 								// onAuthStateChange listener, which can race
 								// against activateLocalUserProfile below and
 								// briefly show a stale cached local name.
-								setUserId(null);
-								setAccessToken(null);
 								setIsSessionActive(false);
 								setResolvedName("User");
 								setResolvedEmail("");
@@ -269,8 +243,20 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 				open={profileOpen}
 				onOpenChange={setProfileOpen}
 				profile={profile}
-				onSave={(data) => {
-					setProfile(data);
+				onSave={async (data) => {
+                    const next = data.fullName.trim();
+                    if (!next) return void toast.error("Enter your name.");
+                    try {
+                        if (next !== profile.fullName) {
+                            if (isSessionActive) await saveProfileName(next);
+                            else await activateLocalUserProfile(next);
+                            setResolvedName(next);
+                        }
+                    } catch {
+                        toast.error("Could not save your name. Please try again.");
+                        return;
+                    }
+					setProfile({...data, fullName: next});
 					if (typeof window !== "undefined") {
 						if (data.avatarUrl) {
 							window.localStorage.setItem("rexa-db-user-avatar", data.avatarUrl);
@@ -280,9 +266,6 @@ export function NavUser({ name, email, avatar, dropdownAlign = "end", dropdownSi
 					}
 					setStoredAvatar(data.avatarUrl);
 					setProfileOpen(false);
-				}}
-				onRefreshSubscription={async () => {
-					await refreshEntitlement("manual-refresh");
 				}}
 			/>
 		</>

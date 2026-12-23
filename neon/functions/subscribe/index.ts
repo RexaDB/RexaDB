@@ -1,4 +1,4 @@
-import { callAsUser, makePool, verifySupabaseUser } from "../_shared/auth";
+import { callAsUser, makePool, verifyNeonUser } from "../_shared/auth";
 import { corsHeaders } from "../_shared/cors";
 import { polarRequest, resolvePolarBaseUrl } from "../_shared/polar";
 
@@ -46,7 +46,7 @@ export default {
         polarEnv: process.env.POLAR_ENV ?? "production",
       });
 
-      const user = await verifySupabaseUser(req.headers.get("Authorization"));
+      const user = await verifyNeonUser(req.headers.get("Authorization"));
 
       log("auth:get_user_result", {
         hasUser: !!user,
@@ -265,7 +265,7 @@ export default {
           allow_discount_codes: true,
           external_customer_id: user.id,
           metadata: {
-            supabase_user_id: user.id,
+            neon_user_id: user.id,
             plan_code: "otl",
             type: "otl",
             updates_months: 12,
@@ -396,7 +396,7 @@ export default {
         allow_discount_codes: true,
         external_customer_id: user.id,
         metadata: {
-          supabase_user_id: user.id,
+          neon_user_id: user.id,
           plan_code: planCode,
           interval,
         },

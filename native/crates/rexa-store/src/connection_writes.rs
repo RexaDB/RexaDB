@@ -919,6 +919,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sync_inventory_tracks_only_the_saved_revision() -> Result<()> {
+        let store=Store { db: rusqlite::Connection::open_in_memory()? };
+        store.ensure_connection_tables()?;
+        store.db.execute("INSERT INTO connections(id,name,connection_string,created_at) VALUES (1,'Demo','sqlite::memory:',1)",[])?;
+        let (_,key,rev,saved)=store.sync_inventory("a")?.remove(0);
+        assert!(!saved);
+        assert_ne!(key,store.sync_inventory("b")?[0].1);
+        store.mark_synced("a",1,&key,rev)?;
+        store.db.execute("UPDATE connections SET last_active=2 WHERE id=1",[])?;
+        assert!(store.sync_inventory("a")?[0].3);
+        assert!(!store.sync_inventory("b")?[0].3);
+        store.db.execute("UPDATE connections SET name='Changed' WHERE id=1",[])?;
+        store.mark_synced("a",1,&key,rev)?;
+        assert!(!store.sync_inventory("a")?[0].3);
+        store.db.execute("DELETE FROM connections WHERE id=1",[])?;
+        assert!(store.sync_inventory("a")?.is_empty());
+        store.db.execute("INSERT INTO connections(id,name,connection_string,created_at) VALUES (2,'Demo','sqlite::memory:',2)",[])?;
+        store.link_restored("a",2,&key)?;
+        assert_eq!(store.sync_inventory("a")?[0],(2,key,0,true));
+        Ok(())
+    }
+
+    #[test]
     fn strips_and_detects_secrets() {
         assert!(has_connection_secret("postgresql://u:p@h:5432/db", None, None));
         assert!(!has_connection_secret("postgresql://u@h:5432/db?sslmode=require", None, None));
@@ -978,5 +1001,48 @@ mod tests {
                 .unwrap();
             self.set_setting(key, value).unwrap();
         }
+    }
+}
+
+// Device-only correspondence. No credential material or hashes are used to
+// identify a connection. Different accounts get unrelated random IDs.
+impl Store {
+    pub fn sync_inventory(&self, owner: &str) -> Result<Vec<(i64,String,i64,bool)>> {
+        self.ensure_connection_tables()?;
+        self.db.execute_batch(r#"
+            CREATE TABLE IF NOT EXISTS device_sync_ids (
+                account TEXT NOT NULL, local_id INTEGER NOT NULL, opaque TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0, saved INTEGER,
+                PRIMARY KEY(account,local_id), UNIQUE(account,opaque)
+            );
+            CREATE TRIGGER IF NOT EXISTS sync_forget AFTER DELETE ON connections
+            BEGIN DELETE FROM device_sync_ids WHERE local_id=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_changed AFTER UPDATE OF
+                name,connection_string,connection_type,host,port,database,username,password,
+                ssl_mode,auth_token,credential_ref,credential_secret,color,tags,icon,"group",is_favorite
+                ON connections
+            BEGIN UPDATE device_sync_ids SET revision=revision+1 WHERE local_id=NEW.id; END;
+        "#)?;
+        self.db.execute("INSERT OR IGNORE INTO device_sync_ids(account,local_id,opaque)
+            SELECT ?1,id,lower(hex(randomblob(16))) FROM connections c
+            WHERE c.connection_string NOT LIKE 'workspace:%' AND NOT EXISTS
+            (SELECT 1 FROM device_sync_ids d WHERE d.local_id=c.id AND d.account=?1)",[owner])?;
+        let mut stmt=self.db.prepare("SELECT local_id,opaque,revision,saved IS revision FROM device_sync_ids d
+            JOIN connections c ON d.local_id=c.id WHERE account=?1 AND c.connection_string NOT LIKE 'workspace:%'")?;
+        let rows=stmt.query_map([owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn mark_synced(&self, owner:&str, id:i64, opaque:&str, revision:i64) -> Result<()> {
+        self.db.execute("UPDATE device_sync_ids SET saved=?4 WHERE account=?1 AND local_id=?2 AND opaque=?3",
+            (owner,id,opaque,revision))?;
+        Ok(())
+    }
+
+    pub fn link_restored(&self, owner:&str, id:i64, opaque:&str) -> Result<()> {
+        self.db.execute("INSERT INTO device_sync_ids(account,local_id,opaque,saved) VALUES (?1,?2,?3,0)
+            ON CONFLICT(account,local_id) DO UPDATE SET opaque=excluded.opaque,saved=revision",
+            (owner,id,opaque))?;
+        Ok(())
     }
 }

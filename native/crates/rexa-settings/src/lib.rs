@@ -15,6 +15,8 @@ mod artwork;
 pub mod ai;
 pub mod app_icon;
 pub mod cloud_auth;
+mod cloud_backup;
+pub use cloud_backup::{check_sync, open_connection_backup, Page as CloudBackupPage};
 pub mod danger;
 pub mod keybindings;
 pub mod mcp;

@@ -7,13 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuthState } from "@/hooks/use-auth-state";
-import { useEntitlementState } from "@/hooks/use-entitlement-state";
 import { useSettingsSyncStatus } from "@/hooks/use-settings-sync-status";
-import {
-  buildEntitlementCacheMessage,
-  buildEntitlementProfileMeta,
-  formatEntitlementPlanLabel,
-} from "@/lib/billing/entitlement-display";
+import { saveProfileName } from "@/lib/auth/user-profile";
 import { getBackendClient } from "@/lib/supabase/backend-client";
 
 interface ProfileRecord {
@@ -38,13 +33,8 @@ function getNameFromMetadata(user: any): string {
 }
 
 export function ProfileSettingsView() {
-  const { accessToken, authResolved, isSessionActive, localDisplayName, user } =
+  const { authResolved, isSessionActive, localDisplayName, user } =
     useAuthState();
-  const { entitlement, refreshEntitlement } = useEntitlementState({
-    userId: isSessionActive ? (user?.id ?? null) : null,
-    accessToken,
-    isSessionActive,
-  });
   const {
     status: settingsSyncStatus,
     lastSyncedAt,
@@ -128,22 +118,8 @@ export function ProfileSettingsView() {
 
     setIsProfileSaving(true);
     try {
-      // Upsert, not update: fresh-Neon users have no profiles row yet, and a
-      // bare update would silently change 0 rows while reporting success.
-      const { error } = await (await getBackendClient())
-        .from("profiles")
-        .upsert(
-          {
-            id: profileId,
-            email: nextEmail,
-            full_name: nextName || null,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" },
-        );
 
-      if (error) throw error;
-
+      await saveProfileName(nextName, profileId);
       setInitialProfileFullName(nextName);
       toast.success("Profile updated.");
     } catch (error: unknown) {
@@ -162,10 +138,6 @@ export function ProfileSettingsView() {
     .toUpperCase();
   const hasProfileChanges =
     profileFullName.trim() !== initialProfileFullName.trim();
-  const subscriptionPlanCode = entitlement.effectivePlanCode || "free";
-  const subscriptionLabel = formatEntitlementPlanLabel(subscriptionPlanCode);
-  const subscriptionMeta = buildEntitlementProfileMeta(entitlement);
-  const subscriptionNotice = buildEntitlementCacheMessage(entitlement);
 
   if (!authResolved || isProfileLoading) {
     return (
@@ -199,7 +171,7 @@ export function ProfileSettingsView() {
             </div>
             <div className="rounded-lg border border-studio-border bg-studio-bg/40 p-6 space-y-3 text-center">
               <p className="text-xs text-muted-foreground">
-                Sign in to manage subscriptions and cloud sync.
+                Sign in to use Cloud sync.
               </p>
               <Button
                 type="button"
@@ -231,23 +203,6 @@ export function ProfileSettingsView() {
             <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-border/60 bg-primary text-sm font-semibold text-primary-foreground">
               {avatarLetter}
             </div>
-            <span className="inline-flex h-8 items-center rounded-lg border border-studio-border bg-secondary/40 px-3 text-xs font-medium text-muted-foreground">
-              {subscriptionLabel}
-            </span>
-            <p className="text-xs text-muted-foreground">{subscriptionMeta}</p>
-            {subscriptionNotice ? (
-              <p className="max-w-sm text-center text-xs text-muted-foreground">
-                {subscriptionNotice}
-              </p>
-            ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void refreshEntitlement("profile-settings")}
-              className="h-8 px-3 text-xs"
-            >
-              Refresh Subscription
-            </Button>
           </div>
 
           <div className="rounded-lg border border-studio-border bg-studio-bg/40 p-4 space-y-3">
@@ -258,7 +213,7 @@ export function ProfileSettingsView() {
                 signed in. Agent API keys stay on this device.
               </p>
             </div>
-            {settingsSyncEnabled || entitlement.cloudEnabled ? (
+            {settingsSyncEnabled || isSessionActive ? (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-xs text-muted-foreground">
                   {settingsSyncStatus === "syncing"

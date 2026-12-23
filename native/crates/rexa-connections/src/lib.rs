@@ -16,7 +16,7 @@ use gpui::{App, AppContext};
 use rexa_core::{Registry, Route};
 
 /// Connection-manager screens this crate renders. Others ("settings",
-/// "profile", "compare", "transfer[:id]", "cloud-sync") are left to the
+/// "profile", "compare", "transfer[:id]") are left to the
 /// crates that own them.
 fn owns(route: &Route) -> bool {
     match route {
@@ -33,12 +33,17 @@ fn owns(route: &Route) -> bool {
 pub fn init(cx: &mut App) {
     cx.set_global(rexa_ui::NavUserActions {
         navigate: |target, cx| match target {
+            "cloud-sync" => rexa_core::navigate(Route::ConnectionScreen("cloud-sync".into()), cx),
             "auth" => rexa_core::navigate(rexa_core::Route::Auth, cx),
             // NavUser "Profile" opens EditProfileModal.
             _ => crate::profile_modal::open(cx),
         },
     });
     Registry::screen(cx, "rexa-connections", |route, window, cx| {
+        if matches!(route, Route::ConnectionScreen(s) if s == "cloud-sync") {
+            let avatar = profile_modal::stored_avatar().and_then(|url| rexa_ui::images::from_data_url(&url));
+            return Some(cx.new(|cx| rexa_settings::CloudBackupPage::new(window, providers::backup_provider, avatar, cx)).into());
+        }
         if !owns(route) {
             return None;
         }

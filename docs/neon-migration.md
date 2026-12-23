@@ -13,9 +13,9 @@ Declared in `neon.ts` (auth + avatars bucket + 10 functions). Local linkage:
 |---|---|
 | 16 Supabase `public` tables (496 rows, verified 1:1) + `community_themes` for the marketplace | Same tables, data loaded via one-off `dbmigrate` function (deleted after); themes table included in the source-of-truth migration |
 | 4 custom enums, 10 unique constraints, RLS policies, 4 triggers, live RPCs | `neon/migrations/20261015_supabase_full_port.sql` (single source of truth, idempotent) |
-| `auth.users` (87 users) | 87 users recreated in Neon Auth (`neon neon-auth user create`). **Passwords cannot transfer** — users sign in via password reset / OAuth |
+| `auth.users` (87 users) | 87 users recreated in Neon Auth (`neon neon-auth user create`). **Passwords cannot transfer** — users sign in via email OTP |
 | `avatars` bucket (3 PNGs, ETag-verified) | Neon Object Storage `avatars` bucket |
-| 10 edge functions (ported, smoke-tested) | 10 Neon Functions in `neon/functions/*` — **deployment deferred**: Supabase functions stay authoritative until client cutover (see below) |
+| 10 edge functions (ported, smoke-tested) | 10 Neon Functions in `neon/functions/*` — see deployment status below |
 | `auth.sessions` INSERT webhook | `enforcesessionlimit` sweeper (single-user webhook shape + full sweep; wire a cron trigger) |
 
 ## Function slug map (Neon slugs ≤ 20 chars)
@@ -33,48 +33,33 @@ Declared in `neon.ts` (auth + avatars bucket + 10 functions). Local linkage:
 | planetscale-oauth-refresh | planetscaleoauthref |
 | enforce-session-limit | enforcesessionlimit |
 
-## Cutover status (2026-10-15): functions NOT cut over yet
+## Cutover status (2026-12-23)
 
-Deliberately deferred: the Neon function code is written, deployed once,
-smoke-tested, then removed again. Supabase edge functions + Supabase Auth
-remain the live backend. Rationale: the functions verify Supabase JWTs, so
-they can only take traffic after clients sign in via Neon Auth — otherwise
-every authenticated call 401s.
+Production runs the October full port followed by `neon/migrations/20261223_neon_cutover.sql`.
+Apply the latter in one transaction. It maps only the 87 imported identities, keeps
+the original IDs in a private schema, and requires verified email for account access.
+All 48 settings records and 76 roles joined to the migrated profiles after cutover.
+The cloud connections table was empty. Existing encrypted snapshots must never
+be reassigned by changing just their database owner because the encrypted payload
+also binds the original account ID.
 
-To cut over later:
-1. Set function secrets (list above) via `neon functions deploy <slug> --src neon/functions/<slug> --env KEY=VALUE`.
-2. Re-add the `functions` block to `neon.ts` (see git history) and `neon deploy`.
-3. Point clients at Neon (`NEXT_PUBLIC_NEON_URL`) + Neon Auth sign-in.
-4. Repoint Stripe/Polar webhooks + PlanetScale redirect URI to the Neon URLs.
-5. Keep Supabase project read-only for a week, then decommission.
+GPUI uses Neon Auth email OTP and the Neon Data API. Sign in again after upgrading.
+Cloud sync saves encrypted snapshots on demand. Database contents stay local.
+The web client uses neon-js with its Supabase-compatible method adapter.
+App endpoints can be overridden in pairs via REXA_NEON_AUTH_URL and
+REXA_NEON_DATA_API_URL or NEXT_PUBLIC_NEON_AUTH_URL and NEXT_PUBLIC_NEON_DATA_API_URL.
+Keep privileged database connection strings out of client builds.
 
-## Secrets to set (function env)
+The updates function is deployed. Both /mac-arm64/latest-mac.yml and
+/mac-x64/latest-mac.yml returned 200. No generic mac release exists.
+Other functions are not deployed. Do not deploy the one-off dbmigrate importer.
+Authenticated functions require NEON_DATA_API_URL for the same branch.
+PlanetScale OAuth needs the provider secret and registered callback URL.
+Polar integrations need new endpoint registration and secrets. The session
+sweeper has no schedule. Gift code tables are absent. Neon Auth rejected
+tauri://localhost as a trusted origin, so packaged Tauri needs a separate
+auth integration before release.
 
-These were NOT migrated (values never leave their vaults). Set before cutover:
-
-- Entitlement/subscription signing key no longer applicable (app is fully free).
-- `POLAR_ACCESS_TOKEN`, `POLAR_ENV`, `POLAR_WEBHOOK_SECRET` (+ `POLAR_SPONSOR_PRODUCT_ID`, `POLAR_MONTHLY_SPONSOR_PRODUCT_ID`)
-- `PLANETSCALE_CLIENT_ID`, `PLANETSCALE_CLIENT_SECRET`, `PLANETSCALE_REDIRECT_URI`
-- `APP_URL`
-- `LEGACY_SUPABASE_URL` + `LEGACY_SUPABASE_ANON_KEY` (transitional JWT verification until clients sign in via Neon Auth — then drop)
-- `CRON_SECRET`, `MAX_SESSIONS=2` (session sweeper; already set on the deployed function)
-- `AVATAR_BASE_URL` (optional; sponsor avatar prefix check, else legacy Supabase path)
-
-Deploy a function with env: `neon functions deploy <slug> --src neon/functions/<slug> --env KEY=VALUE`.
-
-## Deliberate deviations from Supabase
-
-1. No `auth` schema (reserved for Neon's managed infra): `public.auth_uid()` shim reads `app.current_user_id` (set by functions via `callAsUser`) when set, otherwise `request.jwt.claim.sub` (Data API). All ported RPCs/policies call it.
-1b. `subscribe_to_plan` / `extend_otl_updates` EXECUTE revoked from `PUBLIC` and granted only to `neondb_owner` (Neon Functions). Single 8-arg `subscribe_to_plan` signature (7-arg overload dropped).
-2. FK constraints omitted (auth-linked FKs invalid on Neon; none exist in `public`).
-3. Serial sequences → `GENERATED BY DEFAULT AS IDENTITY`.
-4. `+profiles_self_insert` RLS policy (client-side profile upsert needs it).
-5. `save_user_settings_sync`: upstream validations + atomic `ON CONFLICT ... WHERE` guard (no lost-update race; rejected saves return the winning row).
-6. Skipped dead code: `redeem_gift_code` RPC + workspace RPCs (reference dropped tables), `handle_new_user` / session triggers (no auth schema; profile creation happens client-side).
-7. `subscribe`/`planetscale`/`stripe-webhook`-related client URLs must move from `...supabase.co/functions/v1/<slug>` to the Neon function URLs (see `getEdgeFunctionUrl()` / `invokeBackendFunction()`). (entitlement no longer exists.)
-
-## Verification performed
-
-- Row counts match per table (12 non-empty tables, 496 rows)
-- All 10 function endpoints respond with behavior-correct codes; `updates` serves DB-backed YAML shape; session sweeper tested live (3 sessions → oldest revoked, newest 2 kept)
-- Storage ETags match Supabase metadata byte-for-byte
+The October counts above are historical. Reconcile source changes and avatar
+references with authenticated source access before retiring Supabase. Preserve
+support for users connecting their own Supabase projects.

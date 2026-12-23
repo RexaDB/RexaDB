@@ -1,3 +1,4 @@
+import { getEdgeFunctionUrl } from "@/lib/supabase/backend-client";
 const AUTHORIZE_URL = "https://app.planetscale.com/oauth/authorize";
 
 /** PlanetScale OAuth login is available in all environments. */
@@ -18,10 +19,7 @@ const SCOPES = [
 ].join(" ");
 
 function callbackFunctionUrl(): string {
-  const neonUrl = (process.env.NEXT_PUBLIC_NEON_URL || "").replace(/\/+$/, "");
-  if (neonUrl) return `${neonUrl}/functions/v1/planetscale-oauth-callback`;
-  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
-  return `${supabaseUrl}/functions/v1/planetscale-oauth-callback`;
+  return getEdgeFunctionUrl("planetscale-oauth-callback")!;
 }
 
 export interface PlanetscaleTokens {

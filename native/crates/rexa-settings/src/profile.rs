@@ -1,12 +1,8 @@
-//! Port of components/studio/profile-settings-view.tsx (local-mode branch: the
-//! native app has no cloud session, so the signed-in profile / subscription /
-//! settings-sync branch is not shown) and components/auth-page.tsx / app/auth
-//! (`Route::Auth`): email OTP sign-in needs the cloud backend and only reports
-//! that; "Continue Locally" is fully ported (activateLocalUserProfile).
+//! Local profiles and Neon Auth email sign-in for GPUI.
 
-use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, AppContext, Context, Entity, FontWeight, Window};
+use gpui::{div, prelude::*, px, AppContext, Context, Entity, FontWeight, Window};
 use gpui_component::input::InputState;
-use gpui_component::Icon;
+
 use rexa_ui::{with_alpha, ActiveTokens, Button, ButtonSize, IconName, TextInput, Tw};
 
 pub const LOCAL_MODE_KEY: &str = "rexa-db-local-mode";
@@ -133,7 +129,7 @@ impl Render for ProfileSettingsView {
                                     .items_center()
                                     .gap_3()
                                     .when(account.is_none(), |d| {
-                                        d.child(div().tw_text_xs().text_color(t.muted_foreground).child("Sign in to manage subscriptions and cloud sync."))
+                                        d.child(div().tw_text_xs().text_color(t.muted_foreground).child("Sign in to use Cloud sync."))
                                             .child(Button::new("profile-signin").label("Sign In").on_click(|_, _, cx| {
                                                 crate::persist::local_remove(LOCAL_MODE_KEY).ok();
                                                 rexa_core::navigate(rexa_core::Route::Auth, cx);
@@ -172,6 +168,8 @@ impl Render for ProfileSettingsView {
 
 pub struct AuthPage {
     sign_up: bool,
+    local: bool,
+    logo: std::sync::Arc<gpui::Image>,
     email: Entity<InputState>,
     name: Entity<InputState>,
     local_name: Entity<InputState>,
@@ -186,10 +184,12 @@ impl AuthPage {
         let stored = local_display_name();
         Self {
             sign_up: false,
-            email: cx.new(|cx| InputState::new(window, cx).placeholder("john@example.com")),
-            name: cx.new(|cx| InputState::new(window, cx).placeholder("John Doe")),
+            local: false,
+            logo: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../../../../public/logo.png").to_vec())),
+            email: cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com")),
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("Your name")),
             local_name: cx.new(|cx| InputState::new(window, cx).placeholder("Your name").default_value(stored)),
-            code: cx.new(|cx| InputState::new(window, cx).placeholder("123456")),
+            code: cx.new(|cx| InputState::new(window, cx).placeholder("Enter code")),
             code_sent_to: None,
             busy: false,
         }
@@ -227,11 +227,11 @@ impl AuthPage {
             rexa_ui::toast::error("Please enter your name.", cx);
             return;
         }
-        let sign_up = self.sign_up;
+
         self.busy = true;
         cx.notify();
         let task = rexa_core::runtime::spawn(async move {
-            crate::cloud_auth::request_code(&email, sign_up, sign_up.then_some(name.as_str())).await.map(|_| email)
+            crate::cloud_auth::request_code(&email).await.map(|_| email)
         });
         cx.spawn(async move |this, cx| {
             let r = task.await;
@@ -263,20 +263,25 @@ impl AuthPage {
             rexa_ui::toast::error("Enter the code from your email.", cx);
             return;
         }
-        let sign_up = self.sign_up;
+        let name = self.sign_up.then(||self.name.read(cx).value().trim().to_string());
         self.busy = true;
         cx.notify();
-        let task = rexa_core::runtime::spawn(async move { crate::cloud_auth::verify_code(&email, &code, sign_up).await });
+        let task = rexa_core::runtime::spawn(async move { crate::cloud_auth::verify_code(&email, &code, name).await });
         let code_input = self.code.clone();
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                let sync_failed = r.as_ref().is_ok_and(|(session,_)|session["profile_sync_failed"] == true);
                 match r.and_then(|(session, user)| crate::cloud_auth::complete_sign_in(&session, &user)) {
                     Ok(name) => {
                         code_input.update(cx, |s, cx| s.set_value("", window, cx));
                         this.code_sent_to = None;
-                        rexa_ui::toast::success(format!("Signed in. Welcome, {name}."), cx);
+                        if sync_failed {
+                            rexa_ui::toast::error("Signed in. Your name was saved locally. Open Profile to retry syncing it.", cx);
+                        } else {
+                            rexa_ui::toast::success(format!("Signed in. Welcome, {name}."), cx);
+                        }
                         crate::persist::local_set(crate::startup::ONBOARDING_COMPLETE_KEY, "1").ok();
                         rexa_core::emit_studio(rexa_core::StudioEvent::ProfileChanged, cx);
                         rexa_core::navigate(rexa_core::Route::Connections, cx);
@@ -293,132 +298,95 @@ impl AuthPage {
     }
 }
 
-impl Render for AuthPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens().clone();
-        let field = |label: &'static str, input: &Entity<InputState>| {
-            div().flex().flex_col().gap(px(6.)).child(div().tw_text_xs().text_color(t.muted_foreground).child(label)).child(TextInput::new(input).h(40.))
-        };
-        let tab = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .flex_1()
-                .h_9()
-                .flex()
-                .items_center()
-                .justify_center()
-                .tw_rounded_md()
-                .tw_text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .when(on, |d| d.bg(t.accent).text_color(t.accent_foreground))
-                .when(!on, |d| d.text_color(t.muted_foreground).hover(|s| s.text_color(t.foreground)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.sign_up = id == "auth-signup";
-                    this.code_sent_to = None;
-                    cx.notify();
-                }))
-                .child(label)
-        };
-        div()
-            .size_full()
-            .relative()
-            .bg(t.studio_bg)
-            .text_color(t.foreground)
-            .overflow_hidden()
-            // bg-[radial-gradient(ellipse_at_top)] from-studio-row-hover/60 via-studio-bg: GPUI has no
-            // radial gradients, so a top-down linear fade approximates the ellipse.
-            .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(with_alpha(t.studio_row_hover, 0.6), 0.), linear_color_stop(t.studio_bg, 0.6))))
-            .child(
-                div().size_full().flex().items_center().justify_center().p_4().child(
-                    div()
-                        .w_full()
-                        .max_w(px(384.))
-                        .flex()
-                        .flex_col()
-                        .gap_6()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .mb_2()
-                                .child(Button::new("auth-back").ghost().size(ButtonSize::Icon).icon(IconName::ArrowLeft).on_click(|_, _, cx| rexa_core::navigate(rexa_core::Route::Connections, cx)))
-                                .child(div().flex_1().flex().justify_center().pr_9().child(div().tw_text_sm().font_weight(FontWeight::BOLD).child(rexa_ui::tight("Login or Sign Up")))),
-                        )
-                        .child(
-                            div()
-                                .bg(with_alpha(t.studio_bg, 0.8))
-                                .border_1()
-                                .border_color(with_alpha(t.studio_border, 0.6))
-                                .tw_rounded_lg()
-                                .p_6()
-                                .shadow_xl()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .mb_6()
-                                        .bg(with_alpha(t.muted, 0.4))
-                                        .p_1()
-                                        .tw_rounded_lg()
-                                        .child(tab("auth-signin", "Sign In", !self.sign_up, cx))
-                                        .child(tab("auth-signup", "Sign Up", self.sign_up, cx)),
-                                )
-                                .child(match self.code_sent_to.clone() {
-                                    None => div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_4()
-                                        .when(self.sign_up, |d| d.child(field("Name", &self.name)))
-                                        .child(field("Email", &self.email))
-                                        .child(
-                                            Button::new("auth-continue")
-                                                .w_full()
-                                                .label(if self.busy { "Sending code…" } else { "Continue with Email" })
-                                                .disabled(self.busy)
-                                                .on_click(cx.listener(|this, _, _, cx| this.request_otp(cx))),
-                                        ),
-                                    Some(sent_to) => div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_4()
-                                        .child(div().tw_text_xs().text_color(t.muted_foreground).child(format!("Enter the code we sent to {sent_to}.")))
-                                        .child(field("Sign-in code", &self.code))
-                                        .child(
-                                            Button::new("auth-verify")
-                                                .w_full()
-                                                .label(if self.busy { "Verifying…" } else { "Verify Code" })
-                                                .disabled(self.busy)
-                                                .on_click(cx.listener(|this, _, window, cx| this.verify_otp(window, cx))),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap_2()
-                                                .child(Button::new("auth-resend").ghost().size(ButtonSize::Sm).label("Resend code").disabled(self.busy).on_click(cx.listener(|this, _, _, cx| this.request_otp(cx))))
-                                                .child(div().flex_1())
-                                                .child(Button::new("auth-change-email").ghost().size(ButtonSize::Sm).label("Use a different email").disabled(self.busy).on_click(cx.listener(|this, _, _, cx| {
-                                                    this.code_sent_to = None;
-                                                    cx.notify();
-                                                }))),
-                                        ),
-                                })
-                                .child(
-                                    div()
-                                        .mt_4()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_3()
-                                        .child(field("Local display name", &self.local_name))
-                                        .child(Button::new("auth-local").outline().w_full().label("Continue Locally").on_click(cx.listener(|this, _, _, cx| this.continue_local(cx)))),
-                                ),
-                        )
-                        .child(div().flex().justify_center().tw_text_xs().text_color(t.muted_foreground).child(format!("Version {}", crate::update::app_version()))),
-                ),
-            )
+impl AuthPage {
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        if self.code_sent_to.take().is_some() {
+            self.code.update(cx, |s,cx| s.set_value("",window,cx));
+        } else if self.local {
+            self.local = false;
+        } else if self.sign_up {
+            self.sign_up = false;
+        } else {
+            rexa_core::navigate(rexa_core::Route::Connections, cx);
+        }
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        if self.local {
+            self.continue_local(cx);
+        } else if self.code_sent_to.is_some() {
+            self.verify_otp(window,cx);
+        } else {
+            self.request_otp(cx);
+        }
     }
 }
 
-#[allow(unused)]
-fn _i(_: Icon) {}
+impl Render for AuthPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens().clone();
+        let verifying = self.code_sent_to.is_some();
+        let (title, detail, action) = if let Some(email) = &self.code_sent_to {
+            ("Check your inbox", format!("Enter the code we sent to {email}"), if self.busy { "Verifying…" } else { "Verify code" })
+        } else if self.local {
+            ("Work locally", "Choose a display name for this device. Cloud sync will stay off.".into(), "Continue locally")
+        } else {
+            (if self.sign_up { "Create your account" } else { "Sign in to RexaDB" },
+             "We’ll email you a one-time code.".into(),
+             if self.busy { "Sending code…" } else { "Send code" })
+        };
+        let field = |label: &'static str, input: &Entity<InputState>| {
+            div().flex().flex_col().gap_2()
+                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label))
+                .child(TextInput::new(input).h(40.))
+        };
+        let link = |id: &'static str, label: &'static str| {
+            Button::new(id).ghost().size(ButtonSize::Sm).label(label).disabled(self.busy)
+        };
+        let fields = div().flex().flex_col().gap_4()
+            .when(self.local, |d| d.child(field("Display name", &self.local_name)))
+            .when(verifying, |d| d.child(field("Verification code", &self.code)))
+            .when(!verifying && !self.local, |d| d
+                .when(self.sign_up, |d| d.child(field("Full name", &self.name)))
+                .child(field("Email address", &self.email)))
+            .child(Button::new("auth-submit").ghost().size(ButtonSize::Lg).w_full()
+                .colors(t.foreground,with_alpha(t.foreground,0.85),t.background)
+                .label(action).disabled(self.busy)
+                .on_click(cx.listener(|this,_,w,cx| this.submit(w,cx))));
+        let form = div().w_full().max_w(px(344.)).flex().flex_col().gap_6().flex_shrink_0()
+            .child(div().flex().flex_col().items_center().gap_2()
+                .child(div().size(px(52.)).rounded(px(13.)).overflow_hidden().mb_2()
+                    .child(gpui::img(self.logo.clone()).size_full()))
+                .child(div().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().w_full().text_center().tw_text_sm().line_height(px(20.))
+                    .text_color(with_alpha(t.foreground,0.7)).child(detail)))
+            .child(fields)
+            .when(verifying, |d| d.child(div().flex().justify_between()
+                .child(link("auth-change","Change email").on_click(cx.listener(|this,_,w,cx|this.back(w,cx))))
+                .child(link("auth-resend","Resend code").on_click(cx.listener(|this,_,_,cx|this.request_otp(cx))))))
+            .when(!verifying && !self.local, |d| d
+                .child(div().flex().justify_center().items_center().text_size(px(13.))
+                    .child(div().text_color(with_alpha(t.foreground,0.7)).child(if self.sign_up { "Already have an account?" } else { "New to RexaDB?" }))
+                    .child(link("auth-switch",if self.sign_up { "Sign in" } else { "Create account" })
+                        .on_click(cx.listener(|this,_,_,cx| {this.sign_up = !this.sign_up; cx.notify();}))))
+                .child(div().border_t_1().border_color(t.studio_border).pt_4()
+                    .child(link("auth-local","Continue locally").w_full()
+                        .on_click(cx.listener(|this,_,_,cx| {this.local = true; cx.notify();})))))
+            .when(self.local, |d| d.child(link("auth-email","Use email instead").w_full()
+                .on_click(cx.listener(|this,_,w,cx|this.back(w,cx)))));
+        div().size_full().flex().flex_col().bg(t.studio_bg).text_color(t.foreground)
+            .on_key_down(cx.listener(|this,e:&gpui::KeyDownEvent,w,cx| match e.keystroke.key.as_str() {
+                "enter" => this.submit(w,cx),
+                "escape" => this.back(w,cx),
+                _ => {}
+            }))
+            .child(div().flex().p_3().flex_shrink_0()
+                .child(link("auth-back",if self.sign_up || self.local || verifying { "Back" } else { "Connections" })
+                    .icon(IconName::ArrowLeft).on_click(cx.listener(|this,_,w,cx| this.back(w,cx)))))
+            .child(div().id("auth-scroll").flex_1().min_h_0().overflow_y_scroll()
+                .child(div().min_h_full().flex().flex_col().items_center().justify_center().px_6().pt_4().pb(px(68.)).child(form)))
+    }
+}

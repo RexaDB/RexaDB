@@ -1,12 +1,7 @@
-//! Port of components/edit-profile-modal.tsx as opened by NavUser's "Profile" item
-//! (components/navigation/nav-user.tsx). Saving persists only the avatar, like the
-//! original (`localStorage["rexa-db-user-avatar"]` → app_settings, same key); name /
-//! email edits live in the dialog's state. The native build has no entitlement client,
-//! so the plan shows "Free" and Subscription → Refresh is disabled.
-
+//! Profile name and device avatar editor. Account email is read-only.
 use gpui::{div, img, prelude::*, px, AnyElement, App, AppContext, Context, Entity, FontWeight, Image, ObjectFit, Window};
 use rexa_ui::widgets::{Icon, InputState};
-use rexa_ui::{with_alpha, ActiveTokens, Button, ButtonSize, Dialog, FallbackAvatar, IconName, OverlayId, TextInput, Tw};
+use rexa_ui::{with_alpha, ActiveTokens, Button, Dialog, FallbackAvatar, IconName, OverlayId, TextInput, Tw};
 use std::sync::Arc;
 
 pub const AVATAR_KEY: &str = "rexa-db-user-avatar";
@@ -26,7 +21,8 @@ pub struct EditProfile {
     email: Entity<InputState>,
     avatar_url: Option<String>,
     avatar: Option<Arc<Image>>,
-    plan_open: bool,
+    owner: Option<String>,
+    saving: bool,
     overlay: Option<OverlayId>,
 }
 
@@ -37,13 +33,17 @@ impl EditProfile {
             .and_then(|s| s.stored_user_profile().ok().flatten())
             .map(|(n, e)| (n.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "User".into()), e.unwrap_or_default()))
             .unwrap_or_else(|| ("User".into(), String::new()));
+        let owner = rexa_settings::cloud_auth::signed_in_user()
+            .filter(|_| rexa_settings::persist::local_get(rexa_settings::profile::LOCAL_MODE_KEY).as_deref()!=Some("1"))
+            .map(|user|user.id);
         let avatar_url = stored_avatar();
         let avatar = avatar_url.as_deref().and_then(rexa_ui::images::from_data_url);
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        cx.observe(&name, |_,_,cx| cx.notify()).detach();
         let email = cx.new(|cx| InputState::new(window, cx).default_value(email));
         // The overlay id `open` stashed right after opening the dialog.
         let overlay = PENDING.with(|p| p.take());
-        Self { name, email, avatar_url, avatar, plan_open: false, overlay }
+        Self { name, email, avatar_url, avatar, owner, saving: false, overlay }
     }
 
     /// `handleAvatarClick` → file picker → data URL preview.
@@ -74,12 +74,46 @@ impl EditProfile {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Ok(store) = rexa_store::Store::open() {
-            match &self.avatar_url {
-                Some(url) => store.set_setting(AVATAR_KEY, url).ok(),
-                None => store.delete_setting(AVATAR_KEY).ok(),
-            };
+        if self.saving { return; }
+        let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            rexa_ui::toast::error("Enter your name.",cx);
+            return;
         }
+        let owner = self.owner.clone();
+        let avatar = self.avatar_url.clone();
+        self.saving = true;
+        cx.notify();
+        let task = rexa_core::runtime::spawn(async move {
+            if let Some(id) = owner {
+                rexa_settings::cloud_auth::rename_profile(&id,&name).await?;
+            } else {
+                anyhow::ensure!(rexa_settings::cloud_auth::signed_in_user().is_none() ||
+                    rexa_settings::persist::local_get(rexa_settings::profile::LOCAL_MODE_KEY).as_deref()==Some("1"),"Account changed. Reopen your profile.");
+                rexa_settings::profile::activate_local(&name)?;
+            }
+            let store = rexa_store::Store::open()?;
+            if let Some(url) = avatar {
+                store.set_setting(AVATAR_KEY, &url)?;
+            } else {
+                store.delete_setting(AVATAR_KEY)?;
+            }
+            Ok(())
+        });
+        cx.spawn(async move |this,cx| {
+            let result = task.await;
+            this.update(cx, |this,cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => this.saved(cx),
+                    Err(err) => { rexa_ui::toast::error(format!("{err}"),cx); }
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn saved(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.overlay.take() {
             rexa_ui::close_overlay(id, cx);
         }
@@ -114,28 +148,6 @@ impl Render for EditProfile {
             Some(image) => img(image.clone()).size(px(96.)).rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             None => FallbackAvatar::new(if name.is_empty() { "User".into() } else { name.clone() }, 96.).into_any_element(),
         };
-        let plan_panel = self.plan_open.then(|| {
-            div()
-                .tw_rounded_xl()
-                .border_1()
-                .border_color(t.border)
-                .bg(with_alpha(t.muted, 0.4))
-                .p_3()
-                .tw_text_sm()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .child(div().font_weight(FontWeight::MEDIUM).child("You're on the Free plan"))
-                                .child(div().tw_text_xs().text_color(t.muted_foreground).child("Upgrade to unlock more features")),
-                        )
-                        .child(Button::new("profile-upgrade").size(ButtonSize::Sm).label("Upgrade")),
-                )
-        });
         let form = div()
             .flex()
             .flex_col()
@@ -146,61 +158,11 @@ impl Render for EditProfile {
             .border_dashed()
             .border_color(t.border)
             .pr_8()
-            .child(field("Full name", TextInput::new(&self.name).h(32.).into_any_element(), &t))
-            .child(field("Email", TextInput::new(&self.email).h(32.).into_any_element(), &t))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(div().flex_1().child(field(
-                        "Plan",
-                        div()
-                            .id("profile-plan")
-                            .h_10()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .tw_rounded_xl()
-                            .border_1()
-                            .border_color(t.input)
-                            .bg(t.background)
-                            .px_3()
-                            .tw_text_sm()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(with_alpha(t.accent, 0.4)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan_open = !this.plan_open;
-                                cx.notify();
-                            }))
-                            .child("Free")
-                            .child(Icon::new(IconName::ChevronDown).size(px(16.)).text_color(t.muted_foreground))
-                            .into_any_element(),
-                        &t,
-                    )))
-                    .child(div().flex_1().child(field(
-                        "Subscription",
-                        div()
-                            .h_10()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .tw_rounded_xl()
-                            .border_1()
-                            .border_color(t.border)
-                            .px_3()
-                            .tw_text_sm()
-                            .opacity(0.5)
-                            .child("Refresh")
-                            .child(Icon::new(IconName::RefreshCw).size(px(14.)))
-                            .into_any_element(),
-                        &t,
-                    ))),
-            )
-            .children(plan_panel);
+            .justify_center()
+            .child(field("Full name", TextInput::new(&self.name).disabled(self.saving).h(36.).into_any_element(), &t))
+            .when(self.owner.is_some(), |d| d.child(field("Email", TextInput::new(&self.email).disabled(true).h(36.).into_any_element(), &t)));
         let preview = div()
-            .w(px(280.))
+            .w(px(196.))
             .flex()
             .flex_col()
             .items_center()
@@ -216,7 +178,7 @@ impl Render for EditProfile {
                             .rounded_full()
                             .bg(t.muted)
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx)))
+                            .on_click(cx.listener(|this, _, _, cx| if !this.saving { this.pick_avatar(cx) }))
                             .child(avatar_el),
                     )
                     .child(
@@ -236,7 +198,7 @@ impl Render for EditProfile {
                             .shadow_sm()
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.accent))
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx)))
+                            .on_click(cx.listener(|this, _, _, cx| if !this.saving { this.pick_avatar(cx) }))
                             .child(Icon::new(IconName::Pencil).size(px(12.))),
                     ),
             )
@@ -245,7 +207,7 @@ impl Render for EditProfile {
                     .mt_3()
                     .text_center()
                     .child(div().tw_text_base().font_weight(FontWeight::SEMIBOLD).child(if name.is_empty() { "Your name".to_string() } else { name.clone() }))
-                    .child(div().tw_text_sm().text_color(t.muted_foreground).child("Free plan")),
+                    .max_w(px(196.)).truncate(),
             );
         div()
             .flex()
@@ -266,10 +228,10 @@ impl Render for EditProfile {
                         div()
                             .flex()
                             .gap_2()
-                            .child(Button::new("profile-cancel").outline().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                            .child(Button::new("profile-cancel").outline().disabled(self.saving).label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                             .child(
                                 Button::new("profile-save")
-                                    .label("Save changes")
+                                    .disabled(self.saving).label(if self.saving { "Saving…" } else { "Save changes" })
                                     .colors(t.foreground, with_alpha(t.foreground, 0.9), t.background)
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
@@ -284,8 +246,7 @@ pub fn open(cx: &mut App) {
     let v2 = view.clone();
     let id = rexa_ui::open_dialog(cx, move |window, cx| {
         let entity = v2.borrow_mut().get_or_insert_with(|| cx.new(|cx| EditProfile::new(window, cx))).clone();
-        // `sm:max-w-3xl gap-0 rounded-2xl p-0`.
-        Dialog::new().max_w(768.).padding(0.).gap(0.).hide_close().child(entity)
+        Dialog::new().max_w(640.).padding(0.).gap(0.).hide_close().child(entity)
     });
     // The view is created on the dialog's first render, after this returns.
     PENDING.with(|p| p.set(Some(id)));

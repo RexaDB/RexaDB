@@ -1,3 +1,4 @@
+import { getEdgeFunctionUrl } from "@/lib/supabase/backend-client";
 import { API_BASE } from "@/lib/api-base";
 import {
   getPlanetscaleAccounts,
@@ -13,10 +14,7 @@ function apiBase(): string {
 }
 
 function refreshFunctionUrl(): string {
-  const neonUrl = (process.env.NEXT_PUBLIC_NEON_URL || "").replace(/\/+$/, "");
-  if (neonUrl) return `${neonUrl}/functions/v1/planetscale-oauth-refresh`;
-  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
-  return `${supabaseUrl}/functions/v1/planetscale-oauth-refresh`;
+  return getEdgeFunctionUrl("planetscale-oauth-refresh")!;
 }
 
 export interface PlanetscaleOrganization {
