@@ -4,7 +4,7 @@
 //! the connections-home update pill and Settings → Advanced).
 //!
 //! Native builds are published by `.github/workflows/native-build.yml` as
-//! `latest-native.json` on a rolling `native-latest` release. The Tauri manifest
+//! `latest-native.json` on GitHub’s latest versioned release. The Tauri manifest
 //! (`plugins.updater.endpoints` in src-tauri/tauri.conf.json) is used as a
 //! fallback so older/transitional builds still work, but a Tauri-only release
 //! is never treated as a native update (see `check_for_updates`).
@@ -19,7 +19,7 @@ pub const UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/lat
 /// Native-only manifest (published by the GPUI/native release workflow). Checked
 /// in addition to the shared manifest so native releases can ship without
 /// overwriting the Tauri updater keys.
-pub const NATIVE_UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/download/native-latest/latest-native.json";
+pub const NATIVE_UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/latest/download/latest-native.json";
 /// The bound on every check (CHECK_TIMEOUT_MS). Two endpoints are tried (native
 /// first, Tauri as a fallback), so keep the total above two attempt timeouts.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);

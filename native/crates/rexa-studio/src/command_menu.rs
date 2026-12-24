@@ -151,7 +151,7 @@ impl Studio {
                         s.set_sidebar_open(!open, cx)
                     }),
                     item("Refresh Data", &["reload", "refresh"], l("refresh-cw"), None, |s, _, cx| s.tab_command("REFRESH_CURRENT_TAB", cx)),
-                    item("Export Schema / Data", &["export", "schema", "data", "csv", "json", "sql"], l("workflow"), None, |s, _, cx| s.open_simple("import-export", cx)),
+                    item(if is_mongo { "Export Collections" } else { "Export Schema / Data" }, &["export", "schema", "data", "csv", "json", "sql", "collections", "bson"], l("workflow"), None, |s, _, cx| s.open_simple("import-export", cx)),
                     item("Snapshots", &["snapshot", "backup", "diff", "compare", "version"], l("camera"), None, |s, _, cx| s.open_simple("snapshots", cx)),
                     item("Open Browser", &["browser", "web", "internet", "url"], l("globe"), None, |s, _, cx| {
                         let mut t = crate::tabs::StudioTab::new(format!("browser-{}", crate::tabs::uid()), "browser", "Browser");

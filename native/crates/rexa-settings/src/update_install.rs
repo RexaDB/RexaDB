@@ -2,8 +2,8 @@
 //! updater plugin's `update.download()` + `update.install()` + `relaunch()`).
 //!
 //! Native builds are published by `.github/workflows/native-build.yml` as
-//! `latest-native.json` (with `native-*` platform keys) on a rolling
-//! `native-latest` release. The artifact formats are the same ones the Tauri
+//! `latest-native.json` (with `native-*` platform keys) on GitHub’s
+//! latest versioned release. The artifact formats are the same ones the Tauri
 //! build uses:
 //! - `native-darwin-aarch64` / `native-darwin-x86_64`: `RexaDB.app.tar.gz` —
 //!   the running `.app` bundle is swapped in place.

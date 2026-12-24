@@ -306,6 +306,15 @@ impl Studio {
                     .child(label.to_string()),
             );
         }
+        if db == "mongodb" {
+            let active = self.active_tab().is_some_and(|tab| tab.kind == "import-export");
+            col = col.child(
+                self.sidebar_row("mongo-export".to_string(), active, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_simple("import-export", cx)))
+                    .child(tabs::registry_icon("import-export").unwrap_or(icons::S_DATABASE).el(16., cx.tokens().muted_foreground))
+                    .child("Export collections"),
+            );
+        }
         col.into_any_element()
     }
 
