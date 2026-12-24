@@ -1,16 +1,29 @@
 use super::*;
 use anyhow::ensure;
-use std::{
-    io::{BufWriter, Write},
-    sync::atomic::Ordering,
-};
+use std::io::{BufWriter, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 fn mask_fields(doc: &mut Bson, table: &str, config: &rexa_store::masking::MaskConfig) {
     match doc {
         Bson::Document(fields) => {
             for (key, value) in fields.iter_mut() {
-                if let Some(strategy) = config.strategy_for(Some(table), key) {
+                // MongoDB prohibits dots in database names, but permits them in collection names.
+                let collection = table.split_once('.').map_or(table, |(_, name)| name);
+                if let Some(strategy) = config
+                    .rules
+                    .iter()
+                    .find(|rule| {
+                        use rexa_store::masking::glob_match;
+                        glob_match(rule.column.trim(), key)
+                            && rule.table.as_deref().is_none_or(|pattern| {
+                                let pattern = pattern.trim();
+                                pattern.is_empty()
+                                    || glob_match(pattern, table)
+                                    || glob_match(pattern, collection)
+                            })
+                    })
+                    .map(|rule| rule.strategy)
+                {
                     if !matches!(value, Bson::Null) {
                         let text = value
                             .as_str()
@@ -34,8 +47,17 @@ fn mask_fields(doc: &mut Bson, table: &str, config: &rexa_store::masking::MaskCo
 }
 
 pub(super) async fn write_archive(driver: &MongoDriver, req: MongoExport) -> Result<u64> {
+    let mut cancelled = req.cancel.subscribe();
+    tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|flag| *flag) => anyhow::bail!("Export cancelled"),
+        result = stream_archive(driver, req) => result,
+    }
+}
+
+async fn stream_archive(driver: &MongoDriver, req: MongoExport) -> Result<u64> {
     let check = || -> Result<()> {
-        ensure!(!req.cancel.load(Ordering::Relaxed), "Export cancelled");
+        ensure!(!*req.cancel.borrow(), "Export cancelled");
         Ok(())
     };
     check()?;

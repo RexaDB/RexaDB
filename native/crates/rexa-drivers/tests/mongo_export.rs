@@ -5,13 +5,7 @@ use mongodb::{
 };
 use rexa_drivers::{connect, Kind, MongoExport, MongoFormat};
 use rexa_store::masking::{MaskConfig, MaskRule, MaskStrategy};
-use std::{
-    io::Read,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-};
+use std::{io::Read, sync::Arc};
 
 #[tokio::test]
 #[ignore = "requires a disposable mongod on REXA_MONGO_TEST_PORT"]
@@ -23,7 +17,7 @@ async fn bulk_export() -> anyhow::Result<()> {
     db.create_collection("empty").await?;
     db.collection::<Document>("orders").insert_many((0..10001).map(|i| doc!{"i": i, "secret":"hidden", "nested":[{"secret":"hidden"}], "date":mongodb::bson::DateTime::from_millis(100)})).await?;
     db.collection::<Document>("logs.2026")
-        .insert_one(doc! {"value":i64::MAX})
+        .insert_one(doc! {"value":i64::MAX,"secret":"hidden","nested":[{"secret":"hidden"}]})
         .await?;
     db.run_command(doc! {"create":"orders_view","viewOn":"orders","pipeline":[]})
         .await?;
@@ -40,14 +34,21 @@ async fn bulk_export() -> anyhow::Result<()> {
         mask: MaskConfig {
             enabled: true,
             apply_to_exports: true,
-            rules: vec![MaskRule {
-                table: Some("orders".into()),
-                column: "secret".into(),
-                strategy: MaskStrategy::Null,
-            }],
+            rules: vec![
+                MaskRule {
+                    table: Some("logs.2026".into()),
+                    column: "secret".into(),
+                    strategy: MaskStrategy::Null,
+                },
+                MaskRule {
+                    table: Some("orders".into()),
+                    column: "secret".into(),
+                    strategy: MaskStrategy::Null,
+                },
+            ],
             ..Default::default()
         },
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel: Arc::new(tokio::sync::watch::Sender::new(false)),
         progress: Box::new(|_, _| {}),
     };
     for format in [
@@ -96,12 +97,36 @@ async fn bulk_export() -> anyhow::Result<()> {
     let flag = cancelled.cancel.clone();
     cancelled.progress = Box::new(move |i, _| {
         if i == 1 {
-            flag.store(true, Ordering::Relaxed)
+            flag.send_replace(true);
         }
     });
     assert!(driver.export_mongo(cancelled).await.is_err());
     assert_eq!(original, std::fs::read(&path)?);
     assert_eq!(dir.path().read_dir()?.count(), 1);
+    if std::env::var_os("REXA_MONGO_TEST_STALL").is_some() {
+        use tokio::time::{sleep, timeout, Duration};
+        let admin = Client::with_uri_str(&uri).await?.database("admin");
+        for command in ["listCollections", "getMore"] {
+            admin
+                .run_command(doc! {
+                    "configureFailPoint": "failCommand", "mode":{"times":1},
+                    "data":{"failCommands":[command],"blockConnection":true,"blockTimeMS":5000}
+                })
+                .await?;
+            let stalled = request(MongoFormat::Bson);
+            let signal = stalled.cancel.clone();
+            let export = tokio::spawn({
+                let driver = driver.clone();
+                async move { driver.export_mongo(stalled).await }
+            });
+            sleep(Duration::from_millis(250)).await;
+            assert!(!export.is_finished());
+            signal.send_replace(true);
+            let error = timeout(Duration::from_secs(2), export).await??.unwrap_err();
+            assert_eq!(error.to_string(), "Export cancelled");
+            assert_eq!(original, std::fs::read(&path)?);
+        }
+    }
     db.drop().await?;
     Ok(())
 }

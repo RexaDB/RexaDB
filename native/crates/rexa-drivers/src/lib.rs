@@ -437,7 +437,7 @@ pub struct MongoExport {
     pub format: MongoFormat,
     pub destination: std::path::PathBuf,
     pub mask: rexa_store::masking::MaskConfig,
-    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub cancel: Arc<tokio::sync::watch::Sender<bool>>,
     pub progress: Box<dyn Fn(usize, &str) + Send + Sync>,
 }
 

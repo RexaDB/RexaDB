@@ -1,6 +1,6 @@
 use super::*;
 use rexa_drivers::{MongoExport, MongoFormat};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct Export {
     session: Arc<Session>,
@@ -11,13 +11,13 @@ pub(super) struct Export {
     format: MongoFormat,
     busy: bool,
     status: String,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl Drop for Export {
     fn drop(&mut self) {
         if let Some(flag) = &self.cancel {
-            flag.store(true, Ordering::Relaxed);
+            flag.send_replace(true);
         }
     }
 }
@@ -119,7 +119,7 @@ impl Export {
         cx.spawn(async move |this, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(destination))) => {
-                    let cancel = Arc::new(AtomicBool::new(false));
+                    let cancel = Arc::new(tokio::sync::watch::Sender::new(false));
                     let current = Arc::new(AtomicUsize::new(0));
                     let index = current.clone();
                     let count = collections.len();
@@ -147,7 +147,7 @@ impl Export {
                                     .cancel
                                     .as_ref()
                                     .is_some_and(|f| Arc::ptr_eq(f, &tracker))
-                                    || tracker.load(Ordering::Relaxed)
+                                    || *tracker.borrow()
                                 {
                                     return false;
                                 }
@@ -183,11 +183,7 @@ impl Export {
             };
             this.update(cx, |view, cx| {
                 view.status = result.unwrap_or_else(|e| {
-                    if view
-                        .cancel
-                        .as_ref()
-                        .is_some_and(|v| v.load(Ordering::Relaxed))
-                    {
+                    if view.cancel.as_ref().is_some_and(|v| *v.borrow()) {
                         "Export cancelled".into()
                     } else {
                         format!("Export failed. {e}")
@@ -292,13 +288,14 @@ impl Render for Export {
                     .on_click(cx.listener(|this, _, _, cx| this.load(None, cx))),
             );
         if let Some(flag) = self.cancel.clone() {
+            let cancelling = *flag.borrow();
             bar = bar.child(
                 Button::new("cancel")
                     .secondary()
                     .label("Cancel")
-                    .disabled(flag.load(Ordering::Relaxed))
+                    .disabled(cancelling)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        flag.store(true, Ordering::Relaxed);
+                        flag.send_replace(true);
                         this.status = "Cancelling…".into();
                         cx.notify()
                     })),
