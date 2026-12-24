@@ -162,7 +162,16 @@ impl Studio {
             ),
             MenuEntry::item(format!("Duplicate {noun}"), c(|this, t, s, cx| this.duplicate_table(t, s, cx))),
             MenuEntry::Separator,
-            MenuEntry::Submenu { label: "Export Data".into(), items: export_sub },
+            if mongo {
+                MenuEntry::item("Export collection…", c(|_, table, schema, cx| {
+                    rexa_core::open_tab(rexa_core::TabSpec::View {
+                        view: "import-export".into(),
+                        params: serde_json::json!({"id": format!("mongo-export-{schema}-{table}"), "name": format!("Export {table}"), "schema": schema, "table": table}),
+                    }, cx);
+                }))
+            } else {
+                MenuEntry::Submenu { label: "Export Data".into(), items: export_sub }
+            },
             MenuEntry::Separator,
             MenuEntry::item(if mongo { "Empty Collection" } else { "Truncate Table" }, c(|this, t, s, cx| {
                 let mongo = this.db_type == "mongodb";
@@ -684,6 +693,10 @@ impl Studio {
                             .collect();
                         if items.is_empty() {
                             items.push(MenuEntry::item("No schemas", |_, _, _| {}).disabled(true));
+                        }
+                        if this.db_type == "mongodb" {
+                            items.push(MenuEntry::Separator);
+                            items.push(MenuEntry::item("Export collections…", |this, _, cx| this.open_simple("import-export", cx)));
                         }
                         let anchor = bounds.get();
                         this.open_menu("dd:schema-picker", gpui::point(anchor.left(), anchor.bottom() + px(4.)), f32::from(anchor.size.width), items, cx);

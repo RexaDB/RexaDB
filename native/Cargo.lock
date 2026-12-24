@@ -6681,6 +6681,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlparser",
+ "tempfile",
  "tiberius",
  "tokio",
  "tokio-native-tls",
@@ -6688,6 +6689,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "url",
+ "zip",
 ]
 
 [[package]]

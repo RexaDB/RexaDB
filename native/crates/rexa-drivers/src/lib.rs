@@ -424,6 +424,23 @@ pub(crate) fn unsupported<T>(kind: Kind, what: &str) -> Result<T> {
     bail!("{what} is not supported for {} connections.", kind.as_str())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MongoFormat {
+    Json,
+    ExtendedJson,
+    Bson,
+}
+
+pub struct MongoExport {
+    pub database: String,
+    pub collections: Vec<String>,
+    pub format: MongoFormat,
+    pub destination: std::path::PathBuf,
+    pub mask: rexa_store::masking::MaskConfig,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub progress: Box<dyn Fn(usize, &str) + Send + Sync>,
+}
+
 /// One database connection. All methods are cancel-safe to drop.
 ///
 /// Methods with default implementations are the original's per-engine
@@ -432,6 +449,14 @@ pub(crate) fn unsupported<T>(kind: Kind, what: &str) -> Result<T> {
 #[async_trait]
 pub trait Driver: Send + Sync {
     fn kind(&self) -> Kind;
+
+    async fn mongo_collections(&self, _db: &str) -> Result<Vec<String>> {
+        bail!("MongoDB connection required")
+    }
+
+    async fn export_mongo(&self, _request: MongoExport) -> Result<u64> {
+        bail!("MongoDB connection required")
+    }
 
     /// Quoting/literal rules for generated SQL.
     fn dialect(&self) -> Dialect {

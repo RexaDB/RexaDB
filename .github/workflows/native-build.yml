@@ -355,8 +355,7 @@ jobs:
           done
           sort -k2 -o SHA256SUMS-native.txt SHA256SUMS-native.txt
 
-          # Publish the versioned release (never as GitHub's "latest"; the
-          # rolling native-latest release below is the updater pointer).
+          # Promote only after the rollback guard and compatibility upload succeed.
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$REPO" --clobber "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
           else
@@ -366,11 +365,8 @@ jobs:
               "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
           fi
 
-          # Stable pointer both updaters check. It is also GitHub's "latest"
-          # release, so the Tauri endpoint
-          # (releases/latest/download/latest.json) reaches it and installed
-          # Tauri apps see the native update. Refuse to roll it back when an
-          # older tag (or an out-of-order rerun) finishes after a newer release.
+          # Older GPUI clients still poll native-latest. Keep it in sync without
+          # sending GitHub's Latest link to a manifest-only release.
           POINTER_DIR=$(mktemp -d)
           OLD_VERSION=""
           if gh release view native-latest --repo "$REPO" >/dev/null 2>&1; then
@@ -379,7 +375,7 @@ jobs:
               echo "::error::native-latest exists but its manifest could not be read; refusing to overwrite it"
               exit 1
             fi
-            OLD_VERSION=$(node -e "const fs=require('fs');try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],'utf8')).version||''))}catch(e){}" "$POINTER_DIR/latest-native.json")
+            OLD_VERSION=$(node -e "const {version}=require(process.argv[1]); if(!/^v?[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) process.exit(1); process.stdout.write(version)" "$POINTER_DIR/latest-native.json")
           fi
 
           NEWER=$(node -e "
@@ -393,15 +389,15 @@ jobs:
 
           if [ -n "$OLD_VERSION" ] && [ "$NEWER" != "1" ]; then
             echo "::warning::native-latest already points at $OLD_VERSION; keeping it instead of $VERSION"
-            gh release edit native-latest --repo "$REPO" --latest
-          elif gh release view native-latest --repo "$REPO" >/dev/null 2>&1; then
+            exit 0
+          elif [ -n "$OLD_VERSION" ]; then
             gh release upload native-latest --repo "$REPO" --clobber latest-native.json latest.json
-            gh release edit native-latest --repo "$REPO" --latest
           else
             gh release create native-latest --repo "$REPO" \
               --title "RexaDB Native (latest manifest)" \
               --notes "Updater manifest for native (GPUI) releases." \
-              --latest --target "$GITHUB_SHA" latest-native.json latest.json
+              --latest=false --target "$GITHUB_SHA" latest-native.json latest.json
           fi
 
-          echo "Native release $TAG published."
+          gh release edit "$TAG" --repo "$REPO" --latest
+          echo "Native release $TAG published as Latest."

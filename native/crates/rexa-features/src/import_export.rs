@@ -5,6 +5,8 @@
 //! Native-only extra: opened with `{table, schema, format}` params it exports a single
 //! table (the grid toolbar's export menu routes here).
 
+mod mongo;
+
 use gpui::{div, percentage, prelude::*, px, Animation, AnimationExt, App, AppContext, AsyncApp, Context, FontWeight, Hsla, WeakEntity, Window};
 use gpui_component::scroll::ScrollableElement;
 use rexa_core::{runtime, Registry, Session, StudioEvent, TabSpec};
@@ -732,6 +734,9 @@ pub fn init(cx: &mut App) {
             };
             if view != "import-export" {
                 return None;
+            }
+            if session.driver.kind() == Kind::MongoDb {
+                return Some(cx.new(|cx| mongo::Export::new(session, &params, cx)).into());
             }
             let params = params.clone();
             Some(cx.new(|_| ImportExport::new(session, &params)).into())

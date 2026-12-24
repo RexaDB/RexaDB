@@ -459,6 +459,22 @@ fn values_doc(vals: &[(String, Value)]) -> Document {
 
 #[async_trait]
 impl Driver for MongoDriver {
+    async fn mongo_collections(&self, db: &str) -> Result<Vec<String>> {
+        let mut cursor = self.client.database(db).list_collections().await?;
+        let mut names = Vec::new();
+        while let Some(spec) = cursor.try_next().await? {
+            if !spec.name.starts_with("system.") && !matches!(spec.collection_type, mongodb::results::CollectionType::View) {
+                names.push(spec.name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    async fn export_mongo(&self, request: MongoExport) -> Result<u64> {
+        export::write_archive(self, request).await
+    }
+
     fn kind(&self) -> Kind {
         Kind::MongoDb
     }
@@ -618,3 +634,5 @@ mod tests {
         assert_eq!(r.rows[1][0], Cell::Null);
     }
 }
+
+mod export;
