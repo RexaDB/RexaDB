@@ -38,3 +38,5 @@ rexa-providers = { path = "../rexa-providers" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8"
+# Only for metal_renderer::prepare_renderer (vendored patch, see its REXA_PATCHES.md).
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.12" }

@@ -32,3 +32,4 @@ debug = false
 # vendor/gpui-pre/REXA_PATCHES.md.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

@@ -2712,8 +2712,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a460605ec4e8cbcc9b213462a84b1d6cc3efe4ed8f0e18669659f07b2d5c6aec"
 dependencies = [
  "anyhow",
  "async-task",
@@ -6601,6 +6599,7 @@ dependencies = [
  "dirs 6.0.0",
  "gpui-component",
  "gpui-pre",
+ "gpui-pre-apple",
  "gpui-pre-platform",
  "rexa-ai",
  "rexa-connections",
@@ -6638,6 +6637,7 @@ dependencies = [
  "rexa-store",
  "rexa-ui",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -6705,6 +6705,7 @@ dependencies = [
  "percent-encoding",
  "regex",
  "reqwest",
+ "rexa-ai",
  "rexa-core",
  "rexa-drivers",
  "rexa-formats",
