@@ -225,10 +225,7 @@ async fn execute_chat_tool(ctx: &ChatToolCtx, id: &str, name: &str, args: &Value
         "web_search" => {
             let n = args["numResults"].as_u64().unwrap_or(5);
             let q = args["query"].as_str().unwrap_or("");
-            match &ctx.exa_api_key {
-                Some(key) => crate::web::search_exa(q, key, n).await,
-                None => Ok(json!({"results": crate::web::search_web_free(q, n).await?, "free": true})),
-            }
+            crate::web::search(q, ctx.exa_api_key.as_deref(), n).await
         }
         "fetch_web_content" => {
             let mut urls: Vec<String> = Vec::new();
@@ -238,10 +235,7 @@ async fn execute_chat_tool(ctx: &ChatToolCtx, id: &str, name: &str, args: &Value
                 }
             }
             urls.truncate(5);
-            match &ctx.exa_api_key {
-                Some(key) => Ok(json!({"pages": crate::web::fetch_exa_contents(&urls, key).await?})),
-                None => Ok(json!({"pages": crate::web::fetch_web_free(&urls).await?, "free": true})),
-            }
+            crate::web::fetch(&urls, ctx.exa_api_key.as_deref()).await
         }
         "create_tasks" => {
             let now = crate::chat_store::now_ms();

@@ -29,7 +29,7 @@ These only happen when you use the feature.
 | Sign-in, teams, workspace sharing | The RexaDB backend, or the workspace server you connect to |
 | Theme marketplace | The RexaDB backend, and the VS Code theme source if you import one |
 | Ask AI and SQL AI | The provider you configure, such as Anthropic, OpenAI, Google or Kilo |
-| AI web search | Exa (`api.exa.ai`, `mcp.exa.ai`) |
+| Web search in Ask AI and workflows | With your own Exa key: Exa (`api.exa.ai`). Signed in without a key: the RexaDB backend, which passes the query to Exa and stores only a daily count. Otherwise: Exa (`mcp.exa.ai`) |
 | Supabase, Neon, PlanetScale, Cloudflare, Val Town and SpacetimeDB account features | That service's API |
 | Stripe tools in Supabase PayKit | `api.stripe.com` |
 | JDBC drivers | The download URL of the driver you choose |

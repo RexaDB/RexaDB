@@ -163,6 +163,35 @@ fn default_config(t: &str) -> Value {
     Value::Object(cfg)
 }
 
+/// Replace `$input`, `$input.field` and `$input[0].field` with the previous
+/// node's data. A field read straight off a list uses its first item.
+fn fill_input(template: &str, input: &Value) -> Result<String, String> {
+    static REF: OnceLock<regex::Regex> = OnceLock::new();
+    let re = REF.get_or_init(|| regex::Regex::new(r"\$input\b((?:\.[A-Za-z_]\w*|\[\d+\])*)").unwrap());
+    let mut out = String::new();
+    let mut last = 0;
+    for c in re.captures_iter(template) {
+        let whole = c.get(0).unwrap();
+        let mut v = input;
+        for part in c[1].split(['.', '[']).filter(|p| !p.is_empty()) {
+            v = match part.strip_suffix(']') {
+                Some(i) => i.parse::<usize>().ok().and_then(|i| v.get(i)),
+                None => v.as_array().map_or(Some(v), |a| a.first()).and_then(|v| v.get(part)),
+            }
+            .unwrap_or(&Value::Null);
+        }
+        out.push_str(&template[last..whole.start()]);
+        match v {
+            Value::Null => return Err(format!("{} has no value in the previous node's output", whole.as_str())),
+            Value::String(text) => out.push_str(text),
+            other => out.push_str(&other.to_string()),
+        }
+        last = whole.end();
+    }
+    out.push_str(&template[last..]);
+    Ok(out)
+}
+
 // ---- persistence ------------------------------------------------------------------
 
 fn open_db() -> rusqlite::Result<Connection> {
@@ -860,7 +889,7 @@ impl WorkflowEditor {
     }
 
     /// Native runtime: walks the graph from its roots in topological order.
-    /// Triggers, `db-query` and `util-log` run here; other node types report
+    /// Triggers, `db-query`, `http-web-search` and `util-log` run here; other node types report
     /// that they need the old app's JS runtime.
     fn run(&mut self, cx: &mut Context<Self>) {
         if self.running || self.nodes.is_empty() {
@@ -917,6 +946,21 @@ impl WorkflowEditor {
                                 Ok(r) => Ok(Value::Array(r.rows.iter().map(|row| Value::Object(r.columns.iter().cloned().zip(row.iter().map(|c| c.as_str().map_or(Value::Null, |s| json!(s)))).collect())).collect())),
                                 Err(e) => Err(format!("{e:#}")),
                             }
+                        }
+                    }
+                    "http-web-search" => {
+                        let cfg = node.get("config").cloned().unwrap_or(Value::Null);
+                        match fill_input(s(&cfg, "query"), &input) {
+                            Ok(query) => {
+                                let n = cfg["numResults"].as_f64().map_or(5, |n| n as u64);
+                                logs.push(format!("Searching the web for \"{query}\""));
+                                let search = async move {
+                                    let key = rexa_ai::settings::exa_api_key(&rexa_ai::settings::load());
+                                    rexa_ai::web::search(&query, key.as_deref(), n).await
+                                };
+                                runtime::spawn(search).await.map(|mut r| r["results"].take()).map_err(|e| format!("{e:#}"))
+                            }
+                            Err(e) => Err(e),
                         }
                     }
                     "util-log" => {
@@ -2400,6 +2444,20 @@ mod tests {
         assert_eq!(lucide_path("BarChart2"), "icons/chart-no-axes-column.svg");
         assert_eq!(lucide_path("FileSpreadsheet"), "icons/file-spreadsheet.svg");
         assert_eq!(lucide_path("Code2"), "icons/code-xml.svg");
+    }
+    #[test]
+    fn input_references_fill_the_query() {
+        let rows = json!([{"name":"Neon","n":3},{"name":"Exa"}]);
+        assert_eq!(fill_input("news about $input.name.", &rows).unwrap(), "news about Neon.");
+        assert_eq!(fill_input("$input[1].name vs $input[0].n", &rows).unwrap(), "Exa vs 3");
+        assert_eq!(fill_input("$input", &json!("postgres")).unwrap(), "postgres");
+        assert_eq!(fill_input("no refs, $inputs", &Value::Null).unwrap(), "no refs, $inputs");
+        assert!(fill_input("$input.missing", &rows).is_err());
+        assert!(fill_input("$input[9].name", &rows).is_err());
+        assert!(fill_input("$input.name", &json!([])).is_err());
+        let node = node_def("http-web-search").unwrap();
+        assert_eq!(node["implemented"], true);
+        assert_eq!(default_config("http-web-search"), json!({"numResults": 5}));
     }
     #[test]
     fn schedule_roundtrip() {
