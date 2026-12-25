@@ -426,6 +426,8 @@ impl EditorSettings {
             "studio-dark" => studio_dark_theme(tokens),
             "vs-dark" => ThemeDefinition { base: Base::VsDark, inherit: true, rules: vec![], colors: HashMap::new() },
             "hc-black" => ThemeDefinition { base: Base::HcBlack, inherit: true, rules: vec![], colors: HashMap::new() },
+            // Chosen by hand inside a dark app: the editor still gets light colors.
+            "light" if tokens.dark => studio_light_theme(&rexa_ui::theme::load(Some("light"), None)),
             "light" => studio_light_theme(tokens),
             // "vs" / unknown ids: Monaco falls back to `vs`.
             _ => ThemeDefinition { base: Base::Vs, inherit: true, rules: vec![], colors: HashMap::new() },
@@ -538,6 +540,23 @@ mod tests {
         assert_eq!(c.style("operator.sql").color, parse_color("#778899"));
         assert_eq!(c.style("string.sql").color, parse_color("#ffca16"));
         assert_eq!(c.style("identifier.sql").color, parse_color("#e2e2e2"));
+    }
+
+    #[test]
+    fn light_editor_stays_light_in_a_dark_app() {
+        let settings = EditorSettings {
+            font_size: 13.,
+            font_family: None,
+            theme_id: Some("light".into()),
+            custom_editor_themes: None,
+            app_theme_id: Some("rexadb-dark".into()),
+            custom_app_themes: None,
+            studio: serde_json::Value::Null,
+        };
+        let light = rexa_ui::theme::load(Some("light"), None);
+        let def = settings.theme(&rexa_ui::theme::load(Some("rexadb-dark"), None));
+        assert_eq!(def.colors, studio_light_theme(&light).colors);
+        assert_eq!(def.colors["editor.background"], "#ffffff");
     }
 
     #[test]

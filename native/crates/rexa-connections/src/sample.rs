@@ -46,14 +46,30 @@ const STATUSES: [&str; 5] = ["delivered", "delivered", "shipped", "processing", 
 /// Create the sample file, or reuse it.
 pub fn file() -> Result<PathBuf> {
     let path = rexa_store::app_data_dir().join("sample-shop.db");
-    if !path.exists() {
-        // Build beside it, so an interrupted write never leaves half a database.
-        let partial = path.with_extension("partial");
-        std::fs::remove_file(&partial).ok();
-        write(&partial)?;
-        std::fs::rename(&partial, &path)?;
-    }
+    create(&path)?;
     Ok(path)
+}
+
+/// Safe to call from several threads (the preview and "Try the sample shop") and
+/// from several running copies of the app.
+fn create(path: &Path) -> Result<()> {
+    static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CREATING.lock().unwrap_or_else(|p| p.into_inner());
+    if path.exists() {
+        return Ok(());
+    }
+    // Build beside it, so an interrupted write never leaves half a database.
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    std::fs::remove_file(&partial).ok();
+    let result = write(&partial).and_then(|()| Ok(std::fs::rename(&partial, path)?));
+    if result.is_err() {
+        std::fs::remove_file(&partial).ok();
+        // Another copy of the app got there first.
+        if path.exists() {
+            return Ok(());
+        }
+    }
+    result
 }
 
 /// The sample's saved connection, created on first use.
@@ -120,6 +136,23 @@ mod tests {
         assert_eq!(ensure().unwrap(), id);
         let saved = Store::open().unwrap().connections().unwrap();
         assert_eq!(saved.iter().filter(|c| c.name == NAME && c.kind == "sqlite").count(), 1);
+    }
+
+    #[test]
+    fn concurrent_callers_share_one_file() {
+        let dir = std::env::temp_dir().join(format!("rexa-sample-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sample-shop.db");
+        std::thread::scope(|s| {
+            let callers: Vec<_> = (0..8).map(|_| s.spawn(|| create(&path))).collect();
+            for c in callers {
+                c.join().unwrap().unwrap();
+            }
+        });
+        let customers = Connection::open(&path).unwrap().query_row("SELECT count(*) FROM customers", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(customers, 16);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no partial files left behind");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

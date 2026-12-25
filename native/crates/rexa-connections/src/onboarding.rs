@@ -63,6 +63,9 @@ impl Onboarding {
             .map(|(id, label)| if *id == "system" { (*id, *label, Some(load("light")), load(DEFAULT_DARK_THEME_ID)) } else { (*id, *label, None, load(id)) })
             .collect();
         let step = if route == "onboarding:database" { Step::Database } else { Step::You };
+        // Tab only moves on from something focused.
+        let first = if step == Step::You { &name } else { &url };
+        first.update(cx, |s, cx| s.focus(window, cx));
         Self { step, name, url, preview: None, themes, opening_sample: false, _subs: subs }
     }
 
@@ -148,6 +151,8 @@ impl Onboarding {
                     .gap(px(6.))
                     .cursor_pointer()
                     .tab_index(0)
+                    .rounded(px(10.))
+                    .focus_visible(|s| s.shadow(focus_ring(t)))
                     .on_click(move |_, _, cx| SettingsModel::global(cx).update(cx, |m, cx| m.set_app_theme(id, cx)))
                     .child(
                         // The ring sits outside the swatch so it never hides its colors.
@@ -207,7 +212,7 @@ impl Onboarding {
                 .cursor_pointer()
                 .tab_index(0)
                 .hover(|s| s.bg(t.studio_row_hover))
-                .focus_visible(|s| s.border_color(t.ring))
+                .focus_visible(|s| s.shadow(focus_ring(t)))
                 .child(art)
                 .child(div().tw_text_xs().whitespace_nowrap().child(label))
         };
@@ -262,6 +267,7 @@ impl Onboarding {
                     .cursor_pointer()
                     .tab_index(0)
                     .hover(|s| s.bg(with_alpha(t.primary, if t.dark { 0.24 } else { 0.16 })))
+                    .focus_visible(|s| s.shadow(focus_ring(t)))
                     .on_click(cx.listener(|this, _, _, cx| this.open_sample(cx)))
                     .child(
                         div()
@@ -375,6 +381,13 @@ fn quiet(t: &Tokens) -> Hsla {
     with_alpha(t.foreground, 0.7)
 }
 
+/// Keyboard focus: a ring set off by a gap, so it reads apart from the selected
+/// theme's border and on filled buttons. Shadows paint in order, the gap on top.
+fn focus_ring(t: &Tokens) -> Vec<gpui::BoxShadow> {
+    let ring = |spread: f32, color: Hsla| gpui::BoxShadow { spread_radius: px(spread), ..rexa_ui::popup::ring(color) };
+    vec![ring(4., t.ring), ring(2., t.studio_bg)]
+}
+
 fn on_primary(t: &Tokens) -> Hsla {
     t.var_or("--primary-foreground", t.background)
 }
@@ -417,6 +430,7 @@ fn primary_button(id: &'static str, label: &'static str, t: &Tokens) -> Stateful
         .cursor_pointer()
         .tab_index(0)
         .hover(|s| s.bg(with_alpha(t.primary, 0.88)))
+        .focus_visible(|s| s.shadow(focus_ring(t)))
         .child(label)
 }
 
