@@ -718,7 +718,7 @@ impl AuthUsersView {
                 .bg(t.studio_header_bg)
                 .child(div().flex().items_center().px(px(6.)).child(Icon::new(IconName::Search).size(px(14.)).text_color(t.muted_foreground)))
                 .child(div().w(px(1.)).bg(t.border))
-                .child(div().w(px(130.)).tw_text_xs().when(freeform, |d| d.text_color(tw("amber-400"))).child(select))
+                .child(div().w(px(130.)).tw_text_xs().when(freeform, |d| d.text_color(rexa_ui::ink("amber-400"))).child(select))
                 .child(div().w(px(1.)).bg(t.border))
                 .child(
                     div()
@@ -1276,7 +1276,7 @@ impl AuthProvidersView {
             .flex_col()
             .gap_6()
             .tw_text_sm()
-            .children(self.form_error.clone().map(|e| div().tw_rounded_lg().border_1().border_color(with_alpha(tw("red-500"), 0.4)).bg(with_alpha(tw("red-500"), 0.1)).p_3().tw_text_xs().text_color(tw("red-200")).child(e)))
+            .children(self.form_error.clone().map(|e| div().tw_rounded_lg().border_1().border_color(with_alpha(tw("red-500"), 0.4)).bg(with_alpha(tw("red-500"), 0.1)).p_3().tw_text_xs().text_color(rexa_ui::ink("red-200")).child(e)))
             .child(
                 div()
                     .flex()
@@ -1430,7 +1430,7 @@ impl Render for AuthProvidersView {
                         .hover(|d| d.bg(t.studio_row_hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(Some(c2.clone()), cx)))
                         .child(div().child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child(c.name.clone())).child(div().tw_text_xs().text_color(t.muted_foreground).child(c.identifier.clone())))
-                        .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(if c.enabled { tw("emerald-400") } else { t.muted_foreground }).child(if c.enabled { "Enabled" } else { "Disabled" }))
+                        .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(if c.enabled { rexa_ui::ink("emerald-400") } else { t.muted_foreground }).child(if c.enabled { "Enabled" } else { "Disabled" }))
                 }))
                 .into_any_element()
         };
@@ -1448,7 +1448,7 @@ impl Render for AuthProvidersView {
                     .flex()
                     .flex_col()
                     .child(header)
-                    .children(self.error.clone().map(|e| div().px_6().py_3().tw_text_xs().text_color(tw("red-200")).border_b_1().border_color(with_alpha(tw("red-500"), 0.3)).bg(with_alpha(tw("red-500"), 0.1)).child(e)))
+                    .children(self.error.clone().map(|e| div().px_6().py_3().tw_text_xs().text_color(rexa_ui::ink("red-200")).border_b_1().border_color(with_alpha(tw("red-500"), 0.3)).bg(with_alpha(tw("red-500"), 0.1)).child(e)))
                     .child(div().id("ap-body").flex_1().overflow_y_scroll().child(content)),
             )
             .children(sheet)

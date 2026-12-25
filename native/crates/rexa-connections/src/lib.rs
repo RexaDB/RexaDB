@@ -7,7 +7,9 @@ pub mod fields;
 pub mod form;
 pub mod home;
 mod http;
+mod onboarding;
 pub mod providers;
+mod sample;
 mod select;
 mod vault_prompt;
 mod widgets;
@@ -43,6 +45,11 @@ pub fn init(cx: &mut App) {
         if matches!(route, Route::ConnectionScreen(s) if s == "cloud-sync") {
             let avatar = profile_modal::stored_avatar().and_then(|url| rexa_ui::images::from_data_url(&url));
             return Some(cx.new(|cx| rexa_settings::CloudBackupPage::new(window, providers::backup_provider, avatar, cx)).into());
+        }
+        if let Route::ConnectionScreen(s) = route {
+            if s == "onboarding" || s == "onboarding:database" {
+                return Some(cx.new(|cx| onboarding::Onboarding::new(s, window, cx)).into());
+            }
         }
         if !owns(route) {
             return None;

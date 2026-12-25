@@ -72,7 +72,7 @@ fn pg_dump_binary() -> String {
 
 /// `runPgDumpSchemaOnly` (dialable Postgres only).
 fn pg_dump_schema(cs: &str) -> anyhow::Result<String> {
-    let out = std::process::Command::new(pg_dump_binary())
+    let out = rexa_store::process::command(pg_dump_binary())
         .args(["--schema-only", "--no-owner", "--no-privileges", "--quote-all-identifiers", "--exclude-schema=information_schema|pg_*", &format!("--dbname={cs}")])
         .output()?;
     if !out.status.success() {

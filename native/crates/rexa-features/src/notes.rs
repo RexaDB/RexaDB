@@ -13,7 +13,7 @@ use crate::dashboard::{run_widget_query, s, to_num, RunState};
 use gpui::{div, img, prelude::*, px, AnyElement, AnyView, App, AppContext, Context, Entity, Focusable, FontWeight, Hsla, SharedString, Subscription, Window};
 use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp, TextareaState};
 use rexa_core::{runtime, Registry, Session, TabSpec};
-use rexa_ui::{tw, white, with_alpha, ActiveTokens, Button, ButtonSize, Dialog, IconName, Kbd, Select, SelectOption, TextArea, TextInput, Tooltip, Tw};
+use rexa_ui::{tw, with_alpha, ActiveTokens, Button, ButtonSize, Dialog, IconName, Kbd, Select, SelectOption, TextArea, TextInput, Tooltip, Tw};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
@@ -386,7 +386,7 @@ fn note_widget_body(w: &Value, st: Option<&RunState>, t: &rexa_ui::Tokens) -> An
                             .flex()
                             .border_b_1()
                             .border_color(with_alpha(t.border, 0.5))
-                            .hover(|s| s.bg(white(0.02)))
+                            .hover(|s| s.bg(rexa_ui::veil(0.02)))
                             .children(row.iter().map(|c| div().w(px(160.)).flex_shrink_0().max_w(px(192.)).truncate().px_2().py(px(6.)).text_color(t.foreground).child(format_value(Some(c)))))
                     })),
             )
@@ -1142,7 +1142,7 @@ impl NoteEditor {
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |this, cx| this.pick_slash(c, window, cx)).ok();
                             })
-                            .child(div().size_6().flex_shrink_0().flex().items_center().justify_center().rounded(px(6.)).border_1().border_color(t.border).bg(white(0.03)).text_color(t.muted_foreground).child(slash_glyph(key, t.muted_foreground)))
+                            .child(div().size_6().flex_shrink_0().flex().items_center().justify_center().rounded(px(6.)).border_1().border_color(t.border).bg(rexa_ui::veil(0.03)).text_color(t.muted_foreground).child(slash_glyph(key, t.muted_foreground)))
                             .child(div().min_w_0().flex_1().child(div().truncate().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(format!("/{key}"))).child(div().truncate().text_size(px(11.)).line_height(px(16.)).text_color(t.muted_foreground).child(desc)))
                     }))
                     .into_any_element()
@@ -1356,7 +1356,7 @@ impl Render for NoteEditor {
                                 .rounded(px(10.))
                                 .border_1()
                                 .border_color(t.border)
-                                .bg(white(0.02))
+                                .bg(rexa_ui::veil(0.02))
                                 .p_2()
                                 .child(div().font_family(rexa_ui::MONO).text_size(px(13.)).child(gpui_component::input::Textarea::new(&st).appearance(false)))
                                 .child(
@@ -1404,7 +1404,7 @@ impl Render for NoteEditor {
                                 .rounded(px(6.))
                                 .px_2()
                                 .py(px(2.))
-                                .hover(|s| s.bg(white(0.03)))
+                                .hover(|s| s.bg(rexa_ui::veil(0.03)))
                                                 .on_click(move |_, window, cx| {
                                     let text = text2.clone();
                                     edit.update(cx, |this, cx| this.start_block_edit(i, text, window, cx)).ok();
@@ -1531,7 +1531,7 @@ impl NoteEditor {
             .rounded(px(10.))
             .border_1()
             .border_color(with_alpha(tw("indigo-500"), 0.4))
-            .bg(white(0.02))
+            .bg(rexa_ui::veil(0.02))
             .p_2()
             .child(div().font_family(rexa_ui::MONO).text_size(px(13.)).child(gpui_component::input::Textarea::new(&st).appearance(false)))
             .child(
@@ -1602,7 +1602,7 @@ impl NoteEditor {
                 .p(px(6.))
                 .cursor_pointer()
                 .text_color(t.muted_foreground)
-                .hover(move |s| s.bg(white(0.05)))
+                .hover(move |s| s.bg(rexa_ui::veil(0.05)))
                 .child(gpui::svg().path(icon).size(px(14.)).text_color(if danger { t.muted_foreground } else { t.muted_foreground }))
         };
         div()
@@ -1644,7 +1644,7 @@ impl NoteEditor {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.foreground)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(white(0.05)))
+                                        .hover(|s| s.bg(rexa_ui::veil(0.05)))
                                         .when(loading, |d| d.opacity(0.5))
                                         .child(gpui::svg().path(if loading { "icons/refresh-cw.svg" } else { "icons/play.svg" }).size(px(14.)).text_color(t.foreground))
                                         .child("Run")
@@ -1751,7 +1751,7 @@ impl NoteEditor {
                             .py_1()
                             .tw_text_xs()
                             .cursor_pointer()
-                            .hover(|s| s.bg(white(0.05)))
+                            .hover(|s| s.bg(rexa_ui::veil(0.05)))
                             .child(div().truncate().child(s(&w, "title").to_string()))
                             .child(div().flex_shrink_0().text_size(px(11.)).text_color(t.muted_foreground).child(s(&w, "widgetType").to_string()))
                             .on_click(move |_, window, cx| {

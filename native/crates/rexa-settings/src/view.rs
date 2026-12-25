@@ -588,7 +588,7 @@ impl SettingsView {
             .items_end()
             .gap_1()
             .when(sleek != active_sleek, |d| {
-                d.child(div().tw_text_xs().text_color(tw("amber-500")).font_weight(FontWeight::MEDIUM).child("Applying layout changes..."))
+                d.child(div().tw_text_xs().text_color(rexa_ui::ink("amber-500")).font_weight(FontWeight::MEDIUM).child("Applying layout changes..."))
             })
             .child(rows::toggle_button("toggle-sleekLayout", sleek, cx, move |v, _, cx| {
                 m_sleek.update(cx, |m, cx| m.set("sleekLayout", v, cx))
@@ -1104,6 +1104,8 @@ impl Render for SettingsView {
             .size_full()
             .flex()
             .min_h_0()
+            // The dialog around it clips square, so round the fill itself.
+            .tw_rounded_lg()
             .bg(t.background)
             .text_color(t.foreground)
             .child(

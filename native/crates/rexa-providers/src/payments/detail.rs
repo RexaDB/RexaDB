@@ -185,7 +185,7 @@ impl PlansView {
                             .hover(|d| d.bg(t.accent).text_color(t.accent_foreground))
                             .on_click(cx.listener(move |this, _, _, cx| this.copy_id(v.clone(), cx)))
                             .child(if copied {
-                                Icon::new(IconName::Check).size(px(12.)).text_color(tw("emerald-500"))
+                                Icon::new(IconName::Check).size(px(12.)).text_color(rexa_ui::ink("emerald-500"))
                             } else {
                                 Icon::new(IconName::Copy).size(px(12.))
                             }),

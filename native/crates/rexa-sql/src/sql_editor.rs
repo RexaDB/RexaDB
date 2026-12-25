@@ -1476,7 +1476,7 @@ impl SqlEditor {
         let beam = div().h(px(1.)).w_full().flex_shrink_0().relative().when(self.loading, |d| {
             // `bg-gradient-to-r from-transparent via-blue-500/40 via-blue-400 … animate-progress-beam`
             // (approximation: a static centered gradient).
-            d.bg(linear_gradient(90., linear_color_stop(with_alpha(tw("blue-400"), 0.0), 0.), linear_color_stop(tw("blue-400"), 0.5)))
+            d.bg(linear_gradient(90., linear_color_stop(with_alpha(rexa_ui::ink("blue-400"), 0.0), 0.), linear_color_stop(rexa_ui::ink("blue-400"), 0.5)))
         });
         let empty = |text: &'static str| {
             div()
@@ -2041,7 +2041,7 @@ impl Render for VersionHistoryDialog {
                                         .flex_shrink_0()
                                         .font_family(MONO)
                                         .flex()
-                                        .when(a > 0, |d| d.child(div().text_color(tw("emerald-500")).child(format!("+{a}"))))
+                                        .when(a > 0, |d| d.child(div().text_color(rexa_ui::ink("emerald-500")).child(format!("+{a}"))))
                                         .when(a > 0 && r > 0, |d| d.child(div().mx(px(2.)).text_color(with_alpha(t.muted_foreground, 0.4)).child("/")))
                                         .when(r > 0, |d| d.child(div().text_color(tw("red-500")).child(format!("-{r}"))))
                                 })),

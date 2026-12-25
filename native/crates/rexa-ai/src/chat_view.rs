@@ -419,7 +419,7 @@ impl AiChat {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.foreground)
                     .cursor_pointer()
-                    .hover(|s| s.bg(white(0.06)))
+                    .hover(|s| s.bg(rexa_ui::veil(0.06)))
                     .child(truncate(div().max_w(px(180.))).child(title))
                     .child(div().opacity(0.7).child(Icon::new(IconName::ChevronDown).size(px(12.)))),
             )
@@ -526,9 +526,9 @@ impl AiChat {
         for (range, kind) in markdown::sql_tokens(query) {
             let color = match kind {
                 SqlToken::Comment => t.muted_foreground,
-                SqlToken::String => tw("emerald-400"),
-                SqlToken::Number => tw("amber-300"),
-                SqlToken::Keyword => tw("blue-400"),
+                SqlToken::String => rexa_ui::ink("emerald-400"),
+                SqlToken::Number => rexa_ui::ink("amber-300"),
+                SqlToken::Keyword => rexa_ui::ink("blue-400"),
                 SqlToken::Plain => t.foreground,
             };
             highlights.push((range, HighlightStyle { color: Some(color), ..Default::default() }));
@@ -547,7 +547,7 @@ impl AiChat {
                 .tw_text_xs()
                 .text_color(t.muted_foreground)
                 .cursor_pointer()
-                .hover(|s| s.bg(white(0.06)))
+                .hover(|s| s.bg(rexa_ui::veil(0.06)))
                 .child(Icon::new(name).size(px(12.)))
                 .child(label)
         };
@@ -1545,7 +1545,7 @@ impl Render for AiChat {
                         div()
                             .max_w(gpui::relative(0.8))
                             .rounded(px(16.))
-                            .bg(white(0.08))
+                            .bg(rexa_ui::veil(0.08))
                             .px_4()
                             .py(px(10.))
                             .tw_text_sm()

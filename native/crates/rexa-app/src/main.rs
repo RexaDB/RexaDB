@@ -1,6 +1,10 @@
 //! RexaDB native: window setup and route → screen dispatch. All screens come
 //! from feature crates via `rexa_core::Registry`.
 
+// Without this Windows opens a terminal beside the app, and closing it kills the app.
+// Debug builds keep it for their log output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod open_target;
 
 use gpui::{
@@ -9,7 +13,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use rexa_core::{navigator, Registry, Route, RouteChanged};
-use rexa_ui::ActiveTokens;
+use rexa_ui::{window_chrome, ActiveTokens};
 
 struct AppRoot {
     route: Route,
@@ -45,6 +49,18 @@ impl AppRoot {
     }
 }
 
+/// Whether the screen has its own top bar with the window buttons. The rest get a
+/// plain strip above them where the OS draws no buttons.
+fn has_title_bar(route: &Route) -> bool {
+    match route {
+        Route::Auth | Route::Team => false,
+        Route::ConnectionScreen(s) => {
+            !matches!(s.as_str(), "settings" | "profile" | "cloud-sync" | "compare" | "accept-invite" | "team-invite" | "ui-gallery") && !s.starts_with("dev-sql")
+        }
+        _ => true,
+    }
+}
+
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
@@ -59,7 +75,10 @@ impl Render for AppRoot {
             .bg(if translucent { gpui::transparent_black() } else { t.studio_bg })
             .text_color(t.foreground)
             .font_family(rexa_ui::app_font::family(cx))
-            .children(self.view.clone())
+            .when(window_chrome::draws_controls(window) && !has_title_bar(&self.route), |el| {
+                el.flex().flex_col().child(window_chrome::title_strip(window, cx))
+            })
+            .children(self.view.clone().map(|view| div().flex_1().min_h_0().size_full().child(view)))
             .when(self.view.is_none(), |el| {
                 el.flex().items_center().justify_center().child(format!("No screen registered for {:?}", self.route))
             })
@@ -87,6 +106,13 @@ fn disable_font_smoothing() {
 }
 
 fn main() {
+    let start = std::time::Instant::now();
+    let trace = std::env::var_os("REXA_TRACE_STARTUP").is_some();
+    let mark = move |phase: &str| {
+        if trace {
+            eprintln!("startup {phase} {:.2} ms", start.elapsed().as_secs_f64() * 1000.);
+        }
+    };
     // `rexadb --mcp`: the RexaDB MCP stdio server (lib/agents/mcp/external-stdio.ts).
     if std::env::args().any(|a| a == "--mcp") {
         if let Err(e) = rexa_ai::mcp::run_stdio() {
@@ -97,6 +123,9 @@ fn main() {
     }
     // `rexadb --agent-mcp`: per-turn MCP server for Agents CLI harnesses (lib/agents/mcp/stdio.ts).
     if std::env::args().any(|a| a == "--agent-mcp") { return rexa_ai::agent_mcp::run_stdio().unwrap_or_else(|e| { eprintln!("[rexadb-mcp] fatal: {e:#}"); std::process::exit(1) }); }
+    // Shaders and pipelines build in the background while AppKit starts.
+    #[cfg(target_os = "macos")]
+    gpui_apple::metal_renderer::prepare_renderer();
     rexa_core::runtime::init();
     disable_font_smoothing();
     // `rexadb open <database-url-or-file-path>` (src-tauri parse_open_target).
@@ -104,6 +133,7 @@ fn main() {
     if let Some(target) = open_target::parse_open_target(&argv, None) {
         open_target::enqueue(&target);
     }
+    mark("runtime");
     let app = gpui_platform::application().with_assets(rexa_ui::assets::Assets);
     // Database URLs opened via the registered schemes (`open 'postgres://…'`, browser links).
     app.on_open_urls(|urls| {
@@ -111,8 +141,11 @@ fn main() {
             open_target::enqueue(&u);
         }
     });
-    app.run(|cx: &mut App| {
+    mark("platform");
+    app.run(move |cx: &mut App| {
+        mark("launch");
         rexa_ui::init(cx);
+        mark("ui");
         let (theme_id, custom, studio) = rexa_store::Store::open()
             .map(|s| (s.setting("app_theme_id").ok().flatten(), s.setting("custom_app_themes").ok().flatten(), s.setting("studio_settings").ok().flatten()))
             .unwrap_or_default();
@@ -121,6 +154,7 @@ fn main() {
         rexa_ui::theme::set_tui_mode(tui);
         rexa_ui::theme::install(rexa_ui::theme::load_effective(theme_id.as_deref(), custom.as_deref()), cx);
 
+        mark("theme");
         rexa_core::init(cx);
         rexa_connections::init(cx);
         rexa_studio::init(cx);
@@ -132,6 +166,7 @@ fn main() {
         rexa_features::init(cx);
         rexa_providers::init(cx);
 
+        mark("services");
         // Dev aid: REXA_ROUTE=studio:<id> opens a route directly.
         if let Ok(r) = std::env::var("REXA_ROUTE") {
             if let Some(id) = r.strip_prefix("studio:").and_then(|i| i.parse().ok()) {
@@ -182,6 +217,7 @@ fn main() {
             .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
             .unwrap_or((1200., 800.));
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        mark("opening");
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -194,11 +230,17 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                mark("window");
                 let root = cx.new(|cx| AppRoot::new(window, cx));
+                mark("screen");
+                if trace {
+                    window.on_next_frame(move |_, _| mark("next frame"));
+                }
                 cx.new(|cx| Root::new(root, window, cx))
             },
         )
         .expect("failed to open the main window");
+        mark("opened");
         cx.activate(true);
     });
 }

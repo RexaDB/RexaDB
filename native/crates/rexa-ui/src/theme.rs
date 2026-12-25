@@ -1,5 +1,6 @@
-//! The old app's theming, ported 1:1: base tokens come from `app/globals.css`
-//! (`:root` / `.dark`, exported to assets/theme-base.json), overlaid with the
+//! The old app's theming: base tokens come from `app/globals.css` (`:root` /
+//! `.dark`, exported to assets/theme-base.json; the light palette there was
+//! redesigned for the native app and no longer matches the CSS), overlaid with the
 //! selected app theme (built-ins from lib/studio/app-themes.ts, exported to
 //! assets/themes.json, plus the user's `custom_app_themes` setting).
 
@@ -191,6 +192,7 @@ pub fn load(app_theme_id: Option<&str>, custom_themes_json: Option<&str>) -> Tok
 /// library widgets (editor, table, menus) match the hand-built screens.
 pub fn install(tokens: Tokens, cx: &mut App) {
     use gpui_component::theme::{Theme, ThemeMode};
+    LIGHT.store(!tokens.dark, std::sync::atomic::Ordering::Relaxed);
     Theme::change(if tokens.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     let theme = Theme::global_mut(cx);
     let c = &mut theme.colors;
@@ -206,6 +208,7 @@ pub fn install(tokens: Tokens, cx: &mut App) {
     c.popover = tokens.popover;
     c.popover_foreground = tokens.foreground;
     c.primary = tokens.primary;
+    c.primary_foreground = tokens.var_or("--primary-foreground", gpui::white());
     c.danger = tokens.destructive;
     c.sidebar = tokens.sidebar;
     c.list = tokens.studio_bg;
@@ -363,6 +366,31 @@ mod tests {
         assert_eq!(rgb(t.studio_border), (0x36, 0x3a, 0x3f));
         assert_eq!(t.radius, 10.);
     }
+
+    #[test]
+    fn light_theme_text_is_readable() {
+        let lum = |c: Hsla| {
+            let r: Rgba = c.into();
+            let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * f(r.r) + 0.7152 * f(r.g) + 0.0722 * f(r.b)
+        };
+        let contrast = |a: Hsla, b: Hsla| {
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let t = load(Some("light"), None);
+        assert!(!t.dark);
+        for (name, fg, bg) in [
+            ("text", t.foreground, t.background),
+            ("muted text", t.muted_foreground, t.background),
+            ("muted text on the sidebar", t.muted_foreground, t.sidebar),
+            ("button text", t.var("--primary-foreground").unwrap(), t.primary),
+            ("links", t.primary, t.background),
+            ("errors", t.destructive, t.background),
+        ] {
+            assert!(contrast(fg, bg) >= 4.5, "{name}: {:.2}", contrast(fg, bg));
+        }
+    }
 }
 
 /// A Tailwind v4 palette color by name, e.g. `tw("emerald-400")`, `tw("white")`.
@@ -394,6 +422,32 @@ pub fn mix(a: Hsla, p: f32, b: Hsla) -> Hsla {
 /// `white/[0.07]` etc.
 pub fn white(alpha: f32) -> Hsla {
     gpui::hsla(0., 0., 1., alpha)
+}
+
+/// Whether the installed theme is a light one, for the two helpers below (they are
+/// called where no `Tokens` is at hand).
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A neutral overlay for hovers, selections and hairlines: `white(alpha)` on dark
+/// themes, a cool ink at nearly the same strength on light ones.
+pub fn veil(alpha: f32) -> Hsla {
+    if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+        gpui::hsla(220. / 360., 0.3, 0.2, alpha * 0.8)
+    } else {
+        white(alpha)
+    }
+}
+
+/// A Tailwind color for text and icons. Name the shade meant for dark themes
+/// (100–500); light themes get one dark enough to read on white.
+pub fn ink(name: &str) -> Hsla {
+    if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some((hue, shade)) = name.rsplit_once('-') {
+            let shade = if shade == "400" { "600" } else { "700" };
+            return tw(&format!("{hue}-{shade}"));
+        }
+    }
+    tw(name)
 }
 
 /// `.tui-mode` (globals.css): flat terminal palette derived from the theme's

@@ -65,8 +65,10 @@ pub fn toggle_button(
     let t = cx.tokens();
     let knob = if value {
         t.var_or("--primary-foreground", t.background)
-    } else {
+    } else if t.dark {
         with_alpha(t.muted_foreground, 0.5)
+    } else {
+        t.background
     };
     div()
         .id(id.into())
@@ -75,8 +77,8 @@ pub fn toggle_button(
         .h_5()
         .tw_rounded_lg()
         .border_1()
-        .border_color(t.border)
-        .bg(if value { t.primary } else { t.muted })
+        .border_color(if t.dark { t.border } else { gpui::transparent_black() })
+        .bg(if value { t.primary } else if t.dark { t.muted } else { t.input })
         .cursor_pointer()
         .on_click(move |_, w, cx| on_change(!value, w, cx))
         .child(

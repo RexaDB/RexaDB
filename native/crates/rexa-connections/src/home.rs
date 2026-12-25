@@ -12,7 +12,7 @@ use crate::providers;
 use crate::widgets::{self, provider_logo};
 use gpui::{
     div, img, percentage, prelude::*, px, svg, Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    Image, KeyDownEvent, MouseButton, ObjectFit, SharedString, Subscription, Window,
+    Image, KeyDownEvent, ObjectFit, SharedString, Subscription, Window,
 };
 use gpui_component::input::InputState;
 use gpui_component::Icon;
@@ -198,6 +198,10 @@ impl ConnectionsScreen {
                     if let Some(kind) = AccountKind::from_screen(other) {
                         self.open_accounts(kind, window, cx);
                     } else if let Some(p) = other.strip_prefix("new-form:") {
+                        if cx.has_global::<PendingUrl>() {
+                            let PendingUrl(url) = cx.remove_global();
+                            widgets::set_value(&self.select_input, &url, window, cx);
+                        }
                         self.open_new_form(p, window, cx);
                     }
                 }
@@ -1087,6 +1091,7 @@ impl ConnectionsScreen {
             .border_1()
             .border_color(t.border)
             .bg(t.background)
+            .when(!t.dark, |d| d.shadow(rexa_ui::popup::shadow_xs()))
             .text_size(px(14.))
             .line_height(px(20.))
             .cursor_pointer();
@@ -1241,11 +1246,11 @@ impl ConnectionsScreen {
                 .cursor_pointer()
                 .child(Icon::new(icon).size_4());
             let el = if active {
-                el.border_color(rexa_ui::white(0.2)).bg(rexa_ui::white(0.07)).text_color(rexa_ui::tw("neutral-100"))
+                el.border_color(rexa_ui::veil(0.2)).bg(rexa_ui::veil(0.07)).text_color(if t.dark { rexa_ui::tw("neutral-100") } else { t.foreground })
             } else {
                 el.border_color(gpui::transparent_black())
                     .text_color(t.muted_foreground)
-                    .hover(|s| s.bg(rexa_ui::white(0.06)).text_color(t.foreground))
+                    .hover(|s| s.bg(rexa_ui::veil(0.06)).text_color(t.foreground))
             };
             el.on_click(cx.listener(move |this, _, _, cx| this.set_view_mode(mode, cx)))
         };
@@ -1265,7 +1270,9 @@ impl ConnectionsScreen {
             .child(toggle_button("view-list", IconName::List, ViewMode::List, self.view_mode == ViewMode::List, "List view", cx));
 
         let new_connection = Self::toolbar_button("new-connection", t, false)
-            .child(Icon::new(IconName::Plus).size_4().text_color(with_alpha(t.muted_foreground, 0.7)))
+            // The page's main action: solid on light, where the outline got lost.
+            .when(!t.dark, |d| d.bg(t.primary).border_color(t.primary).text_color(t.var_or("--primary-foreground", gpui::white())))
+            .child(Icon::new(IconName::Plus).size_4().when(t.dark, |i| i.text_color(with_alpha(t.muted_foreground, 0.7))))
             .child("New Connection")
             .on_click(cx.listener(|this, _, window, cx| {
                 widgets::set_value(&this.select_input, "", window, cx);
@@ -1546,7 +1553,13 @@ impl ConnectionsScreen {
             .border_1()
             .border_color(with_alpha(t.studio_border, 0.6))
             .bg(t.card)
-            .hover(|s| s.bg(t.studio_row_hover).border_color(t.studio_border))
+            .map(|d| {
+                if t.dark {
+                    d.hover(|s| s.bg(t.studio_row_hover).border_color(t.studio_border))
+                } else {
+                    d.border_color(t.border).shadow(rexa_ui::popup::shadow_xs()).hover(|s| s.border_color(t.input).shadow(rexa_ui::popup::shadow_md()))
+                }
+            })
             .p_4()
             .cursor_pointer()
             .when(opening, |d| d.opacity(0.5))
@@ -1696,7 +1709,7 @@ impl ConnectionsScreen {
                                             .child(conn.name.clone()),
                                     )
                                     .children(conn.is_favorite.then(|| {
-                                        Icon::new(IconName::Star).size_3().flex_shrink_0().text_color(rexa_ui::tw("amber-500"))
+                                        Icon::new(IconName::Star).size_3().flex_shrink_0().text_color(rexa_ui::ink("amber-500"))
                                     })),
                             )
                             .child(
@@ -2016,6 +2029,11 @@ impl Focusable for ConnectionsScreen {
     }
 }
 
+/// A connection URL for the next `new-form:` screen. Kept out of [`rexa_core::Route`],
+/// which stays in the navigation history and can be printed: URLs carry passwords.
+pub(crate) struct PendingUrl(pub String);
+impl gpui::Global for PendingUrl {}
+
 impl Render for ConnectionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
@@ -2034,6 +2052,8 @@ impl Render for ConnectionsScreen {
             },
         };
 
+        // Light: a tinted page so the white cards and fields stand out.
+        let canvas = if t.dark { t.studio_bg } else { t.studio_header_bg };
         div()
             .id("connections-root")
             .track_focus(&self.focus)
@@ -2041,21 +2061,11 @@ impl Render for ConnectionsScreen {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.studio_bg)
+            .bg(canvas)
             .text_color(t.foreground)
             .child(
                 // connections-page.tsx: app-drag-region h-9
-                div()
-                    .id("drag-region")
-                    .h_9()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |e, window, _| {
-                        if e.click_count == 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
+                rexa_ui::window_chrome::title_strip(window, cx),
             )
             .child(
                 // px-2 pb-2 › rounded-lg bg-[var(--shell-content-bg)]
@@ -2066,7 +2076,7 @@ impl Render for ConnectionsScreen {
                         .flex_col()
                         .overflow_hidden()
                         .rounded(px(t.radius))
-                        .bg(t.var("--shell-content-bg").unwrap_or(t.studio_bg))
+                        .bg(if t.dark { t.var("--shell-content-bg").unwrap_or(t.studio_bg) } else { canvas })
                         .child(content),
                 ),
             )

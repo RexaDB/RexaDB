@@ -7,7 +7,8 @@ use crate::icons::{self, Ico};
 use crate::keybindings;
 use crate::menu::{Compact, MenuEntry};
 use crate::studio::Studio;
-use gpui::{div, PathBuilder, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use gpui::{div, PathBuilder, prelude::*, px, AnyElement, Context, MouseButton, SharedString, Window};
+use rexa_ui::window_chrome::{window_controls, DragRegion, LEADING_INSET};
 use rexa_ui::{with_alpha, ActiveTokens, Tw};
 
 /// Codicon paths (16×16) used by the layout toggles.
@@ -131,6 +132,8 @@ impl Studio {
         let t = cx.tokens().clone();
         div()
             .id(SharedString::from(id.to_string()))
+            // Header buttons sit on the drag region; on Windows it would claim their clicks.
+            .occlude()
             .size(px(22.))
             .flex()
             .flex_shrink_0()
@@ -151,7 +154,7 @@ impl Studio {
             .child(codicon(vec![path], 14., t.muted_foreground))
     }
 
-    pub fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_title_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let kb = self.keybindings.clone();
         let shortcut = |kind: &str| keybindings::combo_for(&kb, kind).map(keybindings::format_shortcut);
@@ -167,6 +170,7 @@ impl Studio {
         let conn_open = self.menu_is_open("dd:header-connections");
         let connection = div()
             .id("header-connection")
+            .occlude()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -176,7 +180,7 @@ impl Studio {
             .rounded(px(4.))
             .border_1()
             .border_color(t.border)
-            .bg(t.sidebar)
+            .bg(if t.dark { t.sidebar } else { t.background })
             .tw_text_11()
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(t.muted_foreground)
@@ -204,6 +208,7 @@ impl Studio {
         let search_kbd = keybindings::shortcut_label(&kb, "TOGGLE_COMMAND_MENU", "Cmd+K");
         let search = div()
             .id("header-search")
+            .occlude()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -213,7 +218,7 @@ impl Studio {
             .rounded(px(4.))
             .border_1()
             .border_color(t.border)
-            .bg(t.sidebar)
+            .bg(if t.dark { t.sidebar } else { t.background })
             .tw_text_11()
             .tw_leading_none()
             .text_color(t.muted_foreground)
@@ -315,17 +320,12 @@ impl Studio {
             .flex()
             .items_center()
             .gap_2()
-            .pl(px(72.))
+            .pl(px(LEADING_INSET))
             .pr_2()
-            .on_mouse_down(MouseButton::Left, |e, window, _| {
-                if e.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
+            .window_drag_region()
             .child(center)
             .child(right)
+            .children(window_controls(window, cx))
             .into_any_element()
     }
 

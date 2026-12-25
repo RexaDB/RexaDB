@@ -190,7 +190,7 @@ impl ExtensionsList {
                             .px(px(6.))
                             .tw_rounded_md()
                             .bg(with_alpha(tw("emerald-500"), 0.1))
-                            .text_color(tw("emerald-500"))
+                            .text_color(rexa_ui::ink("emerald-500"))
                             .tw_text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .child(Icon::new(IconName::Check).size(px(10.)).mr_1())
@@ -260,7 +260,7 @@ impl ExtensionsList {
             )
             .child(crate::sheet::title_pill(name.clone().into()))
             .child(if installed {
-                div().h_5().px(px(6.)).flex().items_center().tw_rounded_md().bg(with_alpha(tw("emerald-500"), 0.1)).text_color(tw("emerald-500")).tw_text_xs().child("Installed").into_any_element()
+                div().h_5().px(px(6.)).flex().items_center().tw_rounded_md().bg(with_alpha(tw("emerald-500"), 0.1)).text_color(rexa_ui::ink("emerald-500")).tw_text_xs().child("Installed").into_any_element()
             } else {
                 Badge::new("Available").variant(BadgeVariant::Outline).into_any_element()
             })

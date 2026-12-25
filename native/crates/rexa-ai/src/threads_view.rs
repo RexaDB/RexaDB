@@ -7,7 +7,7 @@ use crate::hub::AiHub;
 use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Subscription, Window};
 use gpui_component::Icon;
 use rexa_core::{StudioEvent, TabSpec};
-use rexa_ui::{white, with_alpha, ActiveTokens, IconName, Tooltip, Tw};
+use rexa_ui::{with_alpha, ActiveTokens, IconName, Tooltip, Tw};
 use serde_json::json;
 
 /// `formatRelativeTime(ts, { suffix: " ago", nowLabel: "just now" })`.
@@ -83,7 +83,7 @@ impl Render for AiThreads {
                     .tw_rounded_md()
                     .text_color(t.muted_foreground)
                     .cursor_pointer()
-                    .hover(|s| s.bg(white(0.08)).text_color(t.foreground))
+                    .hover(|s| s.bg(rexa_ui::veil(0.08)).text_color(t.foreground))
                     .child(Icon::new(icon).size(px(14.))),
             )
         };
@@ -133,8 +133,8 @@ impl Render for AiThreads {
                             .px_2()
                             .py(px(6.))
                             .cursor_pointer()
-                            .when(is_active, |d| d.bg(white(0.08)).text_color(t.foreground))
-                            .when(!is_active, |d| d.hover(|s| s.bg(white(0.05))))
+                            .when(is_active, |d| d.bg(rexa_ui::veil(0.08)).text_color(t.foreground))
+                            .when(!is_active, |d| d.hover(|s| s.bg(rexa_ui::veil(0.05))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.hub.update(cx, |h, cx| h.select_chat(&sel, cx));
                                 this.open_chat_panel(cx);
@@ -164,7 +164,7 @@ impl Render for AiThreads {
                             .tw_rounded_md()
                             .text_color(with_alpha(t.muted_foreground, 0.6))
                             .cursor_pointer()
-                            .hover(|s| s.bg(white(0.08)).text_color(t.destructive))
+                            .hover(|s| s.bg(rexa_ui::veil(0.08)).text_color(t.destructive))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let res = this.hub.update(cx, |h, cx| h.remove_chat(&del, cx));
                                 if let Err(e) = res {
@@ -202,7 +202,7 @@ impl Render for AiThreads {
                             .px(px(6.))
                             .child(Icon::new(IconName::RotateCcwClock).size(px(14.)).text_color(t.muted_foreground))
                             .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().tw_text_xs().font_weight(FontWeight::MEDIUM).child("Threads"))
-                            .when(count > 0, |d| d.child(div().rounded_full().bg(white(0.08)).px(px(6.)).tw_text_10().text_color(t.muted_foreground).child(count.to_string()))),
+                            .when(count > 0, |d| d.child(div().rounded_full().bg(rexa_ui::veil(0.08)).px(px(6.)).tw_text_10().text_color(t.muted_foreground).child(count.to_string()))),
                     )
                     .child(
                         div()

@@ -539,7 +539,7 @@ fn render_secrets_dialog(view: &Entity<SetupView>, cx: &App) -> Dialog {
                 .gap_2()
                 .child(div().text_size(px(11.)).text_color(t.muted_foreground).child(format!("Creates the endpoint with the URL above and all {} events pre-set.", sql::webhook_events().len())))
                 .child(PasswordInput::new("pk-stripe-key", &stripe_key))
-                .when(live_warn, |d| d.child(div().text_size(px(11.)).text_color(tw("amber-500")).child("Live key — this creates a LIVE endpoint.")))
+                .when(live_warn, |d| d.child(div().text_size(px(11.)).text_color(rexa_ui::ink("amber-500")).child("Live key — this creates a LIVE endpoint.")))
                 .children(endpoint_error.map(|e| div().text_size(px(11.)).text_color(t.destructive).child(e)))
                 .child({
                     let w = weak.clone();
@@ -642,7 +642,7 @@ fn secret_field(name: &str, set: bool, input: AnyElement, hint: &str, t: &Tokens
                 .tw_text_xs()
                 .child(name.to_string())
                 .when(set, |d| {
-                    d.child(div().rounded_full().border_1().border_color(with_alpha(tw("green-500"), 0.3)).bg(with_alpha(tw("green-500"), 0.1)).px_1().text_size(px(10.)).text_color(tw("green-500")).child("set"))
+                    d.child(div().rounded_full().border_1().border_color(with_alpha(tw("green-500"), 0.3)).bg(with_alpha(tw("green-500"), 0.1)).px_1().text_size(px(10.)).text_color(rexa_ui::ink("green-500")).child("set"))
                 }),
         )
         .child(input)
@@ -653,7 +653,7 @@ fn secret_field(name: &str, set: bool, input: AnyElement, hint: &str, t: &Tokens
 fn step_icon(status: StepStatus, cx: &App) -> AnyElement {
     let t = cx.tokens();
     match status {
-        StepStatus::Completed => Icon::new(IconName::Check).size(px(14.)).text_color(tw("green-500")).into_any_element(),
+        StepStatus::Completed => Icon::new(IconName::Check).size(px(14.)).text_color(rexa_ui::ink("green-500")).into_any_element(),
         StepStatus::Failed => Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(t.destructive).into_any_element(),
         StepStatus::InProgress => Spinner::new(14.).into_any_element(),
         StepStatus::Pending => div().size(px(14.)).rounded_full().border_1().border_color(with_alpha(t.border, 0.7)).into_any_element(),
@@ -775,7 +775,7 @@ impl gpui::Render for SetupView {
             }
             col = col.child(actions);
             if !draft_errors.is_empty() {
-                col = col.child(div().mt_2().text_right().text_size(px(11.)).text_color(tw("amber-500")).child("Define valid plans first (Plans tab) to enable Run setup."));
+                col = col.child(div().mt_2().text_right().text_size(px(11.)).text_color(rexa_ui::ink("amber-500")).child("Define valid plans first (Plans tab) to enable Run setup."));
             }
             col.into_any_element()
         };

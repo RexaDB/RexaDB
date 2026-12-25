@@ -273,7 +273,7 @@ impl Select {
 /// `SelectTrigger` look: `dark:bg-input/30 dark:hover:bg-input/50`, plus `.rexa-raised`
 /// in dark themes (white/20 stroke + the same vertical sheen gradient as buttons).
 fn trigger_colors(t: &crate::Tokens, hovered: bool, fill: Option<Hsla>, cx: &App) -> (Hsla, gpui::Background) {
-    let base = fill.unwrap_or_else(|| if t.dark { with_alpha(t.input, if hovered { 0.5 } else { 0.3 }) } else { gpui::transparent_black() });
+    let base = fill.unwrap_or_else(|| if t.dark { with_alpha(t.input, if hovered { 0.5 } else { 0.3 }) } else if hovered { crate::theme::mix(t.muted, 0.6, t.background) } else { t.background });
     let style = crate::button::button_style(cx);
     if t.dark && style == "raised" {
         let (top, bottom) = if hovered { (0.09, 0.07) } else { (0.06, 0.045) };

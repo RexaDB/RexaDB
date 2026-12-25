@@ -16,3 +16,4 @@ base64 = "0.22"
 gpui-base = "=0.9.1"
 futures = "0.3"
 rexa-core = { path = "../rexa-core" }
+rexa-store.workspace = true

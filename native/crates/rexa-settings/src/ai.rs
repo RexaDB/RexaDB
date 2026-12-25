@@ -568,7 +568,7 @@ impl Render for AiSection {
                         self.card(cx)
                             .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Web search"))
                             .child(div().mt_1().tw_text_xs().text_color(t.muted_foreground).child(
-                                "Use the daily allowance or add your own Exa API key.",
+                                "Web search is free, with a daily allowance. Sign in for extra searches, or add your own Exa API key to use your Exa account.",
                             ))
                             .child(div().mt_2().child(PasswordInput::new("ai-key-exa", &self.keys["exa"]))),
                     )

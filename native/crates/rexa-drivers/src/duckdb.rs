@@ -41,7 +41,7 @@ pub(crate) async fn open(cs: &str) -> Result<Arc<dyn Driver>> {
     #[cfg(not(feature = "duckdb"))]
     {
         let cli = std::env::var("REXADB_DUCKDB_CLI").unwrap_or_else(|_| "duckdb".into());
-        let ok = tokio::process::Command::new(&cli).arg("-version").output().await.map(|o| o.status.success()).unwrap_or(false);
+        let ok = tokio::process::Command::from(rexa_store::process::command(&cli)).arg("-version").output().await.map(|o| o.status.success()).unwrap_or(false);
         if !ok {
             bail!("DuckDB support needs the `duckdb` CLI on PATH (or a build with the `duckdb` feature).");
         }
@@ -185,7 +185,7 @@ impl DuckDriver {
                 tokio::task::spawn_blocking(move || embedded::run(&conn.lock().unwrap(), &sql, row_limit)).await??
             }
             Backend::Cli { cli, path, readonly } => {
-                let mut command = tokio::process::Command::new(cli);
+                let mut command = tokio::process::Command::from(rexa_store::process::command(cli));
                 if *readonly { command.arg("-readonly"); }
                 let out = command.arg("-json").arg(path.as_deref().unwrap_or(":memory:")).arg("-c").arg(sql).output().await?;
                 if !out.status.success() {

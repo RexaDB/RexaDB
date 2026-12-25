@@ -10,7 +10,7 @@ use crate::studio::{ConfirmAction, Dialog, Studio, TypeFilter};
 use gpui::{div, prelude::*, px, uniform_list, AnimationExt, AnyElement, Context, MouseButton, SharedString, Transformation, Window};
 use std::time::Duration;
 use rexa_drivers::TableRef;
-use rexa_ui::{white, with_alpha, ActiveTokens, TextInput, Tw};
+use rexa_ui::{with_alpha, ActiveTokens, TextInput, Tw};
 
 /// SQL LIKE (`%`, `_`, `\` escapes), whole-string.
 fn like_match(name: &[char], pat: &[char]) -> bool {
@@ -276,7 +276,7 @@ impl Studio {
                 let items = this.table_menu(&n2, &s2);
                 this.open_menu(format!("ctx:table-{}.{}", s2, n2), e.position, 160., items, cx);
             }))
-            .child(icon.el(16., t.muted_foreground))
+            .child(icon.el(16., if selected && !t.dark { t.primary } else { t.muted_foreground }))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(table.name.clone()))
             .child(
                 div()
@@ -290,7 +290,7 @@ impl Studio {
                     .justify_center()
                     .tw_rounded_md()
                     .text_color(t.muted_foreground)
-                    .hover(move |s| s.bg(white(0.1)).text_color(t.foreground))
+                    .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(t.foreground))
                     .opacity(0.)
                     .group_hover(group, |s| s.opacity(1.))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -320,13 +320,13 @@ impl Studio {
             .gap(px(6.))
             .tw_rounded_lg()
             .border_1()
-            .border_color(with_alpha(t.border, 0.7))
-            .bg(white(if open { 0.06 } else { 0.04 }))
+            .border_color(if t.dark { with_alpha(t.border, 0.7) } else { t.input })
+            .bg(if t.dark || open { rexa_ui::veil(if open { 0.06 } else { 0.04 }) } else { t.background })
             .px_2()
             .tw_text_xs()
             .text_color(if open { t.foreground } else { t.muted_foreground })
             .cursor_pointer()
-            .hover(move |s| s.bg(white(0.06)).text_color(t.foreground))
+            .hover(move |s| s.bg(rexa_ui::veil(0.06)).text_color(t.foreground))
             .child(div().flex_shrink_0().text_color(with_alpha(t.muted_foreground, 0.7)).child(prefix.to_string()))
             .child(
                 div()
@@ -362,11 +362,11 @@ impl Studio {
             .justify_center()
             .tw_rounded_lg()
             .border_1()
-            .border_color(with_alpha(t.border, 0.7))
-            .bg(white(0.04))
+            .border_color(if t.dark { with_alpha(t.border, 0.7) } else { t.input })
+            .bg(if t.dark { rexa_ui::veil(0.04) } else { t.background })
             .text_color(t.muted_foreground)
             .cursor_pointer()
-            .hover(move |s| s.bg(white(0.06)).text_color(t.foreground))
+            .hover(move |s| s.bg(rexa_ui::veil(0.06)).text_color(t.foreground))
             .child(icon)
     }
 
@@ -473,7 +473,7 @@ impl Studio {
                 .text_size(px(13.))
                 .text_color(t.muted_foreground)
                 .cursor_pointer()
-                .hover(move |s| s.bg(white(0.05)).text_color(t.foreground))
+                .hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(t.foreground))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let cur = *this.expanded_tags.get(&k).unwrap_or(&true);
                     this.expanded_tags.insert(k.clone(), !cur);
@@ -504,7 +504,7 @@ impl Studio {
                     .px(px(6.))
                     .text_size(px(13.))
                     .text_color(t.muted_foreground)
-                    .hover(move |s| s.bg(white(0.05)).text_color(t.foreground))
+                    .hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(t.foreground))
                     .on_click(cx.listener(|this, _, w, cx| this.open_tag_manager(w, cx)))
                     .child(icons::lucide("tag").el(16., t.muted_foreground).opacity(0.6))
                     .child("No tags yet — create one"),
@@ -619,7 +619,7 @@ impl Studio {
                     .justify_center()
                     .tw_rounded_md()
                     .text_color(if filters_active { t.primary } else { t.muted_foreground })
-                    .hover(move |s| s.bg(white(0.1)).text_color(if filters_active { t.primary } else { t.foreground }))
+                    .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(if filters_active { t.primary } else { t.foreground }))
                     .cursor_pointer()
                     .child(icons::lucide("list-filter").el(14., if filters_active { t.primary } else { t.muted_foreground }))
                     .when(filters_active, |d| d.child(div().absolute().right_1().top_1().size(px(6.)).rounded_full().bg(t.primary))),
@@ -716,7 +716,7 @@ impl Studio {
                 .tw_rounded_md()
                 .px_3()
                 .cursor_pointer()
-                .map(|d| if on { d.bg(white(0.1)).text_color(t.foreground) } else { d.text_color(t.muted_foreground).hover(move |s| s.text_color(t.foreground)) })
+                .map(|d| if on { d.bg(rexa_ui::veil(0.1)).text_color(t.foreground) } else { d.text_color(t.muted_foreground).hover(move |s| s.text_color(t.foreground)) })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_sort_mode(if id == "sort-az" { "alphabetical" } else { "tags" }, cx)))
                 .child(label)
         };
@@ -739,7 +739,7 @@ impl Studio {
                         .tw_rounded_lg()
                         .border_1()
                         .border_color(with_alpha(t.border, 0.7))
-                        .bg(white(0.04))
+                        .bg(rexa_ui::veil(0.04))
                         .p(px(2.))
                         .tw_text_xs()
                         .child(seg("sort-az", "A-Z", !tag_view, cx))

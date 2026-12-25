@@ -384,7 +384,7 @@ impl MonitorView {
                             .child(div().text_color(t.muted_foreground).child(format!("{}@{}", col(r, row, "user_name").unwrap_or("?"), col(r, row, "database").unwrap_or("?"))))
                             .children(col(r, row, "application").filter(|a| !a.is_empty()).map(|a| div().text_color(t.muted_foreground).child(a.to_string())))
                             .children(dur.map(|d| div().font_family(MONO).text_color(if d > 30. { tw("red-500") } else if d > 5. { tw("amber-500") } else { t.muted_foreground }).child(format!("{d:.1}s"))))
-                            .children(col(r, row, "waiting_on").filter(|w| !w.is_empty()).map(|w| div().text_color(tw("amber-500")).child(format!("waiting: {w}"))))
+                            .children(col(r, row, "waiting_on").filter(|w| !w.is_empty()).map(|w| div().text_color(rexa_ui::ink("amber-500")).child(format!("waiting: {w}"))))
                             .children(blocked_by.map(|b| div().text_color(tw("red-500")).font_weight(FontWeight::SEMIBOLD).child(format!("blocked by {b}"))))
                             .child(div().flex_1())
                             .child(Button::new(SharedString::from(format!("cancel-{pid}"))).ghost().size(ButtonSize::Xs).label("Cancel").on_click(cx.listener(move |this, _, _, cx| this.kill(p1.clone(), false, cx))))

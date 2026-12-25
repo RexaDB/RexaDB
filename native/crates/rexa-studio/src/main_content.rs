@@ -113,7 +113,7 @@ impl Studio {
                         .tw_rounded_lg()
                         .tw_text_xs()
                         .text_color(with_alpha(t.muted_foreground, 0.7))
-                        .hover(move |s| s.text_color(t.foreground).bg(rexa_ui::white(0.06)))
+                        .hover(move |s| s.text_color(t.foreground).bg(rexa_ui::veil(0.06)))
                         .on_click(cx.listener(move |this, _, _, cx| this.close_pane(&pane, cx)))
                         .child(crate::icons::lucide("x").el(14., t.muted_foreground))
                         .child("Close split"),
@@ -212,6 +212,7 @@ impl Studio {
             .flex()
             .items_center()
             .justify_center()
+            .rounded_l(self.corner())
             .bg(t.background)
             .child(loading_dot_spinner(35.2, t.primary))
             .into_any_element()

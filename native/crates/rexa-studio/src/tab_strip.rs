@@ -44,8 +44,9 @@ impl Studio {
         let t = cx.tokens().clone();
         let id = tab.id.clone();
         let group = SharedString::from(format!("tab-{}", tab.id));
-        let active_bg = t.var("--studio-tab-active").unwrap_or(t.background);
-        let (bg, hover_bg) = if t.dark { (white(0.07), white(0.12)) } else { (gpui::hsla(0., 0., 0., 0.05), gpui::hsla(0., 0., 0., 0.1)) };
+        // Light: the active tab is the filled one; the rest sit flat on the strip.
+        let active_bg = if t.dark { t.var("--studio-tab-active").unwrap_or(t.background) } else { rexa_ui::veil(0.1) };
+        let (bg, hover_bg) = if t.dark { (white(0.07), white(0.12)) } else { (gpui::transparent_black(), rexa_ui::veil(0.06)) };
         let drop_target = self.tab_drag_over.as_deref() == Some(tab.id.as_str());
         let (id_click, id_mid, id_close, id_drop, id_menu, id_dbl) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let name: SharedString = tab.name.clone().into();
@@ -127,7 +128,7 @@ impl Studio {
                         .justify_center()
                         .size_4()
                         .rounded(px(4.))
-                        .map(|d| if active { d.opacity(0.7).hover(|s| s.opacity(1.).bg(white(0.1))) } else { d.opacity(0.).hover(|s| s.bg(white(0.1))).group_hover(group.clone(), |s| s.opacity(1.)) })
+                        .map(|d| if active { d.opacity(0.7).hover(|s| s.opacity(1.).bg(rexa_ui::veil(0.1))) } else { d.opacity(0.).hover(|s| s.bg(rexa_ui::veil(0.1))).group_hover(group.clone(), |s| s.opacity(1.)) })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.close_tab(&id_close, cx);

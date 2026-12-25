@@ -307,6 +307,7 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .rounded_l(self.corner())
             .bg(if self.settings.noise_bg_translucent { rexa_ui::with_alpha(t.sidebar, 0.78) } else { t.sidebar })
             .when(!self.status_bar_open, |d| d.pb_2())
             .when(self.activity_bar_open, |d| d.child(self.render_rail(cx)))
@@ -320,11 +321,12 @@ impl Studio {
             .flex()
             .flex_col()
             .min_w_0()
+            .rounded_l(self.corner())
             .bg(if self.settings.noise_bg_translucent { rexa_ui::with_alpha(t.sidebar, 0.72) } else { t.sidebar })
             .text_color(t.foreground)
             .font_family(if self.settings.tui_mode { rexa_ui::MONO } else { rexa_ui::SANS })
             .child(row)
-            .child(self.render_title_bar(cx));
+            .child(self.render_title_bar(window, cx));
         if self.status_bar_open {
             root = root.child(self.render_status_bar(cx));
         }

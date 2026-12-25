@@ -214,7 +214,7 @@ impl SnippetBrowser {
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SnippetBrowserEvent::Select(snippet.clone()))))
             .child(Icon::new(IconName::FileCode).size(px(14.)).text_color(tw("blue-500")))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(s.name.clone()))
-            .when(s.is_shared, |d| d.child(Icon::new(IconName::Cloud).size(px(12.)).text_color(with_alpha(tw("sky-400"), 0.8))))
+            .when(s.is_shared, |d| d.child(Icon::new(IconName::Cloud).size(px(12.)).text_color(with_alpha(rexa_ui::ink("sky-400"), 0.8))))
             .child(div().invisible().group_hover(group, |st| st.visible()).child(self.row_menu(false, s.id.clone(), s.name.clone(), cx)))
     }
 }

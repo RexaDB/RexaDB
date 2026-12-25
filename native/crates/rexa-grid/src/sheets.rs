@@ -268,7 +268,7 @@ impl TableEditor {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.))
-                                            .when(c.is_primary_key, |d| d.child(gpui_component::Icon::new(IconName::Key).size_3().text_color(tw("yellow-500"))))
+                                            .when(c.is_primary_key, |d| d.child(gpui_component::Icon::new(IconName::Key).size_3().text_color(rexa_ui::ink("yellow-500"))))
                                             .when(c.is_foreign_key, |d| d.child(gpui_component::Icon::new(IconName::Link).size_3().text_color(t.primary)))
                                             .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).text_color(with_alpha(t.foreground, 0.8)).child(c.column_name.clone()))
                                             .when(required, |d| d.child(div().tw_text_xs().text_color(tw("red-500")).font_weight(FontWeight::BOLD).child("*"))),
@@ -605,7 +605,7 @@ impl TableEditor {
                         .child(
                             div().px_3().py_2().whitespace_nowrap().tw_text_xs().border_b_1().border_color(t.studio_border).child(match cells::serialize_cell(&cell, shape) {
                                 None => div().italic().text_color(with_alpha(t.muted_foreground, 0.3)).child("NULL"),
-                                Some(v) if matches!(shape, cells::ValueShape::Json | cells::ValueShape::Array(_)) => div().font_family(rexa_ui::MONO).text_color(with_alpha(tw("blue-400"), 0.8)).child(v),
+                                Some(v) if matches!(shape, cells::ValueShape::Json | cells::ValueShape::Array(_)) => div().font_family(rexa_ui::MONO).text_color(with_alpha(rexa_ui::ink("blue-400"), 0.8)).child(v),
                                 Some(v) => div().text_color(t.var("--studio-cell-text").unwrap_or(t.foreground)).child(v),
                             }),
                         )

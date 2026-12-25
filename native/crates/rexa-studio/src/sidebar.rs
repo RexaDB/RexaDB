@@ -10,7 +10,7 @@ use crate::menu::{MenuEntry, Tone};
 use crate::studio::Studio;
 use crate::tabs::{self, StudioTab};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
-use rexa_ui::{white, ActiveTokens, Tw};
+use rexa_ui::{ActiveTokens, Tw};
 use rusqlite::{params, Connection, OpenFlags};
 
 /// Logo for a connection type (components/shared/provider-logo.tsx).
@@ -136,8 +136,8 @@ impl Studio {
             .tw_text_sm()
             .cursor_pointer()
             .text_color(if active { t.foreground } else { t.muted_foreground })
-            .when(active, |d| d.bg(white(0.1)))
-            .hover(move |s| s.bg(white(0.05)).text_color(t.foreground))
+            .when(active, |d| d.bg(rexa_ui::veil(0.1)))
+            .hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(t.foreground))
     }
 
     fn row_label(text: impl Into<SharedString>) -> impl IntoElement {
@@ -167,7 +167,7 @@ impl Studio {
                     .justify_center()
                     .tw_rounded_md()
                     .text_color(t.muted_foreground)
-                    .hover(move |s| s.bg(white(0.1)).text_color(t.foreground))
+                    .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(t.foreground))
                     .map(|d| if menu_open { d.opacity(1.) } else { d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)) })
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();

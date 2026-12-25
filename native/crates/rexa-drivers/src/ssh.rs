@@ -96,7 +96,7 @@ pub async fn start_if_needed(cs: &str, default_port: u16) -> Result<(String, Opt
     let local_port = free_port()?;
     let tmp = std::env::temp_dir().join(format!("rexadb-ssh-{}-{local_port}", std::process::id()));
     std::fs::create_dir_all(&tmp)?;
-    let mut cmd = Command::new("ssh");
+    let mut cmd = Command::from(rexa_store::process::command("ssh"));
     if cfg.private_key_auth {
         if cfg.private_key.trim().is_empty() {
             bail!("SSH private key is required for private-key authentication.");

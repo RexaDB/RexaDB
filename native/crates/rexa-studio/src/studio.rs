@@ -60,8 +60,13 @@ pub enum ConfirmAction {
     DropTable(String, String),
 }
 
+/// Never a real row id: those are positive.
+const PREVIEW_ID: i64 = -1;
+
 pub struct Studio {
     pub connection_id: i64,
+    /// Display only (see [`Studio::preview`]).
+    preview: bool,
     pub connection: Option<SavedConnection>,
     pub connections: Vec<SavedConnection>,
     pub phase: Phase,
@@ -163,6 +168,59 @@ impl Studio {
     pub fn new(connection_id: i64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = Store::open().and_then(|s| s.connections()).unwrap_or_default();
         let connection = connections.iter().find(|c| c.id == connection_id).cloned();
+        if let Some(c) = &connection {
+            window.set_window_title(if c.name.is_empty() { "Rexa DB Studio" } else { &c.name });
+        } else {
+            window.set_window_title("Connection not found");
+        }
+        let this = Self::build(connection_id, connection, connections, false, window, cx);
+        this.focus.focus(window, cx);
+        this
+    }
+
+    /// A display-only studio on an unsaved SQLite connection (onboarding): it
+    /// saves nothing, never keeps keyboard focus, and has `customers` open.
+    pub fn preview(path: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let connection = SavedConnection {
+            id: PREVIEW_ID,
+            name: "Sample shop".into(),
+            connection_string: path,
+            kind: "sqlite".into(),
+            environment: None,
+            color: None,
+            group: None,
+            is_favorite: false,
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            password: None,
+            auth_token: None,
+            credential_ref: None,
+            credential_secret: None,
+            tags: Vec::new(),
+            icon: None,
+            last_active: None,
+        };
+        let mut this = Self::build(PREVIEW_ID, Some(connection.clone()), vec![connection], true, window, cx);
+        this.open_table("customers", Some("main"), cx);
+        let focus = this.focus.clone();
+        // Tab can still land on one of its controls; let go so the form keeps the keyboard.
+        this._subs.push(cx.on_focus_in(&focus, window, |_, window, cx| window.blur(cx)));
+        cx.on_release(|_, cx| {
+            cx.default_global::<rexa_core::Sessions>().open.remove(&PREVIEW_ID);
+        })
+        .detach();
+        this
+    }
+
+    /// macOS rounds the real window. The preview rounds its own fills, because
+    /// GPUI clips children to a rectangle even inside a rounded parent.
+    pub(crate) fn corner(&self) -> gpui::Pixels {
+        gpui::px(if self.preview { 16. } else { 0. })
+    }
+
+    fn build(connection_id: i64, connection: Option<SavedConnection>, connections: Vec<SavedConnection>, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kind = connection
             .as_ref()
             .and_then(|c| rexa_drivers::Kind::detect(&c.kind, &c.connection_string));
@@ -193,14 +251,9 @@ impl Studio {
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
 
-        if let Some(c) = &connection {
-            window.set_window_title(if c.name.is_empty() { "Rexa DB Studio" } else { &c.name });
-        } else {
-            window.set_window_title("Connection not found");
-        }
-
         let mut this = Self {
             connection_id,
+            preview,
             connection: connection.clone(),
             connections,
             phase: Phase::Loading,
@@ -275,7 +328,6 @@ impl Studio {
             Some(c) => this.connect(c, cx),
             None => this.phase = Phase::Error("Connection not found.".into()),
         }
-        this.focus.focus(window, cx);
         this
     }
 
@@ -516,6 +568,9 @@ impl Studio {
 
     /// Persist: local keys right away, shared tables after 1 s (use-studio-data-persistence.ts).
     pub fn persist(&mut self, cx: &mut Context<Self>) {
+        if self.preview {
+            return cx.notify();
+        }
         persistence::save_local_tabs(self.connection_id, &self.tabs, self.active_tab_id.as_deref());
         persistence::save_local_sidebar(self.connection_id, self.sidebar_view.as_deref(), self.sidebar_visible);
         let (id, tabs, active, view, sort, split) = (

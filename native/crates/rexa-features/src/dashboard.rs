@@ -821,7 +821,7 @@ pub fn widget_body(w: &Value, st: Option<&RunState>, embedded_table: Option<AnyV
                                 .justify_between()
                                 .gap_2()
                                 .child(div().tw_text_sm().truncate().text_color(charts::hex(CHART_TITLE)).child(title.clone()))
-                                .when_some(delta.filter(|_| show), |d, v| d.child(div().tw_text_xs().text_color(tw("emerald-300")).child(format!("{}{:.1}%", if v >= 0. { "+" } else { "" }, v)))),
+                                .when_some(delta.filter(|_| show), |d, v| d.child(div().tw_text_xs().text_color(rexa_ui::ink("emerald-300")).child(format!("{}{:.1}%", if v >= 0. { "+" } else { "" }, v)))),
                         )
                         .child(div().flex_1().min_h_0().child(charts::cartesian(Rc::new(c), hover)))
                         .into_any_element()
@@ -914,9 +914,9 @@ fn metric_content(title: &str, show_change: bool, delta: Option<f64>, color_by_c
     let tint_text = charts::hex(METRIC_TINT_TEXT);
     let (fg, border, bg) = if color_by_change {
         if delta.unwrap_or(0.) >= 0. {
-            (tw("emerald-300"), with_alpha(tw("emerald-400"), 0.35), with_alpha(tw("emerald-500"), 0.1))
+            (rexa_ui::ink("emerald-300"), with_alpha(rexa_ui::ink("emerald-400"), 0.35), with_alpha(tw("emerald-500"), 0.1))
         } else {
-            (tw("rose-300"), with_alpha(tw("rose-400"), 0.35), with_alpha(tw("rose-500"), 0.1))
+            (rexa_ui::ink("rose-300"), with_alpha(rexa_ui::ink("rose-400"), 0.35), with_alpha(tw("rose-500"), 0.1))
         }
     } else if tintc.is_some() {
         (tint_text, with_alpha(tint_text, 0.72), with_alpha(tint_text, 0.16))
@@ -1874,7 +1874,7 @@ impl Dashboard {
                             .items_center()
                             .justify_between()
                             .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(format!("Condition {}", i + 1)))
-                            .child(div().flex().items_center().gap_2().when(matches, |d| d.child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(tw("emerald-400")).child("Matches"))).child(
+                            .child(div().flex().items_center().gap_2().when(matches, |d| d.child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(rexa_ui::ink("emerald-400")).child("Matches"))).child(
                                 Button::new(SharedString::from(format!("rm-cond-{rm_id}"))).ghost().size(ButtonSize::IconXs).icon(IconName::X).on_click(move |_, _, cx| {
                                     let id = rm_id.clone();
                                     update_cfg(&rm_this, cx, move |c| c.conditions.retain(|c| c.id != id))

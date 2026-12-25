@@ -425,7 +425,7 @@ impl Render for CreateTableView {
                                         .border_color(t.border)
                                         .p_1()
                                         .gap_1()
-                                        .child(self.toggle_btn(format!("pk-{i}"), "PK", IconName::Database, c.is_primary, tw("yellow-500"), toggle_pk, i, cx))
+                                        .child(self.toggle_btn(format!("pk-{i}"), "PK", IconName::Database, c.is_primary, rexa_ui::ink("yellow-500"), toggle_pk, i, cx))
                                         .child(div().w(px(1.)).h_4().bg(t.border))
                                         .child(self.toggle_btn(format!("nn-{i}"), "NotNull", if c.is_nullable { IconName::Square } else { IconName::SquareCheck }, !c.is_nullable, blue, toggle_null, i, cx))
                                         .child(div().w(px(1.)).h_4().bg(t.border))

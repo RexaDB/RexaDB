@@ -220,22 +220,22 @@ fn log_cell_renderer() -> CellRenderer {
                     .px(px(10.))
                     .tw_text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if ok { tw("green-400") } else { tw("red-400") })
+                    .text_color(if ok { rexa_ui::ink("green-400") } else { rexa_ui::ink("red-400") })
                     .child(if ok { "Success" } else { "Error" })
                     .into_any_element()
             }
             "caller" => div()
                 .tw_text_xs()
-                .text_color(if value == "User" { tw("blue-300") } else { tw("amber-300") })
+                .text_color(if value == "User" { rexa_ui::ink("blue-300") } else { rexa_ui::ink("amber-300") })
                 .child(value)
                 .into_any_element(),
             "connection" | "actor" if value.is_empty() || value == "-" => {
                 div().tw_text_xs().text_color(with_alpha(t.muted_foreground, 0.6)).child("-").into_any_element()
             }
-            "connection" => div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(tw("sky-400")).child(value).into_any_element(),
+            "connection" => div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(rexa_ui::ink("sky-400")).child(value).into_any_element(),
             "actor" => div().tw_text_xs().text_color(t.muted_foreground).child(value).into_any_element(),
             "error" if value.is_empty() => div().text_color(with_alpha(t.muted_foreground, 0.4)).child("-").into_any_element(),
-            "error" => div().font_family(MONO).tw_text_xs().text_color(tw("red-400")).overflow_hidden().text_ellipsis().child(value.replace('\n', " ")).into_any_element(),
+            "error" => div().font_family(MONO).tw_text_xs().text_color(rexa_ui::ink("red-400")).overflow_hidden().text_ellipsis().child(value.replace('\n', " ")).into_any_element(),
             "duration_ms" => div().font_family(MONO).tw_text_xs().text_color(t.muted_foreground).child(format!("{value}ms")).into_any_element(),
             "query" => div()
                 .font_family(MONO)
@@ -600,7 +600,7 @@ impl QueryHistoryView {
                                 .children(e.error.clone().filter(|_| !ok).map(|err| {
                                     div()
                                         .tw_text_xs()
-                                        .text_color(tw("red-400"))
+                                        .text_color(rexa_ui::ink("red-400"))
                                         .font_family(MONO)
                                         .bg(with_alpha(tw("red-500"), 0.05))
                                         .p_3()

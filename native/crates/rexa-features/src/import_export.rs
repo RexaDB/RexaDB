@@ -511,7 +511,7 @@ impl Render for ImportExport {
                         .gap_2()
                         .tw_text_xs()
                         .child(if done {
-                            Icon::new(IconName::CircleCheck).size(px(14.)).text_color(tw("emerald-500")).into_any_element()
+                            Icon::new(IconName::CircleCheck).size(px(14.)).text_color(rexa_ui::ink("emerald-500")).into_any_element()
                         } else if active {
                             spin("ie-step", 14., tw("blue-500")).into_any_element()
                         } else {

@@ -223,7 +223,7 @@ pub async fn run_pg_dump_schema_only(db: &Db, cs: &str) -> Result<String> {
     ];
     args.extend(schemas.iter().map(|s| format!("--schema={s}")));
     args.push(format!("--dbname={}", strip_rexadb_params(cs)));
-    let out = tokio::process::Command::new(&binary).args(&args).output().await.map_err(|e| {
+    let out = tokio::process::Command::from(rexa_store::process::command(&binary)).args(&args).output().await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             anyhow!("pg_dump not found (ENOENT). resolved={binary}")
         } else {

@@ -52,6 +52,9 @@ Keep privileged database connection strings out of client builds.
 
 The updates function is deployed. Both /mac-arm64/latest-mac.yml and
 /mac-x64/latest-mac.yml returned 200. No generic mac release exists.
+The websearch function is deployed (2026-12-25) for free web search in Ask AI
+and workflows. It needs EXA_API_KEY and the 20261225_web_search_usage.sql
+migration. WEB_SEARCH_USER_DAILY_LIMIT and WEB_SEARCH_GLOBAL_DAILY_LIMIT set the caps.
 Other functions are not deployed. Do not deploy the one-off dbmigrate importer.
 Authenticated functions require NEON_DATA_API_URL for the same branch.
 PlanetScale OAuth needs the provider secret and registered callback URL.

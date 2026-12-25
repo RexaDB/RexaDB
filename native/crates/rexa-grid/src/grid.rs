@@ -158,8 +158,8 @@ impl GridTheme {
             row_hover: with_alpha(t.var("--studio-accent-purple").unwrap_or(t.primary), 0.05),
             column_hover: mix(border, bg, 0.3),
             // Fixed colors of the original (grid-cell.tsx `cellSelectionBorder` / `cellSelectionBg`).
-            accent: gpui::rgb(0x4e81ee).into(),
-            selection: gpui::rgba(0x1d377e33).into(),
+            accent: if t.dark { gpui::rgb(0x4e81ee).into() } else { t.primary },
+            selection: if t.dark { gpui::rgba(0x1d377e33).into() } else { with_alpha(t.primary, 0.1) },
         }
     }
 }
@@ -1344,7 +1344,7 @@ fn paint_frame(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut 
                     if let Some(ind) = h.indicator {
                         let (path, color) = match ind {
                             Indicator::Pk => ("ui/grid-key.svg", tw("amber-500")),
-                            Indicator::Fk => ("ui/grid-link.svg", tw("blue-400")),
+                            Indicator::Fk => ("ui/grid-link.svg", rexa_ui::ink("blue-400")),
                             Indicator::SortAsc => ("ui/grid-arrow-up.svg", tw("blue-500")),
                             Indicator::SortDesc => ("ui/grid-arrow-down.svg", tw("blue-500")),
                         };
@@ -1435,7 +1435,7 @@ fn paint_cell(c: &FrameCell, cell: Bounds<Pixels>, th: &GridTheme, _dark: bool, 
     } else if c.pending {
         window.paint_quad(fill(cell, with_alpha(tw("amber-500"), 0.15)));
     }
-    let text_color = if c.pending_delete { tw("red-300") } else { th.text_dark };
+    let text_color = if c.pending_delete { rexa_ui::ink("red-300") } else { th.text_dark };
     let content_w = if c.fk_button { (w - (FK_BUTTON_SIZE + FK_BUTTON_MARGIN * 2.)).max(0.) } else { w };
     let cy = y + h / 2.;
     window.with_content_mask(Some(ContentMask { bounds: rect(x, y, content_w, h) }), |window| {
@@ -1461,7 +1461,7 @@ fn paint_cell(c: &FrameCell, cell: Bounds<Pixels>, th: &GridTheme, _dark: bool, 
             return;
         }
         let (color, italic, weight) = match c.kind {
-            CellKind::Null => (if c.pending_delete { tw("red-300") } else { th.text_medium }, true, FontWeight::NORMAL),
+            CellKind::Null => (if c.pending_delete { rexa_ui::ink("red-300") } else { th.text_medium }, true, FontWeight::NORMAL),
             _ => (text_color, false, if c.bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }),
         };
         let line = text_line(window, c.display.clone(), 13., color, font(weight, italic, false));

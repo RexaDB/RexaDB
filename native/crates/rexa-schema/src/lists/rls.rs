@@ -313,7 +313,7 @@ pub fn table_definition(id: &str, table_key: &str, columns: &[ColumnDetail], sql
                     .py(px(6.))
                     .tw_text_xs()
                     .when(i > 0, |d| d.border_t_1().border_color(with_alpha(t.border, 0.3)))
-                    .child(if c.is_primary_key { Icon::new(IconName::KeyRound).size_3().text_color(tw("amber-400")) } else { Icon::new(IconName::Hash).size_3().text_color(with_alpha(t.foreground, 0.45)) })
+                    .child(if c.is_primary_key { Icon::new(IconName::KeyRound).size_3().text_color(rexa_ui::ink("amber-400")) } else { Icon::new(IconName::Hash).size_3().text_color(with_alpha(t.foreground, 0.45)) })
                     .child(div().font_weight(FontWeight::MEDIUM).text_color(with_alpha(t.foreground, 0.9)).truncate().child(c.column_name.clone()))
                     .child(div().ml_auto().text_color(with_alpha(t.foreground, 0.5)).truncate().child(c.display_type().to_string()))
                     .when(c.is_nullable, |d| d.child(div().flex_shrink_0().text_color(with_alpha(t.muted_foreground, 0.6)).child("nullable"))),

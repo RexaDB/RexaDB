@@ -144,7 +144,7 @@ impl Render for SeedView {
                         .child(Button::new("seed-preview").outline().size(ButtonSize::Sm).icon(IconName::Eye).label("Preview").disabled(self.table.is_none()).on_click(cx.listener(|this, _, _, cx| this.do_preview(cx))))
                         .child(Button::new("seed-go").size(ButtonSize::Sm).icon(IconName::Plus).label(if self.busy { "Inserting…" } else { "Insert rows" }).disabled(self.busy || self.table.is_none()).on_click(cx.listener(|this, _, _, cx| this.generate(cx)))),
                 )
-                .children(self.last.clone().map(|l| div().tw_text_xs().text_color(tw("emerald-500")).child(l))),
+                .children(self.last.clone().map(|l| div().tw_text_xs().text_color(rexa_ui::ink("emerald-500")).child(l))),
         );
         match &self.preview {
             None => {}
@@ -155,7 +155,7 @@ impl Render for SeedView {
                     c = c.child(lab_ui::note(format!("Filled by the database: {}", plan.skipped.join(", ")), cx));
                 }
                 if !plan.empty_parents.is_empty() {
-                    c = c.child(div().tw_text_xs().text_color(tw("amber-500")).child(format!("Empty parent tables (seed them first): {}", plan.empty_parents.join(", "))));
+                    c = c.child(div().tw_text_xs().text_color(rexa_ui::ink("amber-500")).child(format!("Empty parent tables (seed them first): {}", plan.empty_parents.join(", "))));
                 }
                 inner = inner.child(c.child(lab_ui::text_table("seed-preview-table", cols, rows, 10, None, cx)));
             }
@@ -570,7 +570,7 @@ impl Render for MaskingView {
                                 .ok();
                             }),
                     )
-                    .child(div().w(px(200.)).tw_text_xs().font_family(MONO).text_color(tw("violet-400")).overflow_hidden().text_ellipsis().child(masked))
+                    .child(div().w(px(200.)).tw_text_xs().font_family(MONO).text_color(rexa_ui::ink("violet-400")).overflow_hidden().text_ellipsis().child(masked))
                     .child(Button::new(SharedString::from(format!("mask-del-{i}"))).ghost().size(ButtonSize::Xs).icon(IconName::Trash).on_click(cx.listener(move |this, _, _, cx| {
                         this.rows.remove(i);
                         this.dirty = true;

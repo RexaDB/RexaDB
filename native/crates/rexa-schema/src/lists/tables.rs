@@ -581,7 +581,7 @@ impl TablesList {
             .separator()
             .sub("Export Data", export_items)
             .separator()
-            .item(MenuItem::new(if mongo { "Empty Collection" } else { "Truncate Table" }).text_color(tw("amber-500")).on_select(act(|v, t, s, cx| v.truncate(t, s, cx))))
+            .item(MenuItem::new(if mongo { "Empty Collection" } else { "Truncate Table" }).text_color(rexa_ui::ink("amber-500")).on_select(act(|v, t, s, cx| v.truncate(t, s, cx))))
             .item(MenuItem::new(if mongo { "Delete Collection" } else { "Delete Table" }).text_color(tw("red-500")).on_select(act(|v, t, s, cx| v.delete(t, s, cx))))
     }
 

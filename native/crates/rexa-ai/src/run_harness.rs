@@ -24,7 +24,7 @@ async fn terminate(child: &mut Child) {
     }
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        std::process::Command::new("kill").arg("-TERM").arg(pid.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok();
+        rexa_store::process::command("kill").arg("-TERM").arg(pid.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok();
         if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_ok() {
             return;
         }
@@ -60,7 +60,7 @@ fn spawn(provider: &str, opts: &HarnessSpawnOptions) -> Result<(Child, bool, Opt
     for (path, body) in &spec.files {
         SecretDir::write(path, body)?;
     }
-    let mut cmd = tokio::process::Command::new(resolve_program(&spec.program));
+    let mut cmd = tokio::process::Command::from(rexa_store::process::command(resolve_program(&spec.program)));
     cmd.args(&spec.args)
         .current_dir(&opts.cwd)
         .env("PATH", local_cli_path())

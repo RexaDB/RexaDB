@@ -206,7 +206,7 @@ pub fn plan_bars(plan: &Value, cx: &App) -> AnyElement {
                 .px_1()
                 .tw_rounded_sm()
                 .bg(with_alpha(tw("amber-500"), 0.15))
-                .text_color(tw("amber-500"))
+                .text_color(rexa_ui::ink("amber-500"))
                 .child(if m > 1. { format!("{:.0}× more rows than estimated", m) } else { format!("{:.0}× fewer rows than estimated", 1. / m) })
         });
         col = col.child(

@@ -361,6 +361,15 @@ pub(crate) async fn backup_token(owner: &str) -> Result<String> {
     Ok(token)
 }
 
+/// A bearer token for RexaDB's own functions. `None` when signed out, in local
+/// mode, or when the session can no longer be used.
+pub async fn function_token() -> Option<String> {
+    if crate::persist::local_get(crate::profile::LOCAL_MODE_KEY).as_deref() == Some("1") {
+        return None;
+    }
+    session_token(&stored_session()?).await.ok()
+}
+
 async fn session_token(session: &Value) -> Result<String> {
     let token: Value = client()?
         .get(format!("{}/token", auth_url()))

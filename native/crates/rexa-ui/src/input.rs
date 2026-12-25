@@ -71,7 +71,7 @@ impl RenderOnce for TextInput {
             .px(px(10.))
             .tw_rounded_lg()
             .border_1()
-            .border_color(if focused { t.border } else { t.input })
+            .border_color(if focused { if t.dark { t.border } else { t.ring } } else { t.input })
             .bg(if let Some(bg) = self.bg {
                 bg
             } else if self.disabled {
@@ -79,7 +79,7 @@ impl RenderOnce for TextInput {
             } else if t.dark {
                 with_alpha(t.input, 0.3)
             } else {
-                gpui::transparent_black()
+                t.background
             })
             .map(|d| if self.xs { d.tw_text_xs() } else { d.tw_text_sm() })
             .when(self.disabled, |s| s.opacity(0.5))

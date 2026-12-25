@@ -212,7 +212,7 @@ impl RenderOnce for Button {
         let look = match self.variant {
             ButtonVariant::Default => Look {
                 bg: t.primary,
-                hover_bg: with_alpha(t.primary, 0.9),
+                hover_bg: if dark { with_alpha(t.primary, 0.9) } else { crate::theme::mix(t.primary, 0.88, gpui::black()) },
                 fg: t.var("--primary-foreground").unwrap_or(gpui::white()),
                 hover_fg: t.var("--primary-foreground").unwrap_or(gpui::white()),
                 border: clear,
@@ -230,7 +230,7 @@ impl RenderOnce for Button {
             },
             ButtonVariant::Outline => Look {
                 bg: t.background,
-                hover_bg: with_alpha(t.muted, 0.6),
+                hover_bg: crate::theme::mix(t.muted, 0.6, t.background),
                 fg: t.foreground,
                 hover_fg: t.foreground,
                 border: t.border,
@@ -239,7 +239,7 @@ impl RenderOnce for Button {
             },
             ButtonVariant::Secondary => Look {
                 bg: if dark { white(0.07) } else { t.muted },
-                hover_bg: if dark { white(0.1) } else { with_alpha(t.muted, 0.6) },
+                hover_bg: if dark { white(0.1) } else { t.border },
                 fg: if dark { tw("neutral-100") } else { t.foreground },
                 hover_fg: if dark { tw("neutral-100") } else { t.foreground },
                 border: clear,
@@ -354,6 +354,9 @@ impl RenderOnce for Button {
             } else {
                 vec![sh(0x0e121b3d, 1., 2., false)]
             });
+        }
+        if look.raised && !dark {
+            el = el.shadow(crate::popup::shadow_xs());
         }
         match self.join {
             Some(Join::Right) => el = el.rounded_r(px(0.)),

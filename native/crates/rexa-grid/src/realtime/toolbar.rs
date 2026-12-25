@@ -109,7 +109,7 @@ pub fn render_realtime_control(editor: &mut TableEditor, cx: &mut Context<TableE
     };
     let status_dot = match status {
         TableRealtimeStatus::Off => with_alpha(t.muted_foreground, 0.4),
-        TableRealtimeStatus::Connecting | TableRealtimeStatus::Stale => tw("amber-400"),
+        TableRealtimeStatus::Connecting | TableRealtimeStatus::Stale => rexa_ui::ink("amber-400"),
         TableRealtimeStatus::Live => tw("emerald-500"),
         TableRealtimeStatus::Error => t.destructive,
     };

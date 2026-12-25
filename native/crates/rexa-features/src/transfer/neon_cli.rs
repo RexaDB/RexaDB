@@ -61,7 +61,7 @@ pub async fn run_neon_cli(cs: &str, args: &[String], json: bool, timeout: Durati
     if json {
         full.extend(["-o".into(), "json".into()]);
     }
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = tokio::process::Command::from(rexa_store::process::command(bin));
     cmd.args(&full).env("CI", "true").stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);

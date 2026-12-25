@@ -139,7 +139,7 @@ impl Render for FeatureLab {
                 )
                 .when(!supported, |d| d.child(lab_ui::note("The sandbox needs a PostgreSQL, MySQL or SQLite connection. The feature buttons below still work.", cx)))
                 .children(self.message.clone().map(|m| match m {
-                    Ok(s) => div().tw_text_xs().text_color(tw("emerald-500")).child(s),
+                    Ok(s) => div().tw_text_xs().text_color(rexa_ui::ink("emerald-500")).child(s),
                     Err(e) => lab_ui::error_box(e, cx),
                 })),
         );

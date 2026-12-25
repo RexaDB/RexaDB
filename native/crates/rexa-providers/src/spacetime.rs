@@ -591,7 +591,7 @@ impl Render for LogViewer {
                 .child(*lv)
         }));
         let live = if self.connected {
-            div().px(px(6.)).rounded(px(6.)).bg(with_alpha(tw("emerald-500"), 0.2)).text_size(px(10.)).text_color(tw("emerald-500")).child("live").into_any_element()
+            div().px(px(6.)).rounded(px(6.)).bg(with_alpha(tw("emerald-500"), 0.2)).text_size(px(10.)).text_color(rexa_ui::ink("emerald-500")).child("live").into_any_element()
         } else {
             Badge::new("disconnected").variant(BadgeVariant::Secondary).into_any_element()
         };
@@ -660,7 +660,7 @@ impl Render for LogViewer {
             .text_size(px(10.))
             .text_color(t.muted_foreground)
             .child(format!("{} lines", filtered.len()))
-            .child(div().when(self.paused, |d| d.text_color(tw("amber-500")).font_weight(FontWeight::MEDIUM)).child(if self.paused { "PAUSED" } else if self.connected { "streaming" } else { "disconnected" }));
+            .child(div().when(self.paused, |d| d.text_color(rexa_ui::ink("amber-500")).font_weight(FontWeight::MEDIUM)).child(if self.paused { "PAUSED" } else if self.connected { "streaming" } else { "disconnected" }));
         div().size_full().flex().flex_col().overflow_hidden().bg(t.background).text_color(t.foreground).child(head).child(body).child(foot)
     }
 }

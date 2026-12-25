@@ -1,7 +1,11 @@
-//! Port of lib/ai/exa-search.ts (keyed Exa API) and lib/ai/exa-mcp.ts (the
-//! keyless free tier through Exa's hosted MCP endpoint) behind the agent's
-//! `web_search` / `fetch_web_content` tools. Only the model-written query /
-//! URLs are sent, exactly as the original does.
+//! Web search for the agent's `web_search` / `fetch_web_content` tools and the
+//! workflow Web Search node. [`search`] and [`fetch`] pick the source:
+//! 1. the user's own Exa key (port of lib/ai/exa-search.ts);
+//! 2. the RexaDB `websearch` Neon function, for signed-in users;
+//! 3. Exa's keyless MCP endpoint (port of lib/ai/exa-mcp.ts), when signed out
+//!    or when the function is unavailable or its daily allowance is used up.
+//!
+//! Only the query / URLs are sent, plus the sign-in token to our own function.
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -10,6 +14,56 @@ use std::time::Duration;
 const EXA_API_BASE: &str = "https://api.exa.ai";
 const EXA_MCP_URL: &str = "https://mcp.exa.ai/mcp";
 const FREE_LIMIT_NOTE: &str = "The free tier allows a limited number of searches per day.";
+
+fn hosted_url() -> &'static str {
+    option_env!("REXA_WEB_SEARCH_URL").unwrap_or("https://br-cool-bread-b5syllp3-websearch.compute.c-7.us-east-2.aws.neon.tech/")
+}
+
+/// Search the web. `free` is set when the user's own key was not used.
+pub async fn search(query: &str, key: Option<&str>, num_results: u64) -> Result<Value> {
+    let q = query.trim();
+    if q.is_empty() {
+        bail!("Search query is required.");
+    }
+    let n = num_results.clamp(1, 10);
+    if let Some(key) = key {
+        return search_exa(q, key, n).await;
+    }
+    let results = match hosted(json!({"query": q, "numResults": n})).await {
+        Some(results) => results,
+        None => search_web_free(q, n).await?,
+    };
+    Ok(json!({"results": results, "free": true}))
+}
+
+/// Read up to five pages.
+pub async fn fetch(urls: &[String], key: Option<&str>) -> Result<Value> {
+    if urls.is_empty() {
+        bail!("At least one URL is required.");
+    }
+    if let Some(key) = key {
+        return Ok(json!({"pages": fetch_exa_contents(urls, key).await?}));
+    }
+    let pages = match hosted(json!({"urls": urls})).await {
+        Some(pages) => pages,
+        None => fetch_web_free(urls).await?,
+    };
+    Ok(json!({"pages": pages, "free": true}))
+}
+
+/// The RexaDB function. `None` means "use the keyless tier instead".
+async fn hosted(body: Value) -> Option<Vec<Value>> {
+    let token = rexa_settings::cloud_auth::function_token().await?;
+    let res = client().post(hosted_url()).bearer_auth(token).json(&body).send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let mut data: Value = res.json().await.ok()?;
+    match data["results"].take() {
+        Value::Array(results) => Some(results),
+        _ => None,
+    }
+}
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default()
@@ -35,7 +89,7 @@ async fn post_exa(path: &str, key: &str, body: Value) -> Result<Value> {
 }
 
 /// `searchExa`.
-pub async fn search_exa(query: &str, key: &str, num_results: u64) -> Result<Value> {
+async fn search_exa(query: &str, key: &str, num_results: u64) -> Result<Value> {
     let data = post_exa(
         "/search",
         key,
@@ -52,7 +106,7 @@ pub async fn search_exa(query: &str, key: &str, num_results: u64) -> Result<Valu
 }
 
 /// `fetchExaContents`.
-pub async fn fetch_exa_contents(urls: &[String], key: &str) -> Result<Value> {
+async fn fetch_exa_contents(urls: &[String], key: &str) -> Result<Value> {
     let data = post_exa("/contents", key, json!({"urls": urls, "text": {"maxCharacters": 6000}})).await?;
     Ok(Value::Array(
         data["results"].as_array().into_iter().flatten().map(|r| json!({"title": r["title"], "url": r["url"], "text": r["text"], "highlights": r["highlights"], "summary": r["summary"]})).collect(),
@@ -127,7 +181,7 @@ pub fn parse_free_search_text(text: &str) -> Vec<Value> {
 }
 
 /// `searchWebFree`.
-pub async fn search_web_free(query: &str, num_results: u64) -> Result<Vec<Value>> {
+async fn search_web_free(query: &str, num_results: u64) -> Result<Vec<Value>> {
     let q = query.trim();
     if q.is_empty() {
         bail!("Search query is required.");
@@ -137,7 +191,7 @@ pub async fn search_web_free(query: &str, num_results: u64) -> Result<Vec<Value>
 }
 
 /// `fetchWebFree`.
-pub async fn fetch_web_free(urls: &[String]) -> Result<Vec<Value>> {
+async fn fetch_web_free(urls: &[String]) -> Result<Vec<Value>> {
     if urls.is_empty() {
         bail!("At least one URL is required.");
     }
