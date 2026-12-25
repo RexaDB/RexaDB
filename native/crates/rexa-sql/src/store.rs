@@ -44,6 +44,10 @@ pub fn record_query_history(
     result: Result<&rexa_drivers::QueryResult, &anyhow::Error>,
     cx: &gpui::AsyncApp,
 ) {
+    // The onboarding preview's connection (negative id) is never saved.
+    if connection_id < 0 {
+        return;
+    }
     let (duration, status, error, rows_count) = match result {
         Ok(result) => (
             if result.elapsed.is_zero() { elapsed } else { result.elapsed },

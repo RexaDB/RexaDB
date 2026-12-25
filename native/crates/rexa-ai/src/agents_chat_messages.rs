@@ -341,9 +341,9 @@ impl AgentsChatMessages {
         }
         for (i, col) in visible.iter().enumerate() {
             let (row_bg, row_fg, badge_bg, badge_fg) = match col.change.as_str() {
-                "added" => (Some(with_alpha(tw("emerald-500"), 0.1)), tw("emerald-200"), with_alpha(tw("emerald-500"), 0.2), tw("emerald-300")),
-                "removed" => (Some(with_alpha(tw("red-500"), 0.1)), tw("red-200"), with_alpha(tw("red-500"), 0.2), tw("red-300")),
-                "modified" => (Some(with_alpha(tw("amber-500"), 0.1)), tw("amber-100"), with_alpha(tw("amber-500"), 0.2), tw("amber-300")),
+                "added" => (Some(with_alpha(tw("emerald-500"), 0.1)), rexa_ui::ink("emerald-200"), with_alpha(tw("emerald-500"), 0.2), rexa_ui::ink("emerald-300")),
+                "removed" => (Some(with_alpha(tw("red-500"), 0.1)), rexa_ui::ink("red-200"), with_alpha(tw("red-500"), 0.2), rexa_ui::ink("red-300")),
+                "modified" => (Some(with_alpha(tw("amber-500"), 0.1)), rexa_ui::ink("amber-100"), with_alpha(tw("amber-500"), 0.2), rexa_ui::ink("amber-300")),
                 _ => (None, with_alpha(t.muted_foreground, 0.8), t.muted, t.muted_foreground),
             };
             let type_label = if col.change == "modified" && col.previous_type.is_some() {

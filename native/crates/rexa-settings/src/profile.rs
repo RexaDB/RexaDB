@@ -307,6 +307,8 @@ impl AuthPage {
             self.local = false;
         } else if self.sign_up {
             self.sign_up = false;
+        } else if crate::startup::should_onboard() {
+            crate::startup::maybe_open_onboarding(cx);
         } else {
             rexa_core::navigate(rexa_core::Route::Connections, cx);
         }
@@ -383,8 +385,9 @@ impl Render for AuthPage {
                 "escape" => this.back(w,cx),
                 _ => {}
             }))
-            .child(div().flex().p_3().flex_shrink_0()
-                .child(link("auth-back",if self.sign_up || self.local || verifying { "Back" } else { "Connections" })
+            // Clear of the window buttons, which sit in the top-left corner.
+            .child(div().flex().px_3().pt(px(40.)).flex_shrink_0()
+                .child(link("auth-back","Back")
                     .icon(IconName::ArrowLeft).on_click(cx.listener(|this,_,w,cx| this.back(w,cx)))))
             .child(div().id("auth-scroll").flex_1().min_h_0().overflow_y_scroll()
                 .child(div().min_h_full().flex().flex_col().items_center().justify_center().px_6().pt_4().pb(px(68.)).child(form)))

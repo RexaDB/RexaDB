@@ -543,7 +543,7 @@ impl Render for MigrationsView {
             inner = inner.child(
                 lab_ui::card(cx)
                     .child(lab_ui::section_title("Last written", cx))
-                    .children(self.last_written.iter().map(|p| div().tw_text_xs().font_family(MONO).text_color(tw("emerald-500")).child(p.display().to_string()))),
+                    .children(self.last_written.iter().map(|p| div().tw_text_xs().font_family(MONO).text_color(rexa_ui::ink("emerald-500")).child(p.display().to_string()))),
             );
         }
         outer.child(inner)

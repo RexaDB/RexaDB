@@ -12,7 +12,7 @@ use crate::ui::{self, Prompt};
 use gpui::{div, prelude::*, px, AnyElement, AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight, SharedString, Window};
 use rexa_core::{Session, StudioEvent, TabSpec};
 use rexa_ui::widgets::{Editor, EditorState, Icon, InputEvent, InputState};
-use rexa_ui::{tw, with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Checkbox, ConfirmOptions, Dialog, DropdownMenu, IconName, MenuItem, OverlayId, Select, SelectOption, Switch, TextInput, Toast, Tw, MONO};
+use rexa_ui::{with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Checkbox, ConfirmOptions, Dialog, DropdownMenu, IconName, MenuItem, OverlayId, Select, SelectOption, Switch, TextInput, Toast, Tw, MONO};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -1395,7 +1395,7 @@ impl EdgeFunctionView {
                     .items_start()
                     .justify_between()
                     .gap_4()
-                    .child(div().flex().flex_wrap().gap_10().child(stat(t.muted_foreground, "Total invocations", total.to_string())).child(stat(tw("red-400"), "5xx rate", pct(c5))).child(stat(tw("amber-400"), "4xx rate", pct(c4))))
+                    .child(div().flex().flex_wrap().gap_10().child(stat(t.muted_foreground, "Total invocations", total.to_string())).child(stat(rexa_ui::ink("red-400"), "5xx rate", pct(c5))).child(stat(rexa_ui::ink("amber-400"), "4xx rate", pct(c4))))
                     .child(div().flex().items_center().gap_2().child(seg).children(dash.map(|url| Button::new("ov-dash").outline().size(ButtonSize::IconSm).icon(IconName::ExternalLink).on_click(move |_, _, cx| cx.open_url(&url))))),
             )
             .child(div().mt_6().h(px(220.)).child(chart))
@@ -1457,7 +1457,7 @@ impl EdgeFunctionView {
                 }))
                 .child(Icon::new(IconName::File).size(px(14.)).text_color(t.muted_foreground))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(f.name.rsplit('/').next().unwrap_or(&f.name).to_string()))
-                .when(dirty, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(tw("amber-400"))))
+                .when(dirty, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(rexa_ui::ink("amber-400"))))
         });
         let main: AnyElement = if self.code_loading && files.is_empty() {
             div().size_full().flex().items_center().justify_center().tw_text_sm().text_color(t.muted_foreground).child("Loading source…").into_any_element()

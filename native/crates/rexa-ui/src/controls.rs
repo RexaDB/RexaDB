@@ -144,7 +144,7 @@ impl RenderOnce for Checkbox {
             .size_4()
             .tw_rounded_lg()
             .border_1()
-            .border_color(t.primary)
+            .border_color(if checked || t.dark { t.primary } else { t.muted_foreground })
             .when(checked, |d| {
                 d.bg(t.primary)
                     .text_color(t.var_or("--primary-foreground", gpui::white()))
@@ -174,7 +174,7 @@ pub fn square_check(checked: bool, cx: &App) -> impl IntoElement {
         .size_4()
         .rounded(px(3.))
         .border_1()
-        .border_color(if checked { t.primary } else { t.border })
+        .border_color(if checked { t.primary } else if t.dark { t.border } else { t.input })
         .when(checked, |d| {
             d.bg(t.primary)
                 .text_color(t.var_or("--primary-foreground", gpui::white()))
@@ -286,7 +286,7 @@ impl RenderOnce for TextArea {
             .border_color(if self.invalid {
                 if t.dark { with_alpha(t.destructive, 0.5) } else { t.destructive }
             } else if focused {
-                t.border
+                if t.dark { t.border } else { t.ring }
             } else {
                 t.input
             })
@@ -303,7 +303,7 @@ fn field_bg(t: &crate::Tokens, disabled: bool) -> gpui::Hsla {
     } else if t.dark {
         with_alpha(t.input, 0.3)
     } else {
-        gpui::transparent_black()
+        t.background
     }
 }
 
@@ -479,7 +479,7 @@ impl RenderOnce for InputGroup {
             .min_w_0()
             .tw_rounded_lg()
             .border_1()
-            .border_color(if self.invalid { t.destructive } else if focused { t.border } else { t.input })
+            .border_color(if self.invalid { t.destructive } else if focused { if t.dark { t.border } else { t.ring } } else { t.input })
             .bg(field_bg(&t, self.disabled))
             .tw_text_sm()
             .when(self.disabled, |d| d.opacity(0.5))

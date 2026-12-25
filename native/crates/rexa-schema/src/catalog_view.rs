@@ -13,7 +13,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, AppContext, Context, Entity, Fo
 use rexa_core::{runtime, studio_bus, Session, StudioEvent, TabSpec};
 use rexa_drivers::{ColumnDetail, Kind, TableRef};
 use rexa_ui::widgets::{Icon, InputEvent, InputState};
-use rexa_ui::{tw, with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Dialog, DropdownMenu, IconName, MenuItem, Side, Spinner, TextArea, TextInput, Toast, Tooltip, Tw, MONO};
+use rexa_ui::{with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Dialog, DropdownMenu, IconName, MenuItem, Side, Spinner, TextArea, TextInput, Toast, Tooltip, Tw, MONO};
 use gpui_component::input::TextareaState;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -647,7 +647,7 @@ impl Render for DataCatalogView {
                                             .items_center()
                                             .gap(px(6.))
                                             .min_w_0()
-                                            .child(if c.is_primary { Icon::new(IconName::KeyRound).size(px(14.)).text_color(tw("amber-400")) } else { Icon::new(IconName::Hash).size(px(14.)).text_color(with_alpha(t.muted_foreground, 0.5)) })
+                                            .child(if c.is_primary { Icon::new(IconName::KeyRound).size(px(14.)).text_color(rexa_ui::ink("amber-400")) } else { Icon::new(IconName::Hash).size(px(14.)).text_color(with_alpha(t.muted_foreground, 0.5)) })
                                             .child(div().truncate().tw_text_xs().font_weight(FontWeight::MEDIUM).child(c.column.clone()))
                                             .when(c.is_foreign_key, |d| d.child(Tooltip::new("Foreign key").side(Side::Top).child(Icon::new(IconName::Link).size_3().text_color(with_alpha(t.muted_foreground, 0.6))))),
                                     )

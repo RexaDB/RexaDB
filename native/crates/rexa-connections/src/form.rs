@@ -1783,7 +1783,7 @@ impl ConnectionForm {
                             )),
                     )
                     .child(div().grid().grid_cols(2).gap_2().child(FieldInput::new(&r.alias)).child(FieldInput::new(&r.namespace)))
-                    .children(err.map(|e| div().tw_text_xs().text_color(rexa_ui::tw("red-400")).child(e))),
+                    .children(err.map(|e| div().tw_text_xs().text_color(rexa_ui::ink("red-400")).child(e))),
             );
         }
         let err = self.federated_error(cx);

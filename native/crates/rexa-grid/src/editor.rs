@@ -166,7 +166,7 @@ impl TableEditor {
     fn footer_button(id: &'static str, kbd: AnyElement, label: &'static str, amber: bool, cx: &mut Context<Self>, f: fn(&mut TableEditor, &mut Window, &mut Context<TableEditor>)) -> impl IntoElement {
         let t = cx.tokens().clone();
         let fg = if amber { tw("amber-500") } else { rexa_ui::with_alpha(t.foreground, 0.8) };
-        let hover = if amber { tw("amber-400") } else { t.foreground };
+        let hover = if amber { rexa_ui::ink("amber-400") } else { t.foreground };
         div()
             .id(id)
             .flex()

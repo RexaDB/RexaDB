@@ -15,7 +15,7 @@ use gpui::{div, img, prelude::*, px, AnyElement, AnyView, App, AppContext, Conte
 use rexa_core::{Session, TabSpec};
 use rexa_drivers::Driver;
 use rexa_ui::widgets::{Icon, InputEvent, InputState};
-use rexa_ui::{tw, with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, ConfirmOptions, Dialog, DropdownMenu, IconName, Menu, MenuItem, OverlayId, Select, SelectOption, Switch, TextInput, Toast, Tw};
+use rexa_ui::{with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, ConfirmOptions, Dialog, DropdownMenu, IconName, Menu, MenuItem, OverlayId, Select, SelectOption, Switch, TextInput, Toast, Tw};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -1316,7 +1316,7 @@ impl StorageBucketView {
                             .tw_rounded_md()
                             .text_color(t.muted_foreground)
                             .when(!open, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-                            .hover(|d| d.bg(rexa_ui::white(0.1)).text_color(t.foreground))
+                            .hover(|d| d.bg(rexa_ui::veil(0.1)).text_color(t.foreground))
                             .child(Icon::new(IconName::Ellipsis).size(px(14.)))
                     })
                     .menu(move |m, _, _| build(m.w(208.))),
@@ -1485,7 +1485,7 @@ impl Render for StorageBucketView {
                 .text_size(px(10.))
                 .line_height(px(15.))
                 .font_weight(FontWeight::MEDIUM)
-                .when(amber, |d| d.border_color(with_alpha(tw("amber-400"), 0.4)).bg(with_alpha(tw("amber-400"), 0.1)).text_color(tw("amber-300")))
+                .when(amber, |d| d.border_color(with_alpha(rexa_ui::ink("amber-400"), 0.4)).bg(with_alpha(rexa_ui::ink("amber-400"), 0.1)).text_color(rexa_ui::ink("amber-300")))
                 .when(!amber, |d| d.border_color(t.border).text_color(t.muted_foreground))
                 .child(rexa_ui::tracked_text::tracked(label, 0.025))
         };
@@ -1584,7 +1584,7 @@ impl Render for StorageBucketView {
                     let target = full.clone();
                     row(format!("p:{full}"), active)
                         .on_click(cx.listener(move |this, _, _, cx| this.navigate_to(target.clone(), cx)))
-                        .child(Icon::new(IconName::Folder).size(px(16.)).text_color(if active { tw("amber-400") } else { t.muted_foreground }))
+                        .child(Icon::new(IconName::Folder).size(px(16.)).text_color(if active { rexa_ui::ink("amber-400") } else { t.muted_foreground }))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(name.clone()))
                         .child(menu)
                         .into_any_element()
@@ -2490,7 +2490,7 @@ pub(crate) fn sidebar_row(id: impl Into<gpui::ElementId>, icon: AnyElement, labe
         .tw_text_sm()
         .text_color(t.muted_foreground)
         .cursor_pointer()
-        .hover(move |s| s.bg(rexa_ui::white(0.05)).text_color(t.foreground))
+        .hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(t.foreground))
         .child(icon)
         .child(div().min_w_0().truncate().child(label))
         .children(trailing)
@@ -2527,7 +2527,7 @@ pub(crate) fn sidebar_icon_button(id: &'static str, icon: AnyElement, cx: &App, 
         .rounded(px(6.))
         .text_color(t.muted_foreground)
         .cursor_pointer()
-        .hover(move |s| s.bg(rexa_ui::white(0.1)).text_color(t.foreground))
+        .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(t.foreground))
         .on_click(on)
         .child(icon)
         .into_any_element()

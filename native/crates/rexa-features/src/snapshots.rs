@@ -1435,7 +1435,7 @@ impl Snapshots {
                         .when(added > 0, |el| {
                             el.child(
                                 div()
-                                    .text_color(rexa_ui::tw("emerald-500"))
+                                    .text_color(rexa_ui::ink("emerald-500"))
                                     .tw_text_xs()
                                     .child(format!("+{added}")),
                             )
@@ -1451,7 +1451,7 @@ impl Snapshots {
                         .when(modified > 0, |el| {
                             el.child(
                                 div()
-                                    .text_color(rexa_ui::tw("amber-500"))
+                                    .text_color(rexa_ui::ink("amber-500"))
                                     .tw_text_xs()
                                     .child(format!("~{modified}")),
                             )

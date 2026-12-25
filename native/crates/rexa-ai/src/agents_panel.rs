@@ -19,7 +19,7 @@ use gpui::{div, prelude::*, px, AnimationExt, AnyElement, AppContext, Context, E
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::Icon;
 use rexa_core::Session;
-use rexa_ui::{tw, white, with_alpha, ActiveTokens, AlertDialog, AlertDialogSize, Button, Command, CommandGroup, CommandItem, IconName, Kbd, Tw};
+use rexa_ui::{tw, with_alpha, ActiveTokens, AlertDialog, AlertDialogSize, Button, Command, CommandGroup, CommandItem, IconName, Kbd, Tw};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -126,7 +126,7 @@ impl AgentsPanel {
         let renaming = self.renaming.as_ref().filter(|(id, _)| *id == thread.id).map(|(_, s)| s.clone());
 
         let status: AnyElement = if streaming {
-            div().flex().items_center().gap(px(6.)).text_color(tw("sky-400")).child(Self::dotm(tw("sky-500"))).child(format_working_duration(started, now_ms())).into_any_element()
+            div().flex().items_center().gap(px(6.)).text_color(rexa_ui::ink("sky-400")).child(Self::dotm(tw("sky-500"))).child(format_working_duration(started, now_ms())).into_any_element()
         } else {
             let (id1, id2) = (thread.id.clone(), thread.id.clone());
             let th = thread.clone();
@@ -157,7 +157,7 @@ impl AgentsPanel {
                                 .tw_rounded_md()
                                 .text_color(with_alpha(t.muted_foreground, 0.6))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(white(0.1)).text_color(fg))
+                                .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(fg))
                                 .child(Icon::new(IconName::Pencil).size(px(12.)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -173,9 +173,9 @@ impl AgentsPanel {
                                 .items_center()
                                 .justify_center()
                                 .tw_rounded_md()
-                                .text_color(with_alpha(tw("red-400"), 0.8))
+                                .text_color(with_alpha(rexa_ui::ink("red-400"), 0.8))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(with_alpha(tw("red-500"), 0.1)).text_color(tw("red-400")))
+                                .hover(|s| s.bg(with_alpha(tw("red-500"), 0.1)).text_color(rexa_ui::ink("red-400")))
                                 .child(Icon::new(IconName::Trash).size(px(12.)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -193,7 +193,7 @@ impl AgentsPanel {
                 .flex_1()
                 .rounded(px(2.))
                 .border_1()
-                .border_color(white(0.1))
+                .border_color(rexa_ui::veil(0.1))
                 .bg(gpui::hsla(0., 0., 0., 0.2))
                 .px_1()
                 .tw_text_sm()
@@ -228,8 +228,8 @@ impl AgentsPanel {
                     .overflow_hidden()
                     .tw_rounded_md()
                     .border_1()
-                    .when(active, |d| d.bg(white(0.08)).border_color(white(0.06)).text_color(t.foreground))
-                    .when(!active, move |d| d.border_color(gpui::transparent_black()).text_color(muted).hover(move |s| s.bg(white(0.05)).border_color(white(0.04)).text_color(fg)))
+                    .when(active, |d| d.bg(rexa_ui::veil(0.08)).border_color(rexa_ui::veil(0.06)).text_color(t.foreground))
+                    .when(!active, move |d| d.border_color(gpui::transparent_black()).text_color(muted).hover(move |s| s.bg(rexa_ui::veil(0.05)).border_color(rexa_ui::veil(0.04)).text_color(fg)))
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                         if this.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
                             return;
@@ -274,7 +274,7 @@ impl AgentsPanel {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(div().mb_3().flex().size_10().items_center().justify_center().rounded_full().bg(white(0.04)).border_1().border_color(white(0.06)).child(Icon::new(IconName::FileText).size(px(20.)).text_color(with_alpha(t.muted_foreground, 0.3))))
+                    .child(div().mb_3().flex().size_10().items_center().justify_center().rounded_full().bg(rexa_ui::veil(0.04)).border_1().border_color(rexa_ui::veil(0.06)).child(Icon::new(IconName::FileText).size(px(20.)).text_color(with_alpha(t.muted_foreground, 0.3))))
                     .child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child("No threads yet"))
                     .child(div().mt_1().text_center().text_size(px(11.)).line_height(px(17.875)).text_color(with_alpha(t.muted_foreground, 0.5)).child("Start a new thread to chat with the agent about this database.")),
             );
@@ -304,14 +304,14 @@ impl AgentsPanel {
                             .tw_rounded_md()
                             .text_color(with_alpha(t.muted_foreground, 0.5))
                             .cursor_pointer()
-                            .hover(move |s| s.text_color(muted).bg(white(0.05)))
+                            .hover(move |s| s.text_color(muted).bg(rexa_ui::veil(0.05)))
                             .child(Icon::new(IconName::Plus).size(px(14.)))
                             .on_click(cx.listener(|this, _, _, cx| this.harness.update(cx, |h, cx| h.create_thread(cx)))),
                     ),
             )
             .child(list)
             .child(
-                div().flex_shrink_0().px_2().py_2().border_t_1().border_color(white(0.06)).child(
+                div().flex_shrink_0().px_2().py_2().border_t_1().border_color(rexa_ui::veil(0.06)).child(
                     div()
                         .id("agents-new-chat")
                         .flex()
@@ -326,9 +326,9 @@ impl AgentsPanel {
                         .text_color(t.muted_foreground)
                         .border_1()
                         .border_dashed()
-                        .border_color(white(0.1))
+                        .border_color(rexa_ui::veil(0.1))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(white(0.05)).text_color(fg).border_color(white(0.15)))
+                        .hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(fg).border_color(rexa_ui::veil(0.15)))
                         .child(Icon::new(IconName::Plus).size(px(14.)))
                         .child("New Chat")
                         .on_click(cx.listener(|this, _, _, cx| {

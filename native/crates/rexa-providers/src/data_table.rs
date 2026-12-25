@@ -268,8 +268,8 @@ impl RenderOnce for DataTable {
         let band = t.var_or("--table-band", t.muted);
         let card = t.var_or("--table-row", t.background);
         let hover = t.var_or("--table-row-hover", t.muted);
-        let rim = if t.dark { white(0.1) } else { gpui::hsla(0., 0., 0., 0.1) };
-        let card_border = if t.dark { white(0.07) } else { gpui::hsla(0., 0., 0., 0.1) };
+        let rim = if t.dark { white(0.1) } else { t.border };
+        let card_border = if t.dark { white(0.07) } else { t.border };
         let row_border = with_alpha(t.border, 0.6);
         let rh = self.row_height;
 

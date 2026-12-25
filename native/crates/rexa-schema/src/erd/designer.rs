@@ -20,7 +20,7 @@ use crate::sheet::StudioSheet;
 use gpui::{div, prelude::*, px, svg, AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, SharedString, Window};
 use rexa_core::{runtime, Registry, Session, TabSpec};
 use rexa_ui::widgets::{Icon, InputState};
-use rexa_ui::{white, with_alpha, ActiveTokens, Align, Button, ButtonSize, Checkbox, Dialog, DropdownMenu, IconName, Label, MenuItem, Select, SelectOption, Side, TextInput, Toast, Tw, MONO};
+use rexa_ui::{with_alpha, ActiveTokens, Align, Button, ButtonSize, Checkbox, Dialog, DropdownMenu, IconName, Label, MenuItem, Select, SelectOption, Side, TextInput, Toast, Tw, MONO};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1110,7 +1110,7 @@ impl ErdDesignerView {
     fn render_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         // ROW: flex h-8 items-center gap-2 rounded-lg px-1 text-sm text-muted-foreground hover:bg-white/5 hover:text-foreground
-        let row = move |id: SharedString| div().id(id).flex().h_8().w_full().items_center().gap_2().tw_rounded_lg().px_1().tw_text_sm().text_color(t.muted_foreground).cursor_pointer().hover(move |s| s.bg(white(0.05)).text_color(t.foreground));
+        let row = move |id: SharedString| div().id(id).flex().h_8().w_full().items_center().gap_2().tw_rounded_lg().px_1().tw_text_sm().text_color(t.muted_foreground).cursor_pointer().hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(t.foreground));
         let mut list = div()
             .flex()
             .flex_col()
@@ -1128,7 +1128,7 @@ impl ErdDesignerView {
             list = list.child(
                 row(SharedString::from(format!("erd-p-{}", p.id)))
                     .group(group.clone())
-                    .when(open, |d| d.bg(white(0.05)).text_color(t.foreground))
+                    .when(open, |d| d.bg(rexa_ui::veil(0.05)).text_color(t.foreground))
                     .child(
                         div()
                             .id(SharedString::from(format!("erd-po-{}", p.id)))
@@ -1155,7 +1155,7 @@ impl ErdDesignerView {
                                     .rounded(px(6.))
                                     .text_color(t.muted_foreground)
                                     .when(!open, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-                                    .hover(move |s| s.bg(white(0.1)).text_color(t.foreground))
+                                    .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(t.foreground))
                                     .child(Icon::new(IconName::Ellipsis).size(px(14.))),
                             )
                             .menu(move |m, _, cx| {

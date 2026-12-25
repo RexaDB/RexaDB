@@ -5,7 +5,7 @@
 use crate::icons::{self, Ico};
 use crate::studio::Studio;
 use gpui::{div, prelude::*, px, AnyElement, Context, Hsla, SharedString};
-use rexa_ui::{tw, white, ActiveTokens, Tw};
+use rexa_ui::{tw, ActiveTokens, Tw};
 
 impl Studio {
     /// itemClass: min-h-6 gap-1.5 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-white/8
@@ -25,7 +25,7 @@ impl Studio {
             .tw_text_11()
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(t.muted_foreground)
-            .hover(move |s| s.bg(white(0.08)).text_color(t.foreground))
+            .hover(move |s| s.bg(rexa_ui::veil(0.08)).text_color(t.foreground))
     }
 
     fn status_sep(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -113,7 +113,7 @@ impl Studio {
             .child(
                 self.status_item("ask-ai", cx)
                     .cursor_pointer()
-                    .when(ai_open, |d| d.bg(white(0.08)).text_color(t.foreground))
+                    .when(ai_open, |d| d.bg(rexa_ui::veil(0.08)).text_color(t.foreground))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_ai(cx)))
                     .child(Self::status_icon("ask-ai", icons::lucide("sparkles"), if ai_open { t.foreground } else { fg }, t.foreground))
                     .child("Ask AI"),
@@ -132,7 +132,7 @@ impl Studio {
             .child(
                 self.status_item("threads", cx)
                     .cursor_pointer()
-                    .when(threads_open, |d| d.bg(white(0.08)).text_color(t.foreground))
+                    .when(threads_open, |d| d.bg(rexa_ui::veil(0.08)).text_color(t.foreground))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.threads_open = !this.threads_open;
                         cx.notify();
@@ -150,6 +150,7 @@ impl Studio {
             .min_h_8()
             .px_3()
             .py_1()
+            .rounded_l(self.corner())
             .bg(t.sidebar)
             .child(left)
             .child(right)

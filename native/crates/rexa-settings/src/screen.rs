@@ -45,7 +45,7 @@ impl Render for SettingsScreen {
                     .id("settings-overlay")
                     .absolute()
                     .inset_0()
-                    .bg(gpui::hsla(0., 0., 0., 0.4))
+                    .bg(gpui::hsla(0., 0., 0., if t.dark { 0.4 } else { 0.18 }))
                     .flex()
                     .items_center()
                     .justify_center()

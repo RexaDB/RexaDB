@@ -173,6 +173,42 @@ pub fn studio_dark_theme(t: &Tokens) -> ThemeDefinition {
     ThemeDefinition { base: Base::VsDark, inherit: true, rules: Vec::new(), colors }
 }
 
+/// The editor in the app's light theme: `vs` shapes with the light palette's
+/// syntax colors instead of Monaco's pure blue and red.
+pub fn studio_light_theme(t: &Tokens) -> ThemeDefinition {
+    let get = |k: &str, fallback: &str| t.var(k).map(to_hex).unwrap_or_else(|| fallback.to_string());
+    let syntax = |scope: &str, k: &str, fallback: &str| rule(scope, get(k, fallback).trim_start_matches('#'));
+    let colors = [
+        ("editor.background", get("--studio-bg", "#ffffff")),
+        ("editor.foreground", get("--studio-cell-text", "#1f232b")),
+        ("editor.lineHighlightBackground", get("--studio-row-hover", "#f5f7fa")),
+        ("editorGutter.background", get("--studio-bg", "#ffffff")),
+        ("editor.selectionBackground", "#c9dbfc".to_string()),
+        ("editor.inactiveSelectionBackground", get("--studio-selection", "#dfe9fd")),
+        ("editor.selectionHighlightBackground", get("--studio-selection", "#dfe9fd")),
+        ("editorCursor.foreground", get("--primary", "#2563eb")),
+        ("editorLineNumber.foreground", "#a3a9b5".to_string()),
+        ("editorLineNumber.activeForeground", get("--studio-cell-text", "#1f232b")),
+    ];
+    ThemeDefinition {
+        base: Base::Vs,
+        inherit: true,
+        rules: vec![
+            syntax("comment", "--syntax-comment", "#737b8a"),
+            syntax("keyword", "--syntax-keyword", "#1d4ed8"),
+            syntax("number", "--syntax-number", "#b45309"),
+            syntax("string", "--syntax-string", "#0f7a4d"),
+            syntax("string.sql", "--syntax-string", "#0f7a4d"),
+            syntax("type", "--syntax-type", "#0e7490"),
+            syntax("predefined.sql", "--syntax-function", "#a21caf"),
+            syntax("delimiter", "--muted-foreground", "#626977"),
+            // Also covers JOIN, AND, LIKE…
+            syntax("operator.sql", "--syntax-keyword", "#1d4ed8"),
+        ],
+        colors: colors.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+    }
+}
+
 /// An app theme as `lib/studio/app-themes.ts` stores it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct AppThemeDef {
@@ -390,7 +426,8 @@ impl EditorSettings {
             "studio-dark" => studio_dark_theme(tokens),
             "vs-dark" => ThemeDefinition { base: Base::VsDark, inherit: true, rules: vec![], colors: HashMap::new() },
             "hc-black" => ThemeDefinition { base: Base::HcBlack, inherit: true, rules: vec![], colors: HashMap::new() },
-            // "light" / "vs" / unknown ids: Monaco falls back to `vs`.
+            "light" => studio_light_theme(tokens),
+            // "vs" / unknown ids: Monaco falls back to `vs`.
             _ => ThemeDefinition { base: Base::Vs, inherit: true, rules: vec![], colors: HashMap::new() },
         }
     }

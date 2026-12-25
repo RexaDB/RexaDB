@@ -125,7 +125,7 @@ pub fn plan_node_card(node: &Value, depth: usize, path: String, toggled: &HashSe
         }
         for k in ["Index Cond", "Hash Cond", "Merge Cond"] {
             if let Some(v) = s(node, k) {
-                details = details.child(detail(k, v, with_alpha(tw("blue-400"), 0.8)));
+                details = details.child(detail(k, v, with_alpha(rexa_ui::ink("blue-400"), 0.8)));
             }
         }
         if let Some(m) = s(node, "Sort Method") {

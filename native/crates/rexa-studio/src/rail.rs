@@ -90,7 +90,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens().clone();
-        let neutral300 = tw("neutral-300");
+        let lit = if t.dark { tw("neutral-300") } else { t.primary };
         // `[&_svg]` follows the button's currentColor: the icon brightens with the hover
         // text color, so it is styled through a group hover (GPUI svgs don't inherit color).
         let group = SharedString::from(format!("{key}-grp"));
@@ -114,16 +114,18 @@ impl Studio {
                     .rounded(px(10.))
                     .border_1()
                     .map(|d| {
-                        if active {
-                            d.border_color(with_alpha(tw("neutral-500"), 0.2)).bg(with_alpha(tw("neutral-500"), 0.1)).text_color(neutral300)
+                        if active && !t.dark {
+                            d.border_color(t.border).bg(t.background).shadow(rexa_ui::popup::shadow_xs())
+                        } else if active {
+                            d.border_color(with_alpha(tw("neutral-500"), 0.2)).bg(with_alpha(tw("neutral-500"), 0.1)).text_color(lit)
                         } else {
                             d.border_color(gpui::transparent_black())
                                 .text_color(t.muted_foreground)
-                                .hover(move |s| s.border_color(with_alpha(t.border, 0.7)).bg(with_alpha(t.muted, 0.2)).text_color(t.foreground))
+                                .hover(move |s| s.border_color(with_alpha(t.border, 0.7)).bg(if t.dark { with_alpha(t.muted, 0.2) } else { rexa_ui::veil(0.07) }).text_color(t.foreground))
                         }
                     })
                     .child(
-                        icon.el(20., if active { neutral300 } else { t.muted_foreground })
+                        icon.el(20., if active { lit } else { t.muted_foreground })
                             .when(!active, |i| i.group_hover(group, move |s| s.text_color(t.foreground))),
                     ),
             );
@@ -182,7 +184,7 @@ impl Studio {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .hover(move |s| s.border_color(with_alpha(t.border, 0.7)).bg(with_alpha(t.muted, 0.2)))
+                    .hover(move |s| s.border_color(with_alpha(t.border, 0.7)).bg(if t.dark { with_alpha(t.muted, 0.2) } else { rexa_ui::veil(0.07) }))
                     .child(rexa_ui::NavUser::new("rail-nav-user", user.0, user.1, user.2).side(rexa_ui::Side::Right).render(cx)),
             );
         div()
@@ -192,6 +194,7 @@ impl Studio {
             .w_12()
             .flex_shrink_0()
             .overflow_hidden()
+            .rounded_l(self.corner())
             .bg(t.sidebar)
             .child(div().flex().flex_col().flex_1().min_h_0().pt_10().pb(px(6.)).pl_2().pr_1().overflow_hidden().child(top).child(bottom))
             .into_any_element()

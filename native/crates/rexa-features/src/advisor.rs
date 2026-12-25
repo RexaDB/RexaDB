@@ -95,9 +95,9 @@ fn count(results: &[AdvisorResult], severity: Severity, category: &str) -> usize
 
 fn category_badge_color(category: &str) -> Hsla {
     match category {
-        "security" => tw("orange-400"),
-        "performance" => tw("blue-400"),
-        _ => tw("purple-400"),
+        "security" => rexa_ui::ink("orange-400"),
+        "performance" => rexa_ui::ink("blue-400"),
+        _ => rexa_ui::ink("purple-400"),
     }
 }
 

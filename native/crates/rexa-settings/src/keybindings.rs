@@ -622,7 +622,7 @@ impl KeybindingsPanel {
         };
         Some(
             Tooltip::new(format!("{desc} The most recent matching binding wins when both conditions can apply."))
-                .child(div().size_5().flex().items_center().justify_center().rounded(px(6.)).text_color(tw("amber-500")).child(Icon::new(IconName::TriangleAlert).size(px(14.))))
+                .child(div().size_5().flex().items_center().justify_center().rounded(px(6.)).text_color(rexa_ui::ink("amber-500")).child(Icon::new(IconName::TriangleAlert).size(px(14.))))
                 .into_any_element(),
         )
     }

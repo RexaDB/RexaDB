@@ -66,7 +66,7 @@ pub use display::{
 pub use toast::{Toast, ToastKind};
 pub use tooltip::Tooltip;
 pub use separator::Separator;
-pub use theme::{parse_color, tw, white, with_alpha, ActiveTokens, Tokens, MONO, SANS};
+pub use theme::{ink, parse_color, tw, veil, white, with_alpha, ActiveTokens, Tokens, MONO, SANS};
 pub use tracked_text::{tight, TrackedText};
 pub use tw::Tw;
 pub use user_avatar_dropdown::UserAvatarDropdown;

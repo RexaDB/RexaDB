@@ -128,6 +128,7 @@ pub fn default_query(db_type: &str) -> &'static str {
     match db_type {
         "mongodb" => "db.collection.find({}).limit(100)",
         "redis" => "PING",
+        "sqlite" => "SELECT * FROM sqlite_master LIMIT 10;",
         "clickhouse" => "SELECT * FROM system.tables LIMIT 10;",
         "mssql" => "SELECT TOP 10 * FROM information_schema.tables;",
         "oracle" => "SELECT * FROM all_tables ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY;",

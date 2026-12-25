@@ -176,7 +176,7 @@ impl Studio {
                             .tw_rounded_md()
                             .px(px(6.))
                             .py(px(6.))
-                            .hover(|s| s.bg(rexa_ui::white(0.05)))
+                            .hover(|s| s.bg(rexa_ui::veil(0.05)))
                             .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(rexa_ui::parse_color(&c).unwrap_or_default()))
                             .child(div().flex_1().min_w_0().tw_text_sm().overflow_hidden().text_ellipsis().child(name.clone()))
                             .child(
@@ -188,7 +188,7 @@ impl Studio {
                                     .justify_center()
                                     .tw_rounded_md()
                                     .text_color(t.muted_foreground)
-                                    .hover(move |s| s.bg(rexa_ui::white(0.1)).text_color(t.destructive))
+                                    .hover(move |s| s.bg(rexa_ui::veil(0.1)).text_color(t.destructive))
                                     .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&n, cx)))
                                     .child(crate::icons::lucide("x").el(14., t.muted_foreground)),
                             ),

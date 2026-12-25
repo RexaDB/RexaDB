@@ -49,6 +49,11 @@ pub fn init(cx: &mut App) {
             let id = *id;
             Some(cx.new(|cx| studio::Studio::new(id, window, cx)).into())
         }
+        // Onboarding shows the real studio, open on a table of the SQLite file at <path>.
+        Route::ConnectionScreen(s) => {
+            let path = s.strip_prefix("studio-preview:")?.to_string();
+            Some(cx.new(|cx| studio::Studio::preview(path, window, cx)).into())
+        }
         _ => None,
     });
 }
