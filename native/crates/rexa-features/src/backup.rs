@@ -91,7 +91,7 @@ pub async fn run_db_backup(kind: Kind, cs: &str, o: &BackupOptions) -> anyhow::R
             if let Some(c) = o.compress.filter(|c| *c > 0) {
                 args.push(format!("--compress={c}"));
             }
-            let mut cmd = tokio::process::Command::new(bin);
+            let mut cmd = tokio::process::Command::from(rexa_store::process::command(bin));
             cmd.args(&args);
             if !p.password.is_empty() {
                 cmd.env("PGPASSWORD", &p.password);
@@ -111,7 +111,7 @@ pub async fn run_db_backup(kind: Kind, cs: &str, o: &BackupOptions) -> anyhow::R
             if o.schema_only {
                 args.insert(0, "--no-data".into());
             }
-            let mut cmd = tokio::process::Command::new("mysqldump");
+            let mut cmd = tokio::process::Command::from(rexa_store::process::command("mysqldump"));
             cmd.args(&args);
             if !p.password.is_empty() {
                 cmd.env("MYSQL_PWD", &p.password);

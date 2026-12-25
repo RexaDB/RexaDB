@@ -36,7 +36,7 @@ pub(crate) struct Bridge {
 
 impl Bridge {
     async fn spawn(label: &'static str, program: PathBuf, args: Vec<String>) -> Result<Arc<Bridge>> {
-        let mut child = Command::new(&program)
+        let mut child = Command::from(rexa_store::process::command(&program))
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

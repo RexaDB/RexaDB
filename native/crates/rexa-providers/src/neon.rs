@@ -187,7 +187,7 @@ pub async fn list_objects(p: &NeonPointer, bucket: &str) -> Result<Vec<String>> 
     }
     let bin = locate_neon_cli().context("neon CLI not installed")?;
     let args: Vec<String> = ["buckets", "object", "list", bucket, "--recursive", "--profile", &p.profile, "--project-id", &p.project_id, "--branch", &p.branch_id, "-o", "json"].iter().map(|s| s.to_string()).collect();
-    let out = tokio::task::spawn_blocking(move || std::process::Command::new(bin).args(&args).env("CI", "true").stdin(std::process::Stdio::null()).output()).await??;
+    let out = tokio::task::spawn_blocking(move || rexa_store::process::command(bin).args(&args).env("CI", "true").stdin(std::process::Stdio::null()).output()).await??;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let last = stderr.trim().lines().last().unwrap_or("").to_string();

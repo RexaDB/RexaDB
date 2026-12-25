@@ -326,7 +326,7 @@ impl Studio {
             .text_color(t.foreground)
             .font_family(if self.settings.tui_mode { rexa_ui::MONO } else { rexa_ui::SANS })
             .child(row)
-            .child(self.render_title_bar(cx));
+            .child(self.render_title_bar(window, cx));
         if self.status_bar_open {
             root = root.child(self.render_status_bar(cx));
         }

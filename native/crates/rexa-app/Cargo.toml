@@ -36,6 +36,9 @@ rexa-ai = { path = "../rexa-ai" }
 rexa-features = { path = "../rexa-features" }
 rexa-providers = { path = "../rexa-providers" }
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8"
 # Only for metal_renderer::prepare_renderer (vendored patch, see its REXA_PATCHES.md).

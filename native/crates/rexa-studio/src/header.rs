@@ -7,7 +7,8 @@ use crate::icons::{self, Ico};
 use crate::keybindings;
 use crate::menu::{Compact, MenuEntry};
 use crate::studio::Studio;
-use gpui::{div, PathBuilder, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use gpui::{div, PathBuilder, prelude::*, px, AnyElement, Context, MouseButton, SharedString, Window};
+use rexa_ui::window_chrome::{window_controls, DragRegion, LEADING_INSET};
 use rexa_ui::{with_alpha, ActiveTokens, Tw};
 
 /// Codicon paths (16×16) used by the layout toggles.
@@ -151,7 +152,7 @@ impl Studio {
             .child(codicon(vec![path], 14., t.muted_foreground))
     }
 
-    pub fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_title_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let kb = self.keybindings.clone();
         let shortcut = |kind: &str| keybindings::combo_for(&kb, kind).map(keybindings::format_shortcut);
@@ -315,17 +316,12 @@ impl Studio {
             .flex()
             .items_center()
             .gap_2()
-            .pl(px(72.))
+            .pl(px(LEADING_INSET))
             .pr_2()
-            .on_mouse_down(MouseButton::Left, |e, window, _| {
-                if e.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
+            .window_drag_region()
             .child(center)
             .child(right)
+            .children(window_controls(window, cx))
             .into_any_element()
     }
 

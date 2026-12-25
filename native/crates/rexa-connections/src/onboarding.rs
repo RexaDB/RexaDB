@@ -4,7 +4,7 @@
 
 use crate::{providers, sample, widgets};
 use gpui::{
-    div, ease_out_quint, prelude::*, px, Animation, AnimationExt, AnyElement, AnyView, App, Context, Entity, FontWeight, Focusable, Hsla, KeyDownEvent, MouseButton, SharedString, Stateful,
+    div, ease_out_quint, prelude::*, px, Animation, AnimationExt, AnyElement, AnyView, App, Context, Entity, FontWeight, Focusable, Hsla, KeyDownEvent, SharedString, Stateful,
     Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -326,8 +326,10 @@ impl Onboarding {
 }
 
 impl Render for Onboarding {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
+        // Drawn window buttons sit above the preview, not on it.
+        let preview_top = if rexa_ui::window_chrome::draws_controls(window) { 36. } else { 12. };
         let (body, key) = match self.step {
             Step::You => (self.render_you(&t, cx), "onboarding-you"),
             Step::Database => (self.render_database(&t, cx), "onboarding-database"),
@@ -360,16 +362,10 @@ impl Render for Onboarding {
                     ),
                 ),
             )
-            .child(div().flex_1().min_w_0().h_full().py(px(12.)).pr(px(12.)).flex().child(self.render_preview(&t)))
+            .child(div().flex_1().min_w_0().h_full().pt(px(preview_top)).pb(px(12.)).pr(px(12.)).flex().child(self.render_preview(&t)))
             .child(
                 // The window has no title bar of its own; keep the top strip draggable.
-                div().id("onboarding-drag").absolute().top_0().left_0().right_0().h_9().on_mouse_down(MouseButton::Left, |e, window, _| {
-                    if e.click_count == 2 {
-                        window.titlebar_double_click();
-                    } else {
-                        window.start_window_move();
-                    }
-                }),
+                rexa_ui::window_chrome::title_strip(window, cx).absolute().top_0().left_0().right_0(),
             )
     }
 }

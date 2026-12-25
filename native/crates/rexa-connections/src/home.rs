@@ -12,7 +12,7 @@ use crate::providers;
 use crate::widgets::{self, provider_logo};
 use gpui::{
     div, img, percentage, prelude::*, px, svg, Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    Image, KeyDownEvent, MouseButton, ObjectFit, SharedString, Subscription, Window,
+    Image, KeyDownEvent, ObjectFit, SharedString, Subscription, Window,
 };
 use gpui_component::input::InputState;
 use gpui_component::Icon;
@@ -2065,17 +2065,7 @@ impl Render for ConnectionsScreen {
             .text_color(t.foreground)
             .child(
                 // connections-page.tsx: app-drag-region h-9
-                div()
-                    .id("drag-region")
-                    .h_9()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |e, window, _| {
-                        if e.click_count == 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
+                rexa_ui::window_chrome::title_strip(window, cx),
             )
             .child(
                 // px-2 pb-2 › rounded-lg bg-[var(--shell-content-bg)]

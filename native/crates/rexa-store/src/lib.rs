@@ -7,6 +7,7 @@ mod dashboard;
 pub mod masking;
 mod mcp_audit;
 mod paths;
+pub mod process;
 mod settings_admin;
 pub mod tags;
 mod webstore;

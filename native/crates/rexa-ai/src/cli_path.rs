@@ -59,7 +59,7 @@ pub struct ProbeOutput {
 /// `runProbe` / `runCli`: run `bin args` with the CLI PATH, stdin closed, killed
 /// after `timeout`. `None` when it could not start or timed out.
 pub async fn run_probe(bin: &str, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> Option<ProbeOutput> {
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = tokio::process::Command::from(rexa_store::process::command(bin));
     cmd.args(args)
         .env("PATH", local_cli_path())
         .env("NO_COLOR", "1")

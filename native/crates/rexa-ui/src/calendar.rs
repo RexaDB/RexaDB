@@ -85,7 +85,7 @@ pub fn days_in_month(y: i32, m: u32) -> u32 {
 fn local_offset_secs() -> i64 {
     // Ask the OS once (`date +%z`); no tz database dependency needed.
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFFSET.get_or_init(|| std::process::Command::new("date")
+    *OFFSET.get_or_init(|| rexa_store::process::command("date")
         .arg("+%z")
         .output()
         .ok()

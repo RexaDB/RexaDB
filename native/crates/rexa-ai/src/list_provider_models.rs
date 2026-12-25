@@ -124,7 +124,7 @@ pub fn codex_model(entry: &Value) -> (AgentModel, bool) {
 }
 
 async fn list_codex_models(bin: &str) -> Option<Vec<AgentModel>> {
-    let mut child = tokio::process::Command::new(bin)
+    let mut child = tokio::process::Command::from(rexa_store::process::command(bin))
         .arg("app-server")
         .env("PATH", local_cli_path())
         .env("NO_COLOR", "1")

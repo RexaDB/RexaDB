@@ -1,6 +1,10 @@
 //! RexaDB native: window setup and route → screen dispatch. All screens come
 //! from feature crates via `rexa_core::Registry`.
 
+// Without this Windows opens a terminal beside the app, and closing it kills the app.
+// Debug builds keep it for their log output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod open_target;
 
 use gpui::{
@@ -9,7 +13,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use rexa_core::{navigator, Registry, Route, RouteChanged};
-use rexa_ui::ActiveTokens;
+use rexa_ui::{window_chrome, ActiveTokens};
 
 struct AppRoot {
     route: Route,
@@ -45,6 +49,18 @@ impl AppRoot {
     }
 }
 
+/// Whether the screen has its own top bar with the window buttons. The rest get a
+/// plain strip above them where the OS draws no buttons.
+fn has_title_bar(route: &Route) -> bool {
+    match route {
+        Route::Auth | Route::Team => false,
+        Route::ConnectionScreen(s) => {
+            !matches!(s.as_str(), "settings" | "profile" | "cloud-sync" | "compare" | "accept-invite" | "team-invite" | "ui-gallery") && !s.starts_with("dev-sql")
+        }
+        _ => true,
+    }
+}
+
 impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
@@ -59,7 +75,10 @@ impl Render for AppRoot {
             .bg(if translucent { gpui::transparent_black() } else { t.studio_bg })
             .text_color(t.foreground)
             .font_family(rexa_ui::app_font::family(cx))
-            .children(self.view.clone())
+            .when(window_chrome::draws_controls(window) && !has_title_bar(&self.route), |el| {
+                el.flex().flex_col().child(window_chrome::title_strip(window, cx))
+            })
+            .children(self.view.clone().map(|view| div().flex_1().min_h_0().size_full().child(view)))
             .when(self.view.is_none(), |el| {
                 el.flex().items_center().justify_center().child(format!("No screen registered for {:?}", self.route))
             })
