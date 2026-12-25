@@ -132,6 +132,8 @@ impl Studio {
         let t = cx.tokens().clone();
         div()
             .id(SharedString::from(id.to_string()))
+            // Header buttons sit on the drag region; on Windows it would claim their clicks.
+            .occlude()
             .size(px(22.))
             .flex()
             .flex_shrink_0()
@@ -168,6 +170,7 @@ impl Studio {
         let conn_open = self.menu_is_open("dd:header-connections");
         let connection = div()
             .id("header-connection")
+            .occlude()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -205,6 +208,7 @@ impl Studio {
         let search_kbd = keybindings::shortcut_label(&kb, "TOGGLE_COMMAND_MENU", "Cmd+K");
         let search = div()
             .id("header-search")
+            .occlude()
             .flex()
             .items_center()
             .gap(px(6.))
