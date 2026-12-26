@@ -62,6 +62,52 @@ pub struct Store {
     db: Sqlite,
 }
 
+/// Columns added after a table's first release, as (table, [(column, declaration)]).
+/// A new column on one of these tables must be listed here as well as in its
+/// `CREATE TABLE`, or existing installs fail with "no such column".
+const ADDED_COLUMNS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "connections",
+        &[
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("sort_order", "INTEGER"),
+            ("connection_type", "TEXT"),
+            ("environment", "TEXT"),
+            ("color", "TEXT"),
+            ("tags", "TEXT"),
+            ("icon", "TEXT"),
+            ("group", "TEXT"),
+            ("is_favorite", "INTEGER DEFAULT 0"),
+            ("last_active", "INTEGER"),
+            ("host", "TEXT"),
+            ("port", "TEXT"),
+            ("database", "TEXT"),
+            ("username", "TEXT"),
+            ("password", "TEXT"),
+            ("ssl_mode", "TEXT"),
+            ("auth_token", "TEXT"),
+            ("credential_ref", "TEXT"),
+            ("credential_secret", "TEXT"),
+        ],
+    ),
+    (
+        "users",
+        &[
+            ("email", "TEXT"),
+            ("name", "TEXT"),
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("is_local", "INTEGER NOT NULL DEFAULT 1"),
+            ("supabase_id", "TEXT"),
+            ("plan_type", "TEXT NOT NULL DEFAULT 'free'"),
+            ("plan_status", "TEXT NOT NULL DEFAULT 'none'"),
+            ("plan_synced_at", "INTEGER"),
+            ("plan_period_end", "INTEGER"),
+        ],
+    ),
+    ("open_tabs", &[("pinned", "INTEGER DEFAULT 0")]),
+    ("connection_settings", &[("split_view", "TEXT")]),
+];
+
 impl Store {
     pub fn database_path() -> PathBuf {
         app_data_dir().join("sqlite.db")
@@ -114,7 +160,59 @@ impl Store {
                plan_period_end INTEGER
              );",
         )?;
+        self.add_missing_columns()?;
         done.push(path.to_path_buf());
+        Ok(())
+    }
+
+    /// Columns in `ADDED_COLUMNS` that an existing table does not have yet.
+    fn missing_columns(&self) -> Result<Vec<(&'static str, &'static str, &'static str)>> {
+        let mut missing = Vec::new();
+        for (table, columns) in ADDED_COLUMNS {
+            let mut stmt = self.db.prepare("SELECT lower(name) FROM pragma_table_info(?1)")?;
+            let existing: Vec<String> = stmt.query_map([table], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            if !existing.is_empty() {
+                missing.extend(columns.iter().filter(|(c, _)| !existing.iter().any(|e| e == c)).map(|&(c, decl)| (*table, c, decl)));
+            }
+        }
+        Ok(missing)
+    }
+
+    /// `ensureColumns` (lib/db/ensure-core-tables.ts): `CREATE TABLE IF NOT EXISTS`
+    /// leaves tables written by older app versions as they are, so add the columns
+    /// later versions introduced.
+    fn add_missing_columns(&self) -> Result<()> {
+        if self.missing_columns()?.is_empty() {
+            return Ok(());
+        }
+        // Another RexaDB process may be upgrading the same file: look again once
+        // this one holds the write lock.
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
+        let missing = self.missing_columns()?;
+        for (table, column, decl) in &missing {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN \"{column}\" {decl}"))
+                .with_context(|| format!("adding {table}.{column}"))?;
+        }
+        let added = |column| missing.iter().any(|m| m.0 == "connections" && m.1 == column);
+        if added("sort_order") {
+            tx.execute_batch("UPDATE connections SET sort_order = created_at WHERE sort_order IS NULL")?;
+        }
+        if added("tags") {
+            // Environments became tags in the version that added the column.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS connection_tags (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, color TEXT NOT NULL,
+                   created_at INTEGER NOT NULL);
+                 INSERT OR IGNORE INTO connection_tags (name, color, created_at)
+                   SELECT DISTINCT environment,
+                     CASE environment WHEN 'production' THEN '#ef4444' WHEN 'staging' THEN '#f59e0b' WHEN 'local' THEN '#0ea5e9' ELSE '#71717a' END,
+                     CAST(strftime('%s','now') AS INTEGER)
+                   FROM connections WHERE environment IS NOT NULL AND environment != '';
+                 UPDATE connections SET tags = json_array(environment), environment = NULL
+                   WHERE environment IS NOT NULL AND environment != '';",
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -243,4 +341,37 @@ fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_tables_from_older_versions() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("rexa-upgrade-{}-{}.db", std::process::id(), now_millis()));
+        let store = Store { db: Sqlite::open(&path)? };
+        store.db.execute_batch(
+            "CREATE TABLE connections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, connection_string TEXT NOT NULL,
+               created_at INTEGER NOT NULL, environment TEXT);
+             INSERT INTO connections (name, connection_string, created_at, environment)
+               VALUES ('Old', 'postgres://h/db', 5, 'production'), ('Plain', 'postgres://h/db2', 9, NULL);
+             CREATE TABLE open_tabs (id TEXT PRIMARY KEY NOT NULL);
+             CREATE TABLE users (id TEXT PRIMARY KEY NOT NULL);",
+        )?;
+        assert!(store.connections().unwrap_err().to_string().contains("no such column"));
+
+        store.ensure_core_schema(&path)?;
+        assert!(store.missing_columns()?.is_empty());
+        store.add_missing_columns()?;
+        let saved = store.connections()?;
+        assert_eq!(saved.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Plain", "Old"]);
+        assert_eq!(saved[1].tags, ["production"]);
+        assert!(saved[0].tags.is_empty());
+        assert_eq!(store.connection_rows()?.len(), 2);
+        assert_eq!(store.tag_library()?[0].color, "#ef4444");
+        drop(store);
+        std::fs::remove_file(path).ok();
+        Ok(())
+    }
 }
