@@ -1,10 +1,9 @@
 { pkgs, lib, ... }:
 
 # Dev shell for RexaDB: rust for the GPUI app, JDK 21 for the JDBC bridge, and
-# bun for `scripts/` and the backend functions in `neon/`.
+# node for `scripts/` and the updater signer.
 pkgs.mkShell {
   nativeBuildInputs = with pkgs; [
-    bun
     cargo
     cmake
     jdk21

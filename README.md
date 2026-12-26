@@ -69,7 +69,6 @@ cargo build --release --manifest-path native/oracle-bridge/Cargo.toml
 | `native/` | The app, its packaging and the Oracle bridge |
 | `native/release.json` | App version, updater key and signing identity |
 | `resources/` | JDBC bridge source and extension examples |
-| `neon/`, `neon.ts` | Backend functions and migrations for accounts and cloud sync |
 
 ## Install with Nix (NixOS / nix)
 

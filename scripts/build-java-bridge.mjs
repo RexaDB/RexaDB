@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // Build bridge.jar + minimal JRE for the JDBC bridge (resources/java-bridge/dist).
 // Skips when artifacts already exist unless --force is passed.
 import { spawnSync } from "child_process";
