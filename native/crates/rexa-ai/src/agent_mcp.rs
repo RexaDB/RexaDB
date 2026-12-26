@@ -104,7 +104,8 @@ impl Server {
     async fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         if name == "create_dashboard" {
             let Some(connection) = self.dashboard_target() else { bail!("Dashboard creation unavailable") };
-            return crate::chat_dashboard::create(connection, args);
+            let ctx = self.ctx().await?;
+            return crate::chat_dashboard::create(&*ctx.driver, connection, args).await;
         }
         let ctx = self.ctx().await?;
         db_tools::execute_db_tool(name, &ctx, args).await

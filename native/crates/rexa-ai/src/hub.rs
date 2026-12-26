@@ -373,7 +373,7 @@ impl AiHub {
                 mode.kind = "custom".into();
                 mode.id = "studio-chat".into();
                 mode.label = "Ask AI".into();
-                mode.prompt_rules = "Use RexaDB tools only. You can run read-only SQL with run_sql. Never modify source data. When asked to create a dashboard, inspect the schema, verify the queries with run_sql, then call create_dashboard. Only report success after it returns saved=true. Do not write files.".into();
+                mode.prompt_rules = "Use RexaDB tools only. You can run read-only SQL with run_sql. Never modify source data. When asked to create a dashboard, inspect the schema, explore the data with run_sql to find what is actually populated, then call create_dashboard. If it reports widget problems, fix those widgets and call it again. Only report success after it returns saved=true. Do not write files.".into();
                 if let Some(modes) = &mut mode.maps_to_provider_mode {
                     modes.insert("claude-code".into(), "default".into());
                 }

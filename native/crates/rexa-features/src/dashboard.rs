@@ -14,6 +14,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Subscription, Task, Window,
 };
 use gpui_component::input::{Enter, InputEvent, InputState, TextareaState};
+use rexa_ai::chat_dashboard::chart_columns;
 use rexa_core::{runtime, Registry, Session, TabSpec};
 use rexa_drivers::{QueryResult, DEFAULT_ROW_LIMIT};
 use rexa_ui::{
@@ -107,6 +108,11 @@ pub fn normalize_widgets(widgets: &mut Value) {
         *widgets = Value::Array(Vec::new());
         return;
     };
+    // Agent dashboards saved before `create_dashboard` positioned its widgets.
+    let unplaced = |w: &Value| w.get("widgetType").is_some_and(|k| k != "query") && ["x", "y", "width", "height"].iter().all(|k| w.get(k).is_none());
+    if list.iter().all(unplaced) {
+        rexa_ai::chat_dashboard::layout(list);
+    }
     for (index, w) in list.iter_mut().enumerate() {
         let Some(o) = w.as_object_mut() else { continue };
         if o.get("widgetType").and_then(Value::as_str) == Some("query") {
@@ -300,13 +306,13 @@ pub fn to_num(c: Option<&rexa_drivers::Cell>) -> Option<f64> {
     })
 }
 
-/// `normalizeChartQueryResult`: label + first numeric column.
+/// `normalizeChartQueryResult`: label + first value column (see `chart_columns`).
 pub fn simple_points(r: &QueryResult, positive_only: bool, limit: usize) -> Vec<(String, f64)> {
     if r.rows.is_empty() || r.columns.is_empty() {
         return vec![];
     }
-    let Some(num) = (0..r.columns.len()).find(|&c| r.rows.iter().any(|row| to_num(row.get(c)).is_some())) else { return vec![] };
-    let label = (0..r.columns.len()).find(|&c| c != num).unwrap_or(num);
+    let (label, numeric) = chart_columns(r);
+    let Some(&num) = numeric.first() else { return vec![] };
     r.rows
         .iter()
         .enumerate()
@@ -315,18 +321,18 @@ pub fn simple_points(r: &QueryResult, positive_only: bool, limit: usize) -> Vec<
             if positive_only && v <= 0. {
                 return None;
             }
-            let l = if label == num {
-                format!("#{}", i + 1)
-            } else {
-                match row.get(label).and_then(|c| c.as_str()) {
-                    Some(s) if !s.trim().is_empty() => s.to_string(),
-                    _ => "(empty)".into(),
-                }
-            };
-            Some((l, v))
+            Some((point_label(row, label, i), v))
         })
         .take(limit)
         .collect()
+}
+
+fn point_label(row: &[rexa_drivers::Cell], label: Option<usize>, index: usize) -> String {
+    let Some(label) = label else { return format!("#{}", index + 1) };
+    match row.get(label).and_then(|c| c.as_str()) {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => "(empty)".into(),
+    }
 }
 
 type SeriesData = (Vec<String>, Vec<(String, Vec<f64>)>);
@@ -336,26 +342,12 @@ pub fn multi_points(r: &QueryResult, series_limit: usize, limit: usize) -> Serie
     if r.rows.is_empty() || r.columns.is_empty() {
         return (vec![], vec![]);
     }
-    let numeric: Vec<usize> = (0..r.columns.len()).filter(|&c| r.rows.iter().any(|row| to_num(row.get(c)).is_some())).collect();
+    let (label, numeric) = chart_columns(r);
     if numeric.is_empty() {
         return (vec![], vec![]);
     }
-    let label = (0..r.columns.len()).find(|c| !numeric.contains(c)).unwrap_or(0);
     let rows: Vec<_> = r.rows.iter().take(limit).collect();
-    let labels = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            if label != numeric[0] {
-                match row.get(label).and_then(|c| c.as_str()) {
-                    Some(s) if !s.trim().is_empty() => s.to_string(),
-                    _ => "(empty)".into(),
-                }
-            } else {
-                format!("#{}", i + 1)
-            }
-        })
-        .collect();
+    let labels = rows.iter().enumerate().map(|(i, row)| point_label(row, label, i)).collect();
     let series = numeric.iter().take(series_limit).map(|&c| (r.columns[c].clone(), rows.iter().map(|row| to_num(row.get(c)).unwrap_or(0.)).collect())).collect();
     (labels, series)
 }
@@ -2418,6 +2410,22 @@ mod tests {
         let mut garbage = json!("nope");
         normalize_widgets(&mut garbage);
         assert_eq!(garbage, json!([]));
+    }
+
+    #[test]
+    fn unplaced_agent_widgets_get_a_layout() {
+        let mut widgets = json!([{ "id": "t", "widgetType": "table" }, { "id": "a", "widgetType": "metric" }, { "id": "b", "widgetType": "metric" }]);
+        normalize_widgets(&mut widgets);
+        let placed: Vec<_> = widgets.as_array().unwrap().iter().map(|w| (s(w, "id"), n(w, "x"), n(w, "y"), n(w, "width"))).collect();
+        assert_eq!(placed, [("a", 40., 40., 480.), ("b", 520., 40., 480.), ("t", 40., 200., 960.)]);
+    }
+
+    #[test]
+    fn numeric_labels_are_not_plotted() {
+        let cell = |v: &str| rexa_drivers::Cell::Text(v.into());
+        let r = QueryResult { columns: vec!["year".into(), "n".into()], rows: vec![vec![cell("2024"), cell("7")], vec![cell("2025"), cell("9")]], ..Default::default() };
+        assert_eq!(simple_points(&r, false, 50), [("2024".to_string(), 7.), ("2025".to_string(), 9.)]);
+        assert_eq!(multi_points(&r, 3, 50), (vec!["2024".into(), "2025".into()], vec![("n".into(), vec![7., 9.])]));
     }
 
     #[test]
