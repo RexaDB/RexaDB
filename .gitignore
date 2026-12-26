@@ -128,3 +128,6 @@ skills-lock.json
 /result-oracle
 /result-rexadb
 .direnv/
+
+# Local Neon CLI project link
+.neon
