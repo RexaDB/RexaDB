@@ -5,10 +5,9 @@
 //! auth-provider-sheet,auth-custom-provider-*}.tsx and hooks/use-auth-{users,sessions,
 //! query,provider-configs}.ts + lib/studio/auth/*.
 //!
-//! Neon Users uses the provider's dedicated table. Supabase Users and both
-//! Sessions views use the studio grid layout.
+//! Users and Sessions share one table layout for Neon and Supabase.
 
-mod neon_users;
+mod users;
 mod sessions;
 use sessions::AuthSessionsView;
 
@@ -18,9 +17,8 @@ use crate::ui;
 use gpui::{div, img, prelude::*, px, AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, SharedString, Window};
 use rexa_core::{Session, StudioEvent, TabSpec};
 use rexa_ui::widgets::{Icon, InputEvent, InputState};
-use rexa_ui::{tw, with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Checkbox, ConfirmOptions, Dialog, DropdownMenu, IconName, InputGroup, AddonAlign, MenuItem, OverlayId, Select, SelectOption, Switch, TextInput, Toast, Tw};
+use rexa_ui::{tw, with_alpha, ActiveTokens, Badge, BadgeVariant, Button, ButtonSize, Checkbox, ConfirmOptions, Dialog, IconName, InputGroup, AddonAlign, OverlayId, Select, SelectOption, Switch, TextInput, Toast, Tw};
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub fn build_tab(view: &str, _params: &Value, session: Arc<Session>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
@@ -39,8 +37,6 @@ fn is_neon(session: &Session) -> bool {
 // ---- users-constants / use-auth-users ------------------------------------------------------
 
 pub const AUTH_USERS_LIMIT: usize = 200;
-
-const SOCIAL: [&str; 21] = ["apple", "auth0", "azure", "bitbucket", "discord", "facebook", "figma", "github", "gitlab", "google", "kakao", "keycloak", "linkedin", "notion", "slack", "spotify", "twitch", "twitter", "x", "workos", "zoom"];
 
 pub fn users_query(neon: bool) -> String {
     if neon {
@@ -78,37 +74,10 @@ pub struct AuthUser {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub providers: Vec<String>,
-    pub provider_type: String,
-    pub created_at: Option<String>,
-    pub last_sign_in_at: Option<String>,
+    pub anonymous: bool,
     pub avatar_url: Option<String>,
     pub confirmed: bool,
     pub created_raw: Option<String>,
-    pub last_sign_in_raw: Option<String>,
-}
-
-/// `formatSupabaseDate`: "Fri 27 Nov 2026 16:18:00 GMT+0100".
-pub fn format_supabase_date(v: &str) -> Option<String> {
-    ui::parse_ts(v).map(|d| d.format("%a %d %b %Y %H:%M:%S GMT%z").to_string())
-}
-
-/// `mapProviderType`.
-pub fn map_provider_type(provider_type: &str, anonymous: bool) -> &'static str {
-    if anonymous {
-        return "Anonymous";
-    }
-    let tokens: Vec<String> = provider_type.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
-    if tokens.is_empty() {
-        "-"
-    } else if tokens.iter().any(|t| t.contains("sso")) {
-        "SAML"
-    } else if tokens.iter().any(|t| SOCIAL.contains(&t.as_str())) {
-        "Social"
-    } else if tokens.iter().any(|t| t.contains("phone")) {
-        "Phone"
-    } else {
-        "-"
-    }
 }
 
 fn avatar_from(meta: &Value) -> Option<String> {
@@ -160,38 +129,6 @@ pub fn provider_name(p: &str) -> String {
     n.to_string()
 }
 
-/// AUTH_PROVIDER_ICONS → embedded `providers/auth-*.svg`.
-pub fn provider_icon(p: &str) -> Option<&'static str> {
-    Some(match p.to_lowercase().as_str() {
-        "apple" => "providers/auth-apple-icon.svg",
-        "auth0" => "providers/auth-auth0-icon.svg",
-        "azure" => "providers/auth-microsoft-icon.svg",
-        "bitbucket" => "providers/auth-bitbucket-icon.svg",
-        "discord" => "providers/auth-discord-icon.svg",
-        "email" => "providers/auth-email-icon.svg",
-        "facebook" => "providers/auth-facebook-icon.svg",
-        "figma" => "providers/auth-figma-icon.svg",
-        "github" => "providers/auth-github-icon.svg",
-        "gitlab" => "providers/auth-gitlab-icon.svg",
-        "google" => "providers/auth-google-icon.svg",
-        "kakao" => "providers/auth-kakao-icon.svg",
-        "keycloak" => "providers/auth-keycloak-icon.svg",
-        "linkedin" | "linkedin_oidc" => "providers/auth-linkedin-icon.svg",
-        "messagebird" | "textlocal" | "vonage" => "providers/auth-messagebird-icon.svg",
-        "notion" => "providers/auth-notion-icon.svg",
-        "saml" => "providers/auth-saml-icon.svg",
-        "slack" | "slack_oidc" => "providers/auth-slack-icon.svg",
-        "spotify" => "providers/auth-spotify-icon.svg",
-        "twilio" | "twilioverify" => "providers/auth-twilio-icon.svg",
-        "twitch" => "providers/auth-twitch-icon.svg",
-        "twitter" => "providers/auth-twitter-icon.svg",
-        "workos" => "providers/auth-workos-icon.svg",
-        "x" => "providers/auth-x-icon-light.svg",
-        "zoom" => "providers/auth-zoom-icon.svg",
-        _ => return None,
-    })
-}
-
 /// `mapUserRow`.
 pub fn map_user(g: &Grid, r: &[String]) -> AuthUser {
     let meta: Value = serde_json::from_str(g.get(r, "raw_user_meta_data")).unwrap_or(Value::Null);
@@ -201,22 +138,17 @@ pub fn map_user(g: &Grid, r: &[String]) -> AuthUser {
     let avatar = avatar_from(&meta).or_else(|| serde_json::from_str::<Value>(g.get(r, "all_identity_data")).ok().and_then(|v| v.as_array().and_then(|a| a.iter().find_map(avatar_from))));
     let anonymous = ui::truthy(g.get(r, "is_anonymous"));
     let raw: Vec<String> = g.get(r, "providers").split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-    let providers = if anonymous || raw.is_empty() { vec!["-".to_string()] } else { raw.into_iter().map(|p| if p.starts_with("sso") { "SAML".into() } else { p }).collect() };
+    let providers = raw.into_iter().map(|p| if p.starts_with("sso") { "SAML".into() } else { p }).collect();
     let confirmed = ["confirmed_at", "email_confirmed_at", "phone_confirmed_at"].iter().any(|k| !g.get(r, k).is_empty());
-    let created = Some(g.get(r, "created_at").to_string()).filter(|s| !s.is_empty());
-    let last = Some(g.get(r, "last_sign_in_at").to_string()).filter(|s| !s.is_empty());
     AuthUser {
         uid: g.get(r, "id").to_string(),
         display_name: display,
         email,
         phone: Some(g.get(r, "phone").to_string()).filter(|s| !s.is_empty()),
-        provider_type: map_provider_type(g.get(r, "provider_type"), anonymous).to_string(),
-        created_at: created.as_deref().and_then(format_supabase_date),
-        last_sign_in_at: last.as_deref().and_then(format_supabase_date),
+        anonymous,
         avatar_url: avatar,
         confirmed,
-        created_raw: created,
-        last_sign_in_raw: last,
+        created_raw: Some(g.get(r, "created_at").to_string()).filter(|s| !s.is_empty()),
         providers: if anonymous { vec![] } else { providers },
     }
 }
@@ -277,120 +209,6 @@ END $$;",
     )
 }
 
-const SEARCH_COLUMNS: [(&str, &str); 4] = [("id", "User ID"), ("email", "Email address"), ("phone", "Phone number"), ("freeform", "Unified search")];
-const SORT_OPTIONS: [(&str, &str); 5] = [("id", "Sort by user ID"), ("created_at", "Sort by created at"), ("last_sign_in_at", "Sort by last sign in at"), ("email", "Sort by email"), ("phone", "Sort by phone")];
-const TOGGLEABLE: [&str; 7] = ["Display name", "Email", "Phone", "Providers", "Provider type", "Created at", "Last sign in at"];
-
-fn placeholder_for(col: &str) -> &'static str {
-    match col {
-        "id" => "Search by user ID",
-        "email" => "Search by email",
-        "phone" => "Search by phone",
-        "name" => "Search by name",
-        _ => "Search by user ID, email, phone or name",
-    }
-}
-
-/// UUIDV4_LEFT_PREFIX_REGEX: a prefix of a v4 UUID.
-pub fn is_uuid_v4_prefix(s: &str) -> bool {
-    let tmpl = "xxxxxxxx-xxxx-4xxx-Nxxx-xxxxxxxxxxxx";
-    s.len() <= tmpl.len()
-        && s.chars().zip(tmpl.chars()).all(|(c, t)| match t {
-            '-' => c == '-',
-            '4' => c == '4',
-            'N' => matches!(c.to_ascii_lowercase(), '8' | '9' | 'a' | 'b'),
-            _ => c.is_ascii_hexdigit(),
-        })
-}
-
-fn is_phone_prefix(s: &str) -> bool {
-    let digits = s.strip_prefix('+').unwrap_or(s);
-    digits.len() <= 15 && digits.chars().all(|c| c.is_ascii_digit())
-}
-
-fn search_invalid(search: &str, col: &str) -> bool {
-    if search.is_empty() || matches!(col, "freeform" | "email" | "name") {
-        return false;
-    }
-    if col == "id" {
-        return !is_uuid_v4_prefix(search);
-    }
-    !is_phone_prefix(search)
-}
-
-fn sort_value(u: &AuthUser, col: &str) -> Option<String> {
-    match col {
-        "created_at" => u.created_raw.clone(),
-        "last_sign_in_at" => u.last_sign_in_raw.clone(),
-        "id" => Some(u.uid.clone()),
-        "email" => u.email.clone(),
-        "phone" => u.phone.clone(),
-        _ => None,
-    }
-}
-
-/// `localeCompare(…, { numeric: true, sensitivity: "base" })` approximation.
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (a, b) = (a.to_lowercase(), b.to_lowercase());
-    match (a.parse::<f64>(), b.parse::<f64>()) {
-        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-        _ => a.cmp(&b),
-    }
-}
-
-// ---- shared grid (DataGridAg stand-in) -------------------------------------------------------
-
-struct GridCol {
-    name: &'static str,
-    width: f32,
-}
-
-/// The horizontal viewport owns both header and rows, and only the rows scroll vertically.
-fn render_grid(id: &'static str, cols: &[GridCol], rows: Vec<(bool, Option<AnyElement>, Vec<AnyElement>)>, header_select: Option<AnyElement>, cx: &App) -> AnyElement {
-    let t = cx.tokens();
-    let has_sel = header_select.is_some();
-    let total: f32 = cols.iter().map(|c| c.width).sum::<f32>() + if has_sel { 95. } else { 0. };
-    let border = t.studio_border;
-    let head = div()
-        .flex()
-        .h(px(40.))
-        .flex_shrink_0()
-        .bg(t.studio_header_bg)
-        .border_b_1()
-        .border_color(border)
-        .tw_text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.foreground)
-        .children(header_select.map(|h| div().w(px(95.)).flex_shrink_0().flex().items_center().px_3().border_r_1().border_color(border).child(h)))
-        .children(cols.iter().map(|c| div().w(px(c.width)).flex_shrink_0().flex().items_center().px_2().border_r_1().border_color(border).child(div().truncate().child(c.name))));
-    let body = rows.into_iter().enumerate().map(|(i, (selected, sel, cells))| {
-        div()
-            .id((id, i))
-            .flex()
-            .h(px(36.))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(border)
-            .tw_text_xs()
-            .when(selected, |d| d.bg(t.studio_selection))
-            .hover(|d| d.bg(t.studio_row_hover))
-            .children(sel.map(|s| div().w(px(95.)).flex_shrink_0().flex().items_center().gap_3().px_3().border_r_1().border_color(border).child(s)))
-            .children(cells.into_iter().zip(cols.iter()).map(|(c, col)| div().w(px(col.width)).flex_shrink_0().flex().items_center().px_2().overflow_hidden().border_r_1().border_color(border).child(c)))
-    });
-    div()
-        .id(id)
-        .size_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
-        .child(
-            div().size_full().min_w(px(total)).flex().flex_col().child(head).child(
-                div().id(SharedString::from(format!("{id}-rows"))).flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis()
-                    .child(div().flex().flex_col().children(body)),
-            ),
-        )
-        .into_any_element()
-}
-
 fn user_avatar(user: &AuthUser, size: f32, fallback: impl Fn() -> AnyElement + 'static, cx: &App) -> AnyElement {
     let t = cx.tokens();
     div().size(px(size)).flex_shrink_0().rounded_full().border_1().border_color(t.studio_border)
@@ -401,17 +219,6 @@ fn user_avatar(user: &AuthUser, size: f32, fallback: impl Fn() -> AnyElement + '
             None => fallback(),
         })
         .into_any_element()
-}
-
-fn dash(cx: &App) -> AnyElement {
-    div().text_color(cx.tokens().muted_foreground).child(" - ").into_any_element()
-}
-
-fn text_cell(v: Option<String>, cx: &App) -> AnyElement {
-    match v.filter(|s| !s.is_empty()) {
-        Some(s) => div().truncate().child(s).into_any_element(),
-        None => dash(cx),
-    }
 }
 
 fn on_refresh<V: 'static>(view: &'static str, cx: &mut Context<V>, f: fn(&mut V, &mut Context<V>)) {
@@ -433,15 +240,10 @@ pub struct AuthUsersView {
     users: Vec<AuthUser>,
     loading: bool,
     error: Option<String>,
-    filter_column: String,
     search: Entity<InputState>,
-    sort: (String, bool),
-    neon_status: neon_users::Status,
-    neon_table: Entity<TableState>,
-    visible_cols: BTreeSet<&'static str>,
-    selected: BTreeSet<String>,
-    deleting: bool,
-    // create / invite
+    status: users::Status,
+    table: Entity<TableState>,
+    // create / invite / delete
     email: Entity<InputState>,
     password: Entity<InputState>,
     auto_confirm: bool,
@@ -456,11 +258,10 @@ impl AuthUsersView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(if neon {
             "Search by name, email, or user ID"
         } else {
-            placeholder_for("email")
+            "Search by name, email, phone, or user ID"
         }));
-        cx.subscribe(&search, |this: &mut Self, _, e: &InputEvent, cx| {
+        cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
-                this.selected.clear();
                 cx.notify();
             }
         })
@@ -468,22 +269,17 @@ impl AuthUsersView {
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("user@example.com"));
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("••••••••").masked(true));
         on_refresh("auth-users", cx, Self::refresh);
-        let neon_table = cx.new(|_| TableState { sort: Some(("created", false)), ..TableState::default() });
-        cx.observe(&neon_table, |_, _, cx| cx.notify()).detach();
+        let table = cx.new(|_| TableState { sort: Some(("created", false)), ..TableState::default() });
+        cx.observe(&table, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             session,
             neon,
             users: vec![],
             loading: false,
             error: None,
-            filter_column: "email".into(),
             search,
-            sort: ("created_at".into(), false),
-            neon_status: neon_users::Status::All,
-            neon_table,
-            visible_cols: TOGGLEABLE.into_iter().collect(),
-            selected: BTreeSet::new(),
-            deleting: false,
+            status: users::Status::All,
+            table,
             email,
             password,
             auto_confirm: true,
@@ -511,60 +307,38 @@ impl AuthUsersView {
     }
 
     fn filtered(&self, cx: &App) -> Vec<AuthUser> {
-        let (col, asc) = self.sort.clone();
-        let mut sorted = self.users.clone();
-        sorted.sort_by(|a, b| match (sort_value(a, &col), sort_value(b, &col)) {
-            (None, None) => std::cmp::Ordering::Equal,
-            (None, _) => std::cmp::Ordering::Greater,
-            (_, None) => std::cmp::Ordering::Less,
-            (Some(x), Some(y)) => {
-                let o = natural_cmp(&x, &y);
-                if asc { o } else { o.reverse() }
-            }
-        });
         let term = self.search.read(cx).value().trim().to_lowercase();
-        let m = |v: Option<&str>| term.is_empty() || v.is_some_and(|v| v.to_lowercase().contains(&term));
-        sorted
-            .into_iter()
+        self.users
+            .iter()
             .filter(|u| {
-                if self.neon {
-                    return self.neon_status.matches(u.confirmed)
-                        && (m(u.email.as_deref()) || m(Some(&u.display_name)) || m(Some(&u.uid)));
-                }
-                match self.filter_column.as_str() {
-                    "email" => m(u.email.as_deref()),
-                    "phone" => m(u.phone.as_deref()),
-                    "id" => m(Some(&u.uid)),
-                    "name" => m(Some(&u.display_name)),
-                    _ => m(u.email.as_deref()) || m(u.phone.as_deref()) || m(Some(&u.uid)) || m(Some(&u.display_name)),
-                }
+                self.status.matches(u.confirmed)
+                    && (term.is_empty()
+                        || [u.email.as_deref(), u.phone.as_deref(), Some(&u.display_name), Some(&u.uid)]
+                            .into_iter()
+                            .flatten()
+                            .any(|v| v.to_lowercase().contains(&term)))
             })
+            .cloned()
             .collect()
     }
 
-    fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self.selected.iter().cloned().collect();
-        let n = ids.len();
-        let opts = ConfirmOptions::destructive(format!("Delete {n} user{}?", if n == 1 { "" } else { "s" })).description("This action cannot be undone. The users will be permanently removed from auth.users and their sessions will be invalidated.").confirm_text("Delete");
+    /// Supabase only: deletes the row from auth.users, which also ends the user's sessions.
+    fn delete_user(&mut self, id: String, label: String, cx: &mut Context<Self>) {
+        let opts = ConfirmOptions::destructive(format!("Delete {label}?")).description("This action cannot be undone. The user will be permanently removed from auth.users and their sessions will be invalidated.").confirm_text("Delete");
         ui::confirm_then(cx, opts, move |this, cx| {
-            if ids.is_empty() {
-                return;
-            }
-            this.deleting = true;
+            this.busy = true;
             cx.notify();
             let driver = this.session.driver.clone();
-            let list = ids.iter().map(|id| format!("'{}'", ui::lit(id))).collect::<Vec<_>>().join(", ");
-            let sql = format!("delete from auth.users where id in ({list});");
+            let sql = format!("delete from auth.users where id = '{}';", ui::lit(&id));
             ui::run(cx, async move { driver.execute(&sql, 1).await.map(|_| ()) }, move |this, r, cx| {
-                this.deleting = false;
+                this.busy = false;
                 match r {
                     Ok(()) => {
-                        Toast::success(format!("Deleted {n} user{}", if n == 1 { "" } else { "s" })).show(cx);
-                        this.selected.clear();
+                        Toast::success(format!("Deleted {label}")).show(cx);
                         this.refresh(cx);
                     }
                     Err(e) => {
-                        Toast::error(format!("Failed to delete users: {}", ui::err_text(&e))).show(cx);
+                        Toast::error(format!("Failed to delete user: {}", ui::err_text(&e))).show(cx);
                     }
                 }
             });
@@ -624,7 +398,6 @@ impl AuthUsersView {
                     )
             }
         }));
-        let _ = invite;
     }
 
     fn submit_user(&mut self, invite: bool, cx: &mut Context<Self>) {
@@ -675,294 +448,13 @@ impl AuthUsersView {
             }
         });
     }
-
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
-        let w = cx.entity().downgrade();
-        let left: AnyElement = if !self.selected.is_empty() {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(Button::new("au-del").outline().size(ButtonSize::Sm).icon(IconName::Trash).label(format!("Delete {} users", self.selected.len())).disabled(self.deleting).on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))))
-                .child(Button::new("au-clear").ghost().size(ButtonSize::IconSm).icon(IconName::X).on_click(cx.listener(|this, _, _, cx| { this.selected.clear(); cx.notify(); })))
-                .into_any_element()
-        } else {
-            let search = self.search.read(cx).value().to_string();
-            let invalid = search_invalid(&search, &self.filter_column);
-            let freeform = self.filter_column == "freeform";
-            let select = Select::new("au-filter")
-                .small()
-                .w(px(130.))
-                .options(SEARCH_COLUMNS.iter().map(|(v, l)| SelectOption::new(*v, *l)))
-                .value(Some(self.filter_column.clone()))
-                .on_change({
-                    let w = w.clone();
-                    move |v, win, cx| {
-                        w.update(cx, |s, cx| {
-                            s.filter_column = v.to_string();
-                            s.search.update(cx, |st, cx| st.set_placeholder(placeholder_for(&v), win, cx));
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                });
-            let group = div()
-                .flex()
-                .h(px(26.))
-                .items_stretch()
-                .overflow_hidden()
-                .tw_rounded_md()
-                .border_1()
-                .border_color(if invalid { t.destructive } else { t.border })
-                .bg(t.studio_header_bg)
-                .child(div().flex().items_center().px(px(6.)).child(Icon::new(IconName::Search).size(px(14.)).text_color(t.muted_foreground)))
-                .child(div().w(px(1.)).bg(t.border))
-                .child(div().w(px(130.)).tw_text_xs().when(freeform, |d| d.text_color(rexa_ui::ink("amber-400"))).child(select))
-                .child(div().w(px(1.)).bg(t.border))
-                .child(
-                    div()
-                        .relative()
-                        .w(px(245.))
-                        .tw_text_xs()
-                        .when(invalid, |d| d.text_color(tw("red-900")))
-                        .child(TextInput::new(&self.search).h(24.))
-                        .when(!search.is_empty(), |d| d.child(div().absolute().right(px(6.)).top(px(4.)).child(Button::new("au-search-x").ghost().size(ButtonSize::IconXs).icon(IconName::X).on_click(cx.listener(|this, _, win, cx| this.search.update(cx, |s, cx| s.set_value("", win, cx))))))),
-                );
-            let specific = !search.trim().is_empty() && !freeform;
-            let sort: AnyElement = if specific {
-                rexa_ui::Tooltip::new("Sorting cannot be changed when searching on a specific column. If you'd like to sort on other columns, change the search to unified search from the search dropdown.")
-                    .child(Button::new("au-sort-off").outline().size(ButtonSize::Sm).icon(IconName::ArrowDownNarrowWide).label("Sorted by user ID").disabled(true))
-                    .into_any_element()
-            } else {
-                let (col, asc) = self.sort.clone();
-                let label = if col == "id" { "user ID".to_string() } else { col.replace('_', " ") };
-                let w = w.clone();
-                DropdownMenu::new("au-sort")
-                    .trigger(Button::new("au-sort-btn").outline().size(ButtonSize::Sm).icon(if asc { IconName::ArrowDownNarrowWide } else { IconName::ArrowDownWideNarrow }).label(format!("Sorted by {label}")))
-                    .menu(move |mut m, _, _| {
-                        m = m.w(176.);
-                        for (c, l) in SORT_OPTIONS {
-                            let (w, col) = (w.clone(), col.clone());
-                            m = m.sub(l, move |sm, _, _| {
-                                let (wa, wd) = (w.clone(), w.clone());
-                                sm.item(MenuItem::radio("Ascending", col == c && asc).on_select(move |_, cx| { wa.update(cx, |s, cx| { s.sort = (c.into(), true); cx.notify(); }).ok(); }))
-                                    .item(MenuItem::radio("Descending", col == c && !asc).on_select(move |_, cx| { wd.update(cx, |s, cx| { s.sort = (c.into(), false); cx.notify(); }).ok(); }))
-                            });
-                        }
-                        m
-                    })
-                    .into_any_element()
-            };
-            let visible = self.visible_cols.clone();
-            let columns = DropdownMenu::new("au-cols").trigger(Button::new("au-cols-btn").outline().size(ButtonSize::Sm).icon(IconName::Columns2).label("Columns")).menu({
-                let w = w.clone();
-                move |mut m, _, _| {
-                    m = m.label("Columns");
-                    for c in TOGGLEABLE {
-                        let w = w.clone();
-                        m = m.item(MenuItem::checkbox(c, visible.contains(c)).keep_open().on_select(move |_, cx| {
-                            w.update(cx, |s, cx| {
-                                if !s.visible_cols.remove(c) {
-                                    s.visible_cols.insert(c);
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        }));
-                    }
-                    m
-                }
-            });
-            div().flex().flex_wrap().items_center().gap_2().child(group).child(sort).child(columns).into_any_element()
-        };
-        let add = DropdownMenu::new("au-add").align(Align::End).trigger(Button::new("au-add-btn").size(ButtonSize::Sm).label("Add user").icon_end(IconName::ChevronDown)).menu({
-            let w = w.clone();
-            move |m, _, _| {
-                let (w1, w2) = (w.clone(), w.clone());
-                m.w(176.)
-                    .item(MenuItem::new("Send invitation").icon(IconName::Mail).on_select(move |win, cx| { w1.update(cx, |s, cx| s.open_user_dialog(true, win, cx)).ok(); }))
-                    .item(MenuItem::new("Create new user").icon(IconName::UserPlus).on_select(move |win, cx| { w2.update(cx, |s, cx| s.open_user_dialog(false, win, cx)).ok(); }))
-            }
-        });
-        div()
-            .flex()
-            .flex_wrap()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .border_b_1()
-            .border_color(t.border)
-            .bg(t.studio_header_bg)
-            .py_3()
-            .px_6()
-            .child(left)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(rexa_ui::Tooltip::new("Refresh").child(Button::new("au-refresh").outline().size(ButtonSize::IconSm).icon(IconName::RefreshCw).disabled(self.loading).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))))
-                    .child(add),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for AuthUsersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens().clone();
-        let filtered = self.filtered(cx);
-        if self.neon {
-            return self.render_neon(&filtered, cx);
-        }
-        let toolbar = self.render_toolbar(cx);
-        let searching = !self.search.read(cx).value().trim().is_empty();
-        let body: AnyElement = if self.loading && self.users.is_empty() {
-            div().size_full().flex().items_center().justify_center().child(rexa_ui::Spinner::new(32.)).into_any_element()
-        } else if let (Some(err), true) = (self.error.clone(), self.users.is_empty()) {
-            div().size_full().flex().flex_col().items_center().justify_center().gap_y_2().child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Failed to retrieve users")).child(div().tw_text_xs().text_color(t.muted_foreground).child(err)).into_any_element()
-        } else if filtered.is_empty() {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_y_2()
-                .py_16()
-                .child(Icon::new(IconName::Users).size(px(40.)).text_color(t.muted_foreground))
-                .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child(if searching { "No users found" } else { "No users in your project" }))
-                .child(div().tw_text_xs().text_color(t.muted_foreground).child(if searching { "There are currently no users based on the filters applied" } else { "There are currently no users who signed up to your project" }))
-                .into_any_element()
-        } else {
-            let widths = [("Display name", 150.), ("Email", 300.), ("Phone", 150.), ("Providers", 150.), ("Provider type", 150.), ("Created at", 260.), ("Last sign in at", 260.)];
-            let mut cols = vec![GridCol { name: "UID", width: 280. }];
-            cols.extend(widths.iter().filter(|(n, _)| self.visible_cols.contains(n)).map(|(n, w)| GridCol { name: n, width: *w }));
-            let all_selected = !filtered.is_empty() && filtered.iter().all(|u| self.selected.contains(&u.uid));
-            let all_ids: Vec<String> = filtered.iter().map(|u| u.uid.clone()).collect();
-            let w = cx.entity().downgrade();
-            let header_sel = Checkbox::new("au-all").checked(all_selected).on_change({
-                let w = w.clone();
-                move |_, _, cx| {
-                    let ids = all_ids.clone();
-                    w.update(cx, |s, cx| {
-                        if all_selected {
-                            s.selected.clear();
-                        } else {
-                            s.selected = ids.into_iter().collect();
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            });
-            let rows = filtered
-                .iter()
-                .map(|u| {
-                    let sel = self.selected.contains(&u.uid);
-                    let uid = u.uid.clone();
-                    let w = w.clone();
-                    let fg = t.muted_foreground;
-                    let avatar = user_avatar(u, 24., move || {
-                        Icon::new(IconName::User).size(px(12.)).text_color(fg).into_any_element()
-                    }, cx);
-                    let sel_cell = div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(Checkbox::new(SharedString::from(format!("au-sel-{uid}"))).checked(sel).on_change(move |_, _, cx| {
-                            let id = uid.clone();
-                            w.update(cx, |s, cx| {
-                                if !s.selected.remove(&id) {
-                                    s.selected.insert(id);
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        }))
-                        .child(avatar)
-                        .into_any_element();
-                    let mut cells = vec![text_cell(Some(u.uid.clone()), cx)];
-                    for (n, _) in widths.iter().filter(|(n, _)| self.visible_cols.contains(n)) {
-                        cells.push(match *n {
-                            "Display name" => text_cell(Some(u.display_name.clone()), cx),
-                            "Email" => text_cell(u.email.clone(), cx),
-                            "Phone" => text_cell(u.phone.clone(), cx),
-                            "Providers" => providers_cell(&u.providers, cx),
-                            "Provider type" => text_cell(Some(u.provider_type.clone()), cx),
-                            "Created at" => text_cell(u.created_at.clone(), cx),
-                            _ if !u.confirmed && u.last_sign_in_at.is_some() => div().text_color(t.muted_foreground).child("Waiting for verification").into_any_element(),
-                            _ => text_cell(u.last_sign_in_at.clone(), cx),
-                        });
-                    }
-                    (sel, Some(sel_cell), cells)
-                })
-                .collect();
-            render_grid("auth-users-grid", &cols, rows, Some(header_sel.into_any_element()), cx)
-        };
-        let status = if self.error.is_some() {
-            div().text_color(t.destructive).child("Unable to refresh users")
-        } else if self.loading {
-            div().child("Refreshing users…")
-        } else {
-            div().child(format!("Showing {} of {} users", filtered.len(), self.users.len()))
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(t.studio_bg)
-            .text_color(t.foreground)
-            .child(toolbar)
-            .child(div().flex_1().min_h_0().child(body))
-            .child(div().flex().flex_shrink_0().h_9().items_center().justify_between().border_t_1().border_color(t.border).bg(t.studio_bg).px_6().tw_text_xs().text_color(t.muted_foreground).child(status))
-            .into_any_element()
+        let users = self.filtered(cx);
+        self.render_users(&users, cx)
     }
-}
-
-/// `AuthProvidersCell`.
-fn providers_cell(providers: &[String], cx: &App) -> AnyElement {
-    let t = cx.tokens();
-    if providers.is_empty() {
-        return div().text_color(t.muted_foreground).child("-").into_any_element();
-    }
-    let display = providers.iter().map(|p| if let Some(c) = p.strip_prefix("custom:") { c.to_string() } else { provider_name(p) }).collect::<Vec<_>>().join(", ");
-    let n = providers.len();
-    div()
-        .w_full()
-        .flex()
-        .items_center()
-        .tw_text_xs()
-        .children(providers.iter().filter(|p| *p != "-").enumerate().map(|(i, p)| {
-            let inner: AnyElement = if let Some(c) = p.strip_prefix("custom:") {
-                div().tw_text_xs().child(c.chars().next().unwrap_or('?').to_uppercase().to_string()).into_any_element()
-            } else if let Some(icon) = provider_icon(if p == "SAML" { "saml" } else { p }) {
-                // `dark:invert` for github / x → the light variants.
-                let icon = match (t.dark, icon) {
-                    (true, "providers/auth-github-icon.svg") => "providers/auth-github-icon-light.svg",
-                    (false, "providers/auth-x-icon-light.svg") => "providers/auth-x-icon-light.svg",
-                    (_, i) => i,
-                };
-                img(icon).size(px(16.)).into_any_element()
-            } else {
-                Icon::new(IconName::Mail).size(px(12.)).text_color(t.muted_foreground).into_any_element()
-            };
-            let _ = n;
-            div().min_w_6().min_h_6().rounded_full().border_1().border_color(t.studio_border).flex().items_center().justify_center().bg(t.studio_header_bg).overflow_hidden().when(i > 0, |d| d.ml(px(-8.))).child(inner)
-        }))
-        .child(div().ml_1().truncate().child(capitalize(&display)))
-        .into_any_element()
-}
-
-fn capitalize(s: &str) -> String {
-    s.split(' ')
-        .map(|w| {
-            let mut c = w.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 // ---- auth-section-header ------------------------------------------------------------------
@@ -1460,21 +952,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_types() {
-        assert_eq!(map_provider_type("github, email", false), "Social");
-        assert_eq!(map_provider_type("sso:abc", false), "SAML");
-        assert_eq!(map_provider_type("phone", false), "Phone");
-        assert_eq!(map_provider_type("email", false), "-");
-        assert_eq!(map_provider_type("email", true), "Anonymous");
-    }
-
-    #[test]
-    fn search_validation() {
-        assert!(!search_invalid("abc", "email"));
-        assert!(!search_invalid("1234abcd-12", "id"));
-        assert!(search_invalid("zz", "id"));
-        assert!(!search_invalid("+4912", "phone"));
-        assert!(search_invalid("abc", "phone"));
+    fn email_validation() {
         assert!(email_ok("a@b.co"));
         assert!(!email_ok("a@b"));
     }
@@ -1497,7 +975,6 @@ mod tests {
         let u = map_user(&g, &g.rows[0]);
         assert_eq!(u.display_name, "ada");
         assert_eq!(u.providers, vec!["github"]);
-        assert_eq!(u.provider_type, "Social");
         assert!(u.confirmed);
         assert!(u.avatar_url.unwrap().ends_with("s=24"));
     }
@@ -1519,6 +996,7 @@ mod tests {
         assert!(build_save_provider_sql(&c, true, "now").contains("WHERE id = 'id1'"));
         v.remove("issuer");
         assert_eq!(parse_provider_form(&v, "id1", false, true, "", false).unwrap_err(), "Issuer URL is required.");
-        assert!(is_uuid_v4_prefix(&uuid_v4()));
+        let id = uuid_v4();
+        assert_eq!((id.len(), &id[14..15]), (36, "4"));
     }
 }

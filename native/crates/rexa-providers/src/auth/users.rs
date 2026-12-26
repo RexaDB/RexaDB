@@ -1,9 +1,9 @@
-//! The Neon Auth Users presentation from the Tauri app.
+//! The Users tab, shared by Neon Auth and Supabase Auth.
 
 use super::{email_ok, provider_name, ui, user_avatar, AuthUser, AuthUsersView, AUTH_USERS_LIMIT};
 use crate::data_table::{Column, DataTable, Row};
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, SharedString, Window,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, SharedString, WeakEntity, Window,
 };
 use rexa_ui::widgets::{Icon, InputState};
 use rexa_ui::{
@@ -39,22 +39,9 @@ const SORT_OPTIONS: [(&str, &str, &str, &str); 5] = [
 ];
 
 impl AuthUsersView {
-    pub(super) fn render_neon(&self, users: &[AuthUser], cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_users(&self, users: &[AuthUser], cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
-        let can_add = crate::neon::pointer(&self.session).is_some();
-        let add = Button::new("neon-auth-add")
-            .size(ButtonSize::Sm)
-            .icon(IconName::UserPlus)
-            .label("Add user")
-            .disabled(!can_add || self.busy)
-            .on_click(cx.listener(|this, _, window, cx| this.open_neon_user_dialog(window, cx)));
-        let add = if can_add {
-            add.into_any_element()
-        } else {
-            Tooltip::new("User creation is not available through the Neon database connection.")
-                .child(add)
-                .into_any_element()
-        };
+        let add = if self.neon { self.neon_add_button(cx) } else { self.supabase_add_menu(cx) };
         let header = div()
             .flex()
             .items_start()
@@ -77,11 +64,16 @@ impl AuthUsersView {
                             .mt_1()
                             .tw_text_sm()
                             .text_color(t.muted_foreground)
-                            .child("Manage users who have signed up for your Neon Auth project."),
+                            .child(if self.neon {
+                                "Manage users who have signed up for your Neon Auth project."
+                            } else {
+                                "Manage users who have signed up for your Supabase project."
+                            }),
                     ),
             )
             .child(div().flex_shrink_0().child(add));
         let searching = !self.search.read(cx).value().trim().is_empty();
+        let delete = (!self.neon).then(|| cx.entity().downgrade());
         let status = if let Some(err) = &self.error {
             format!("Unable to refresh users: {err}")
         } else if self.loading {
@@ -95,10 +87,10 @@ impl AuthUsersView {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(t.background)
+            .bg(t.studio_bg)
             .text_color(t.foreground)
             .child(header)
-            .child(self.neon_toolbar(cx))
+            .child(self.toolbar(cx))
             .child(
                 div()
                     .flex_1()
@@ -112,7 +104,7 @@ impl AuthUsersView {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .child(self.neon_users_table(users, searching, cx)),
+                            .child(self.users_table(users, searching, delete, cx)),
                     )
                     .child(
                         div()
@@ -142,7 +134,49 @@ impl AuthUsersView {
             .into_any_element()
     }
 
-    fn neon_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn neon_add_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let can_add = crate::neon::pointer(&self.session).is_some();
+        let add = Button::new("neon-auth-add")
+            .size(ButtonSize::Sm)
+            .icon(IconName::UserPlus)
+            .label("Add user")
+            .disabled(!can_add || self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.open_neon_user_dialog(window, cx)));
+        if can_add {
+            add.into_any_element()
+        } else {
+            Tooltip::new("User creation is not available through the Neon database connection.")
+                .child(add)
+                .into_any_element()
+        }
+    }
+
+    fn supabase_add_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        DropdownMenu::new("auth-add")
+            .align(Align::End)
+            .trigger(
+                Button::new("auth-add-button")
+                    .size(ButtonSize::Sm)
+                    .icon(IconName::UserPlus)
+                    .label("Add user")
+                    .icon_end(IconName::ChevronDown)
+                    .disabled(self.busy),
+            )
+            .menu(move |menu, _, _| {
+                let (invite, create) = (weak.clone(), weak.clone());
+                menu.w(176.)
+                    .item(MenuItem::new("Send invitation").icon(IconName::Mail).on_select(move |window, cx| {
+                        invite.update(cx, |this, cx| this.open_user_dialog(true, window, cx)).ok();
+                    }))
+                    .item(MenuItem::new("Create new user").icon(IconName::UserPlus).on_select(move |window, cx| {
+                        create.update(cx, |this, cx| this.open_user_dialog(false, window, cx)).ok();
+                    }))
+            })
+            .into_any_element()
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
         let search = TextInput::new(&self.search)
             .h(28.)
@@ -177,7 +211,7 @@ impl AuthUsersView {
             .value(
                 Status::OPTIONS
                     .iter()
-                    .find(|(value, _, _)| *value == self.neon_status)
+                    .find(|(value, _, _)| *value == self.status)
                     .map(|(_, key, _)| *key),
             )
             .on_change(move |key, _, cx| {
@@ -186,17 +220,17 @@ impl AuthUsersView {
                     .find(|(_, option, _)| *option == key.as_ref())
                 {
                     let _ = weak.update(cx, |this, cx| {
-                        this.neon_status = value;
+                        this.status = value;
                         cx.notify();
                     });
                 }
             });
 
-        let sort = self.neon_table.read(cx).sort;
+        let sort = self.table.read(cx).sort;
         let sort_label = sort
             .and_then(|(key, _)| SORT_OPTIONS.iter().find(|(k, _, _, _)| *k == key))
             .map_or("Created", |(_, label, _, _)| *label);
-        let table = self.neon_table.clone();
+        let table = self.table.clone();
         let sort_menu = DropdownMenu::new("neon-auth-sort")
             .align(Align::End)
             .trigger(
@@ -249,7 +283,7 @@ impl AuthUsersView {
             .child(div().ml_auto().child(sort_menu))
     }
 
-    fn neon_users_table(&self, users: &[AuthUser], searching: bool, cx: &App) -> impl IntoElement {
+    fn users_table(&self, users: &[AuthUser], searching: bool, delete: Option<WeakEntity<Self>>, cx: &App) -> impl IntoElement {
         let empty = if self.loading && self.users.is_empty() {
             Spinner::new(24.).into_any_element()
         } else if let Some(error) = &self.error {
@@ -265,7 +299,7 @@ impl AuthUsersView {
                     "There are currently no users based on the filters applied",
                 )
             } else {
-                match self.neon_status {
+                match self.status {
                     Status::All => ("No users in your project", "There are currently no users who signed up to your project"),
                     Status::Verified => ("No verified users", "There are currently no verified users in your project. Change the status filter to see the other accounts."),
                     Status::Unverified => ("No unverified users", "There are currently no unverified users in your project. Change the status filter to see the other accounts."),
@@ -290,7 +324,7 @@ impl AuthUsersView {
                 .into_any_element()
         };
 
-        DataTable::new("neon-auth-users", &self.neon_table)
+        DataTable::new("auth-users", &self.table)
             .fill()
             .columns([
                 Column::new("user", "User").fr(1.4).sortable(),
@@ -299,7 +333,7 @@ impl AuthUsersView {
                 Column::new("created", "Created").fr(0.8).right().sortable(),
                 Column::new("id", "User ID").fr(1.1).sortable(),
             ])
-            .rows(users.iter().map(|user| user_row(user, cx)))
+            .rows(users.iter().map(|user| user_row(user, delete.clone(), cx)))
             .empty(empty)
     }
 
@@ -402,7 +436,7 @@ impl AuthUsersView {
     }
 }
 
-fn user_row(user: &AuthUser, cx: &App) -> Row {
+fn user_row(user: &AuthUser, delete: Option<WeakEntity<AuthUsersView>>, cx: &App) -> Row {
     let t = cx.tokens();
     let name = if user.display_name == "—" {
         "Unnamed user"
@@ -439,15 +473,7 @@ fn user_row(user: &AuthUser, cx: &App) -> Row {
         "Unverified"
     };
     let success = t.var_or("--success", rexa_ui::tw("emerald-500"));
-    let method = if user.providers.is_empty() {
-        "Email".into()
-    } else {
-        user.providers
-            .iter()
-            .map(|provider| provider_name(provider))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let method = sign_in_method(user);
     let created = user.created_raw.as_deref().and_then(ui::parse_ts);
     let created_label = created
         .as_ref()
@@ -495,6 +521,7 @@ fn user_row(user: &AuthUser, cx: &App) -> Row {
                                 .child(
                                     user.email
                                         .clone()
+                                        .or_else(|| user.phone.clone())
                                         .unwrap_or_else(|| "No email address".into()),
                                 ),
                         ),
@@ -547,8 +574,40 @@ fn user_row(user: &AuthUser, cx: &App) -> Row {
                             .icon(IconName::Copy)
                             .on_click(move |_, _, cx| ui::copy(uid.clone(), "User ID copied", cx)),
                     ),
-                ),
+                )
+                .children(delete.map(|view| {
+                    let id = user.uid.clone();
+                    let label = user.email.clone().or_else(|| user.phone.clone()).unwrap_or_else(|| "this user".into());
+                    Tooltip::new("Delete user").child(
+                        Button::new(SharedString::from(format!("auth-delete-{}", user.uid)))
+                            .ghost()
+                            .size(ButtonSize::IconXs)
+                            .icon(IconName::Trash)
+                            .on_click(move |_, _, cx| {
+                                let (id, label) = (id.clone(), label.clone());
+                                view.update(cx, |this, cx| this.delete_user(id, label, cx)).ok();
+                            }),
+                    )
+                })),
         )
+}
+
+/// "Email", "GitHub, Google", "Anonymous": how the user signs in.
+fn sign_in_method(user: &AuthUser) -> String {
+    if user.anonymous {
+        return "Anonymous".into();
+    }
+    let names: Vec<String> = user
+        .providers
+        .iter()
+        .filter(|p| p.as_str() != "unknown")
+        .map(|p| p.strip_prefix("custom:").map_or_else(|| provider_name(p), str::to_string))
+        .collect();
+    match (names.is_empty(), &user.email, &user.phone) {
+        (false, _, _) => names.join(", "),
+        (true, None, Some(_)) => "Phone".into(),
+        _ => "Email".into(),
+    }
 }
 
 pub(super) fn relative_date(date: &chrono::DateTime<chrono::Local>) -> String {
@@ -571,5 +630,26 @@ pub(super) fn relative_date(date: &chrono::DateTime<chrono::Local>) -> String {
         format!("in {duration}")
     } else {
         format!("{duration} ago")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sign_in_method, AuthUser};
+
+    #[test]
+    fn sign_in_methods() {
+        let user = |providers: &[&str], email: Option<&str>, phone: Option<&str>, anonymous: bool| AuthUser {
+            providers: providers.iter().map(|p| p.to_string()).collect(),
+            email: email.map(str::to_string),
+            phone: phone.map(str::to_string),
+            anonymous,
+            ..AuthUser::default()
+        };
+        assert_eq!(sign_in_method(&user(&["email"], Some("a@b.co"), None, false)), "Email");
+        assert_eq!(sign_in_method(&user(&["github", "google"], Some("a@b.co"), None, false)), "GitHub, Google");
+        assert_eq!(sign_in_method(&user(&["custom:acme", "SAML"], None, None, false)), "acme, SAML");
+        assert_eq!(sign_in_method(&user(&["unknown"], None, Some("+4912"), false)), "Phone");
+        assert_eq!(sign_in_method(&user(&[], None, None, true)), "Anonymous");
     }
 }

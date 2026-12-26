@@ -1,7 +1,7 @@
 //! Auth Sessions, laid out like the Users screen: title header, a toolbar
 //! (search, status filter, refresh, sort) and a five-column `DataTable`.
 
-use super::neon_users::relative_date;
+use super::users::relative_date;
 use super::{is_neon, on_refresh, ui, user_avatar, AuthUser};
 use crate::common::Grid;
 use crate::data_table::{Column, DataTable, Row, TableState};
@@ -465,7 +465,7 @@ impl Render for AuthSessionsView {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(t.background)
+            .bg(t.studio_bg)
             .text_color(t.foreground)
             .child(header)
             .child(self.toolbar(cx))
