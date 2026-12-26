@@ -15,7 +15,7 @@
 # testing
 /coverage
 
-# next.js
+# Old web app build output
 /.next/
 /out/
 
@@ -68,19 +68,13 @@ auth-storage.json
 # packaging-time main.js backup (created by dist scripts)
 main.js.clean
 
-# Tauri
-/src-tauri/target/
-/src-tauri/gen/
-/src-tauri/binaries/
-/src-tauri/icons/icon.png
-/src-tauri/resources
+# Build leftovers of the removed Tauri app and its server
+/src-tauri/
 
 # Release artifacts (build output, never commit)
 /release-*/
 
-# Server
-/server/node_modules/
-server/index
+/server/
 
 # AI assistant skill config (local tooling, not part of the app)
 .agents/
@@ -124,7 +118,7 @@ skills-lock.json
 
 # Oracle bridge build output (binary + rust target, never commit)
 /resources/oracle-bridge/
-/src-tauri/oracle-bridge/target/
+/native/oracle-bridge/target/
 
 # Nix
 /result

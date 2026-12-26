@@ -1,8 +1,6 @@
 #!/usr/bin/env bun
 // Build bridge.jar + minimal JRE for the JDBC bridge (resources/java-bridge/dist).
 // Skips when artifacts already exist unless --force is passed.
-// Tauri validates `bundle.resources` at compile time, so `tauri dev` /
-// `tauri build` hard-fail when dist/ is missing (it is gitignored).
 import { spawnSync } from "child_process";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";

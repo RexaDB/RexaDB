@@ -9,7 +9,7 @@ These can happen without you doing anything in the moment.
 
 | Request | Goes to | When | How to stop it |
 | --- | --- | --- | --- |
-| Update check | `github.com` (the updater), plus `api.github.com` for Nix installs | Desktop app launch | Turn off **Settings → Advanced → Check for Updates Automatically** |
+| Update check | `github.com` (the updater) | Desktop app launch | Turn off **Settings → Advanced → Check for Updates Automatically** |
 | Error reports | The RexaDB backend | Only after you turn on **Settings → Advanced → Send Diagnostics** (off by default) | Leave it off. Errors are then only written to the local log |
 | Session refresh, profile and settings sync | The RexaDB backend | Only while signed in | Use local mode (no account) |
 
@@ -25,7 +25,7 @@ These only happen when you use the feature.
 
 | Feature | Goes to |
 | --- | --- |
-| Check for Updates, and downloading an update | `github.com`, `api.github.com` |
+| Check for Updates, and downloading an update | `github.com` |
 | Sign-in, teams, workspace sharing | The RexaDB backend, or the workspace server you connect to |
 | Theme marketplace | The RexaDB backend, and the VS Code theme source if you import one |
 | Ask AI and SQL AI | The provider you configure, such as Anthropic, OpenAI, Google or Kilo |

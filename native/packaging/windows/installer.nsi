@@ -22,7 +22,7 @@
 !define OUT_FILE "RexaDB-setup.exe"
 !endif
 !ifndef ICON_FILE
-!define ICON_FILE "..\..\..\src-tauri\icons\icon.ico"
+!define ICON_FILE "..\icons\icon.ico"
 !endif
 
 Name "RexaDB"

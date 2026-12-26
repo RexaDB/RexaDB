@@ -237,7 +237,7 @@ pub(crate) fn resource_dirs() -> Vec<PathBuf> {
     }
     if let Ok(cwd) = std::env::current_dir() {
         out.push(cwd.clone());
-        // Repository checkout (dev): native/… → ../resources, ../src-tauri.
+        // Repository checkout (dev): native/… → ../resources.
         for up in [cwd.clone(), cwd.join(".."), cwd.join("../..")] {
             out.push(up.join("resources/java-bridge/dist"));
             out.push(up.join("resources"));

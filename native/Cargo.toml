@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["oracle-bridge"]
 
 [workspace.package]
 version = "0.1.0"

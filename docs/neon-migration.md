@@ -45,9 +45,8 @@ also binds the original account ID.
 
 GPUI uses Neon Auth email OTP and the Neon Data API. Sign in again after upgrading.
 Cloud sync saves encrypted snapshots on demand. Database contents stay local.
-The web client uses neon-js with its Supabase-compatible method adapter.
 App endpoints can be overridden in pairs via REXA_NEON_AUTH_URL and
-REXA_NEON_DATA_API_URL or NEXT_PUBLIC_NEON_AUTH_URL and NEXT_PUBLIC_NEON_DATA_API_URL.
+REXA_NEON_DATA_API_URL.
 Keep privileged database connection strings out of client builds.
 
 The updates function is deployed. Both /mac-arm64/latest-mac.yml and
@@ -59,9 +58,7 @@ Other functions are not deployed. Do not deploy the one-off dbmigrate importer.
 Authenticated functions require NEON_DATA_API_URL for the same branch.
 PlanetScale OAuth needs the provider secret and registered callback URL.
 Polar integrations need new endpoint registration and secrets. The session
-sweeper has no schedule. Gift code tables are absent. Neon Auth rejected
-tauri://localhost as a trusted origin, so packaged Tauri needs a separate
-auth integration before release.
+sweeper has no schedule. Gift code tables are absent.
 
 The October counts above are historical. Reconcile source changes and avatar
 references with authenticated source access before retiring Supabase. Preserve

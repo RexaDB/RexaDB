@@ -4,17 +4,17 @@
 //! the connections-home update pill and Settings → Advanced).
 //!
 //! Native builds are published by `.github/workflows/native-build.yml` as
-//! `latest-native.json` on GitHub’s latest versioned release. The Tauri manifest
-//! (`plugins.updater.endpoints` in src-tauri/tauri.conf.json) is used as a
-//! fallback so older/transitional builds still work, but a Tauri-only release
-//! is never treated as a native update (see `check_for_updates`).
+//! `latest-native.json` on GitHub’s latest versioned release. The shared
+//! `latest.json` (which old Tauri installs poll to update into this app) is
+//! used as a fallback, but a release without native entries is never treated
+//! as an update (see `check_for_updates`).
 //! Downloading / installing lives in `update_install.rs`.
 
 use gpui::App;
 use rexa_core::update::UpdateState;
 use std::time::Duration;
 
-/// `tauri.conf.json` → `plugins.updater.endpoints[0]`.
+/// The manifest old Tauri installs read; the fallback here.
 pub const UPDATE_ENDPOINT: &str = "https://github.com/RexaDB/RexaDB/releases/latest/download/latest.json";
 /// Native-only manifest (published by the GPUI/native release workflow). Checked
 /// in addition to the shared manifest so native releases can ship without
@@ -27,9 +27,9 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
 pub const DISMISSED_KEY: &str = "rexa-db-dismissed-update";
 
-/// The app's version (`getVersion()`), from src-tauri/tauri.conf.json.
+/// The app's version, from native/release.json.
 pub fn app_version() -> String {
-    let conf: serde_json::Value = serde_json::from_str(include_str!("../../../../src-tauri/tauri.conf.json")).unwrap_or_default();
+    let conf: serde_json::Value = serde_json::from_str(include_str!("../../../release.json")).unwrap_or_default();
     conf.get("version").and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
@@ -78,7 +78,12 @@ fn set_state(cx: &mut App, f: impl FnOnce(&mut UpdateState)) {
 pub fn init(cx: &mut App) {
     cx.set_global(rexa_core::update::UpdateActions { download: download_update, install: install_update });
     let version = app_version();
-    set_state(cx, |s| s.current_version = version);
+    // Set by the Nix package (nix/rexadb.nix): its store path is read-only.
+    let nix = std::env::var("REXADB_INSTALL_KIND").is_ok_and(|v| v == "nix");
+    set_state(cx, |s| {
+        s.current_version = version;
+        s.nix = nix;
+    });
     if crate::persist::read_switch(crate::model::AUTO_UPDATE_CHECKS_STORAGE_KEY, true)
         && std::env::var("REXA_NO_UPDATE_CHECK").is_err()
     {
@@ -164,6 +169,10 @@ pub fn check_for_updates(cx: &mut App) {
 pub fn download_update(cx: &mut App) {
     let s = state(cx);
     if s.downloading || s.update_downloaded || !s.update_available {
+        return;
+    }
+    if s.nix {
+        rexa_ui::toast::info("Installed with Nix. Run `nix flake update` and rebuild, or `nix profile upgrade`.", cx);
         return;
     }
     set_state(cx, |s| {

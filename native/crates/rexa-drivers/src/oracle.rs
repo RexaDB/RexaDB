@@ -4,7 +4,7 @@
 //! protocol as the JDBC bridge — `bridge.rs`). The binary is looked up in
 //! `$REXADB_ORACLE_BRIDGE`, `$RESOURCEDIR[/bin|/oracle-bridge]`, next to the
 //! executable / in the app bundle, and the repo's
-//! `src-tauri/oracle-bridge/target/{debug,release}`.
+//! `native/oracle-bridge/target/{debug,release}`.
 //!
 //! Connection strings: `oracle://user:pass@host:1521/SERVICE?sslmode=disable`
 //! or `oracle://user:pass@host:1521/?sid=ORCL` (SID mode).
@@ -127,7 +127,7 @@ fn locate() -> Result<(PathBuf, Vec<String>)> {
     }
     if let Ok(cwd) = std::env::current_dir() {
         for up in [cwd.clone(), cwd.join(".."), cwd.join("../..")] {
-            for p in ["src-tauri/oracle-bridge/target/release", "src-tauri/oracle-bridge/target/debug", "src-tauri/binaries"] {
+            for p in ["native/oracle-bridge/target/release", "native/oracle-bridge/target/debug"] {
                 candidates.push(up.join(p).join(name));
             }
         }
@@ -136,7 +136,7 @@ fn locate() -> Result<(PathBuf, Vec<String>)> {
         .into_iter()
         .find(|p| p.is_file())
         .map(|p| (p, Vec::new()))
-        .ok_or_else(|| anyhow::anyhow!("rexadb-oracle-bridge not found. Build it with: cargo build --manifest-path src-tauri/oracle-bridge/Cargo.toml"))
+        .ok_or_else(|| anyhow::anyhow!("rexadb-oracle-bridge not found. Build it with: cargo build --manifest-path native/oracle-bridge/Cargo.toml"))
 }
 
 pub struct OracleDriver {

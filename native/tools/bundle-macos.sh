@@ -8,16 +8,15 @@
 #   RexaDB_<ver>_<arch>.app.tar.gz (+ .sig when TAURI_SIGNING_PRIVATE_KEY[_PATH] is set),
 #   latest-darwin-<arch>.json (the platform snippet for latest-native.json)
 #
-# Same formats as the Tauri release (scripts/release-macos.sh), so the native
-# app is delivered through the same updater feed. Nothing is uploaded.
+# Nothing is uploaded; .github/workflows/native-build.yml publishes releases.
 #
-# Signing identity: $APPLE_SIGNING_IDENTITY, else bundle.macOS.signingIdentity from tauri.conf.json.
+# Signing identity: $APPLE_SIGNING_IDENTITY, else signingIdentity from native/release.json.
 # Notarization (--notarize): $NOTARY_PROFILE (xcrun notarytool keychain profile),
 #   or $APPLE_ID + $APPLE_PASSWORD + $APPLE_TEAM_ID.
 # --dev reuses the debug build (fast smoke test of the packaging; never ship it).
 set -euo pipefail
 here=${0:A:h}; native=${here:h}; repo=${native:h}
-conf=$repo/src-tauri/tauri.conf.json
+conf=$native/release.json
 
 arch=$(uname -m | sed 's/arm64/aarch64/'); duckdb=1; dev=0; notarize=0; sign=1
 while (( $# )); do
@@ -35,7 +34,7 @@ done
 json() { /usr/bin/python3 -c "import json,sys; d=json.load(open('$conf')); print(eval(sys.argv[1]))" "$1"; }
 version=$(json "d['version']")
 identifier=$(json "d['identifier']")
-identity=${APPLE_SIGNING_IDENTITY:-$(json "d['bundle']['macOS']['signingIdentity']")}
+identity=${APPLE_SIGNING_IDENTITY:-$(json "d['signingIdentity']")}
 triple=$arch-apple-darwin
 out=$native/dist/$arch
 target=${CARGO_TARGET_DIR:-/Volumes/Flaxo/rexadb-native-target/target}
@@ -55,10 +54,10 @@ app=$out/RexaDB.app
 mkdir -p $app/Contents/{MacOS,Resources}
 cp $bin $app/Contents/MacOS/rexadb
 sed -e "s/@VERSION@/$version/g" -e "s/@IDENTIFIER@/$identifier/g" $native/packaging/macos/Info.plist > $app/Contents/Info.plist
-cp $repo/src-tauri/icons/icon.icns $app/Contents/Resources/icon.icns
+cp $native/packaging/icons/icon.icns $app/Contents/Resources/icon.icns
 printf 'APPL????' > $app/Contents/PkgInfo
 
-# The resources tauri.conf.json bundles (JDBC bridge + JRE, Oracle bridge), when built.
+# JDBC bridge + JRE and Oracle bridge, when built.
 res=$app/Contents/Resources
 [[ -f $repo/resources/java-bridge/dist/bridge.jar ]] && cp $repo/resources/java-bridge/dist/bridge.jar $res/
 [[ -d $repo/resources/java-bridge/dist/jre ]] && cp -a $repo/resources/java-bridge/dist/jre $res/jre
@@ -106,7 +105,7 @@ rm -rf $stage
 
 if (( notarize )); then
   echo "==> Notarizing"
-  # Same keychain items scripts/build-release-macos.sh saves ("RexaDB Apple ID").
+  # Local fallback: keychain items labelled "RexaDB Apple ID".
   : ${APPLE_ID:=$(security find-generic-password -l "RexaDB Apple ID" -a APPLE_ID -w 2>/dev/null || true)}
   : ${APPLE_PASSWORD:=$(security find-generic-password -l "RexaDB Apple ID" -a APPLE_PASSWORD -w 2>/dev/null || true)}
   : ${APPLE_TEAM_ID:=B5UL5U45T7}
@@ -119,17 +118,17 @@ if (( notarize )); then
   xcrun stapler staple $dmg
 fi
 
-# Updater artifact: the .app as tar.gz, minisign-signed with the Tauri updater key.
+# Updater artifact: the .app as tar.gz, minisign-signed with the updater key.
 updater=$out/RexaDB_${version}_${arch}.app.tar.gz
 tar -C $out -czf $updater RexaDB.app
 signature=""
-# Local key (scripts/release-macos.sh): ~/.tauri/rexadb-updater.key + TAURI_KEY_PASSWORD.
+# Local key: ~/.tauri/rexadb-updater.key + TAURI_KEY_PASSWORD.
 if [[ -z ${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-} && -f ~/.tauri/rexadb-updater.key && -n ${TAURI_KEY_PASSWORD:-} ]]; then
   export TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/rexadb-updater.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_KEY_PASSWORD
 fi
 if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-} ]]; then
   echo "==> Signing updater bundle"
-  $repo/node_modules/.bin/tauri signer sign -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" $updater
+  npx --yes @tauri-apps/cli@2 signer sign -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" $updater
   signature=$(cat $updater.sig)
 else
   echo "    (TAURI_SIGNING_PRIVATE_KEY not set: updater bundle left unsigned — the app will refuse it)"

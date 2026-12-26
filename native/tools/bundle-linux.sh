@@ -5,7 +5,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); native=$(dirname "$here"); repo=$(dirname "$native")
 features="--features duckdb"; [ "${1:-}" = "--no-duckdb" ] && features=""
-version=$(python3 -c "import json; print(json.load(open('$repo/src-tauri/tauri.conf.json'))['version'])")
+version=$(python3 -c "import json; print(json.load(open('$native/release.json'))['version'])")
 arch=$(uname -m)
 target=${CARGO_TARGET_DIR:-$native/target}
 cargo build --release -p rexa-app --manifest-path "$native/Cargo.toml" $features
@@ -16,7 +16,7 @@ cp "$target/release/rexadb" "$app/usr/bin/rexadb"
 # Resources are looked up in ../lib/RexaDB next to the binary (rexa-drivers bridge::resource_dirs).
 [ -f "$repo/resources/java-bridge/dist/bridge.jar" ] && cp "$repo/resources/java-bridge/dist/bridge.jar" "$app/usr/lib/RexaDB/"
 [ -d "$repo/resources/java-bridge/dist/jre" ] && cp -a "$repo/resources/java-bridge/dist/jre" "$app/usr/lib/RexaDB/jre"
-cp "$repo/src-tauri/icons/128x128@2x.png" "$app/rexadb.png"
+cp "$native/packaging/icons/128x128@2x.png" "$app/rexadb.png"
 cat > "$app/rexadb.desktop" <<DESK
 [Desktop Entry]
 Type=Application
@@ -43,7 +43,7 @@ ARCH=$arch "$tool" "$app" "$image"
 
 signature=""
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]; then
-  npx tauri signer sign -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" "$image"
+  npx --yes @tauri-apps/cli@2 signer sign -p "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" "$image"
   signature=$(cat "$image.sig")
 fi
 cat > "$out/latest-linux-$arch.json" <<JSON

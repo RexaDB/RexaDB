@@ -13,7 +13,7 @@
 //!   zip gets a clear error instead of silently installing a second copy.
 //!
 //! Every artifact must carry a minisign signature that verifies against the
-//! updater public key from `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`);
+//! updater public key from `native/release.json` (`updaterPubkey`);
 //! unsigned or tampered downloads are rejected before anything is touched.
 
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -27,10 +27,10 @@ use std::time::Duration;
 /// long client timeout.
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `plugins.updater.pubkey` (base64 of the minisign public key file).
+/// `updaterPubkey` (base64 of the minisign public key file).
 pub fn updater_pubkey() -> String {
-    let conf: serde_json::Value = serde_json::from_str(include_str!("../../../../src-tauri/tauri.conf.json")).unwrap_or_default();
-    conf.pointer("/plugins/updater/pubkey").and_then(|v| v.as_str()).unwrap_or_default().to_string()
+    let conf: serde_json::Value = serde_json::from_str(include_str!("../../../release.json")).unwrap_or_default();
+    conf.get("updaterPubkey").and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
 /// The native build's platform key in the native manifest: `native-{os}-{arch}`.

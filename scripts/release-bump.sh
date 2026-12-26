@@ -5,20 +5,19 @@
 # Steps:
 #   1. Refuse to run with dirty tracked files (commit or stash first)
 #   2. Switch to master and fast-forward it from origin
-#   3. Verify everything builds (Next.js + sidecar server) BEFORE bumping
-#   4. Bump version in package.json + Tauri files + flake.nix
-#        (src-tauri/tauri.conf.json, src-tauri/Cargo.toml,
-#         src-tauri/Cargo.lock [rexa-db entry only], flake.nix [version only])
-#   5. Commit ("chore: bump version to X.Y.Z") and create lightweight tag vX.Y.Z
+#   3. Run the native tests BEFORE bumping
+#   4. Bump the version in native/release.json (the only place it lives)
+#   5. Commit ("chore: bump version to X.Y.Z") and create the lightweight tag
+#      native-vX.Y.Z, which makes native-build.yml publish the release
 #   6. Optionally push commit + tag with --push
 #
 # Usage:
 #   ./scripts/release-bump.sh [version] [--push] [--no-verify] [--yes]
 #
 #   version        Explicit version (e.g. 1.3.23). If omitted, the patch
-#                  component of master's package.json version is incremented.
+#                  component of the current version is incremented.
 #   --push         Push the bump commit and tag to origin after tagging.
-#   --no-verify    Skip the pre-bump build verification (not recommended).
+#   --no-verify    Skip the pre-bump tests (not recommended).
 #   --yes, -y      Skip the confirmation prompt.
 #   --help, -h     Show this help.
 #
@@ -71,7 +70,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ── Preflight: required tools ────────────────────────────────────────────────
-for cmd in git node bun; do
+for cmd in git node cargo; do
   if ! command -v "$cmd" &>/dev/null; then
     fail "'$cmd' is not installed or not on PATH."
     exit 1
@@ -118,10 +117,10 @@ else
 fi
 
 # ── Step 2: resolve target version ───────────────────────────────────────────
-CURRENT_VERSION="$(node -p "require('./package.json').version")"
+CURRENT_VERSION="$(node -p "require('./native/release.json').version")"
 if [[ -z "$REQUESTED_VERSION" ]]; then
   if ! [[ "$CURRENT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-    fail "Cannot auto-increment: package.json version '$CURRENT_VERSION' is not semver X.Y.Z. Pass a version explicitly."
+    fail "Cannot auto-increment: version '$CURRENT_VERSION' is not semver X.Y.Z. Pass a version explicitly."
     exit 1
   fi
   NEW_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
@@ -139,29 +138,24 @@ if [[ "$NEW_VERSION" == "$CURRENT_VERSION" ]]; then
   exit 1
 fi
 
-if git rev-parse "v${NEW_VERSION}" >/dev/null 2>&1; then
-  fail "Tag v${NEW_VERSION} already exists. Pick a different version."
+if git rev-parse "native-v${NEW_VERSION}" >/dev/null 2>&1; then
+  fail "Tag native-v${NEW_VERSION} already exists. Pick a different version."
   exit 1
 fi
 
 # ── Step 3: verify everything builds BEFORE bumping ──────────────────────────
 if [[ "$VERIFY" == true ]]; then
-  log "${BOLD}Verifying build (Next.js)...${NC}"
-  bun run build
-  success "Next.js build passed"
-
-  log "${BOLD}Verifying build (sidecar server)...${NC}"
-  bun run server:build
-  success "Server build passed"
+  log "${BOLD}Running native tests...${NC}"
+  (cd native && cargo test --workspace)
+  success "Native tests passed"
 else
-  warn "Skipping build verification (--no-verify)"
+  warn "Skipping tests (--no-verify)"
 fi
 
 # ── Step 4: confirm ──────────────────────────────────────────────────────────
 if [[ "$ASSUME_YES" != true ]]; then
   echo ""
   echo -e "  Bump ${BOLD}${CURRENT_VERSION}${NC} → ${BOLD}${GREEN}${NEW_VERSION}${NC} on ${BOLD}master${NC}$( [[ "$PUSH" == true ]] && echo " + push to origin" || echo " (no push)" )?"
-  echo -e "  Files: package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock, flake.nix"
   read -r -p "  Continue? [y/N] " answer
   if ! [[ "$answer" =~ ^[Yy]$ ]]; then
     log "Aborted."
@@ -169,90 +163,32 @@ if [[ "$ASSUME_YES" != true ]]; then
   fi
 fi
 
-# ── Step 5: bump version everywhere (incl. Tauri) ────────────────────────────
+# ── Step 5: bump the version ─────────────────────────────────────────────────
 log "Bumping version to $NEW_VERSION..."
-
-# Single-line, diff-minimal replacements (keeps formatting identical).
 node -e "
 const fs = require('fs');
-const from = '$CURRENT_VERSION';
-const to = '$NEW_VERSION';
-const edits = [
-  ['./package.json', '\"version\": \"' + from + '\"'],
-  ['./src-tauri/tauri.conf.json', '\"version\": \"' + from + '\"'],
-  ['./src-tauri/Cargo.toml', 'version = \"' + from + '\"'],
-  ['./flake.nix', 'version = \"' + from + '\"'],
-];
-for (const [file, needle] of edits) {
-  const content = fs.readFileSync(file, 'utf8');
-  if (!content.includes(needle)) {
-    console.error('Expected version string not found in ' + file);
-    process.exit(1);
-  }
-  fs.writeFileSync(file, content.replace(needle, needle.replace(from, to)));
-  console.log('  updated ' + file);
-}
-// Cargo.lock: only the rexa-db package entry (identified by preceding name line).
-const lockFile = './src-tauri/Cargo.lock';
-let lock = fs.readFileSync(lockFile, 'utf8');
-const lockNeedle = 'name = \"rexa-db\"\nversion = \"' + from + '\"';
-if (!lock.includes(lockNeedle)) {
-  console.error('rexa-db entry not found in ' + lockFile);
-  process.exit(1);
-}
-lock = lock.replace(lockNeedle, 'name = \"rexa-db\"\nversion = \"' + to + '\"');
-fs.writeFileSync(lockFile, lock);
-console.log('  updated ' + lockFile);
+const file = './native/release.json';
+const text = fs.readFileSync(file, 'utf8').replace('\"version\": \"$CURRENT_VERSION\"', '\"version\": \"$NEW_VERSION\"');
+if (JSON.parse(text).version !== '$NEW_VERSION') { console.error('Could not update ' + file); process.exit(1); }
+fs.writeFileSync(file, text);
 "
+success "Version bumped to $NEW_VERSION in native/release.json"
 
-# Sanity check: every version file must now read exactly NEW_VERSION, and the
-# old version must be gone as a parsed field (substring grep would false-match
-# 1.3.23 inside 1.3.230, so compare exact fields instead).
-node -e "
-const fs = require('fs');
-const oldV = '$CURRENT_VERSION';
-const newV = '$NEW_VERSION';
-const failures = [];
-const pkg = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
-if (pkg.version !== newV) failures.push('package.json version=' + pkg.version);
-const tauri = JSON.parse(fs.readFileSync('./src-tauri/tauri.conf.json', 'utf8'));
-if (tauri.version !== newV) failures.push('tauri.conf.json version=' + tauri.version);
-const toml = fs.readFileSync('./src-tauri/Cargo.toml', 'utf8');
-const tomlMatch = toml.match(/^\s*version\s*=\s*\"([^\"]+)\"/m);
-if (!tomlMatch || tomlMatch[1] !== newV) failures.push('Cargo.toml version=' + (tomlMatch ? tomlMatch[1] : '<none>'));
-const lock = fs.readFileSync('./src-tauri/Cargo.lock', 'utf8');
-const lockMatch = lock.match(/name\s*=\s*\"rexa-db\"\s*\nversion\s*=\s*\"([^\"]+)\"/);
-if (!lockMatch || lockMatch[1] !== newV) failures.push('Cargo.lock rexa-db version=' + (lockMatch ? lockMatch[1] : '<none>'));
-const flake = fs.readFileSync('./flake.nix', 'utf8');
-const flakeMatch = flake.match(/^\s*version\s*=\s*\"([^\"]+)\";/m);
-if (!flakeMatch || flakeMatch[1] !== newV) failures.push('flake.nix version=' + (flakeMatch ? flakeMatch[1] : '<none>'));
-for (const v of [pkg.version, tauri.version, tomlMatch && tomlMatch[1], lockMatch && lockMatch[1], flakeMatch && flakeMatch[1]]) {
-  if (v === oldV) failures.push('stale version ' + oldV + ' still present');
-}
-if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-console.log('  versions verified: ' + newV);
-"
-if [[ $? -ne 0 ]]; then
-  fail "Stale version $CURRENT_VERSION still present after bump."
-  exit 1
-fi
-success "Version bumped to $NEW_VERSION in all 5 files"
-
-# ── Step 6: commit + lightweight tag (matches existing vX.Y.Z tag style) ────
-git add package.json src-tauri/Cargo.lock src-tauri/Cargo.toml src-tauri/tauri.conf.json flake.nix
+# ── Step 6: commit + lightweight tag ─────────────────────────────────────────
+git add native/release.json
 git commit -m "chore: bump version to ${NEW_VERSION}"
-git tag "v${NEW_VERSION}"
-success "Committed ($(git rev-parse --short HEAD)) and tagged v${NEW_VERSION}"
+git tag "native-v${NEW_VERSION}"
+success "Committed ($(git rev-parse --short HEAD)) and tagged native-v${NEW_VERSION}"
 
 # ── Step 7: optionally push ──────────────────────────────────────────────────
 if [[ "$PUSH" == true ]]; then
   log "Pushing master + tag to origin..."
   git push origin master
-  git push origin "v${NEW_VERSION}"
-  success "Pushed master and v${NEW_VERSION}"
+  git push origin "native-v${NEW_VERSION}"
+  success "Pushed master and native-v${NEW_VERSION}"
 else
   log "Not pushing (pass --push to push commit + tag to origin)."
-  log "To push later: git push origin master && git push origin v${NEW_VERSION}"
+  log "To push later: git push origin master && git push origin native-v${NEW_VERSION}"
 fi
 
 success "${BOLD}Release bump to ${NEW_VERSION} complete.${NC}"

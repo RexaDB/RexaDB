@@ -1,5 +1,10 @@
 # Porting RexaDB to GPUI
 
+> The port is done and the old app is no longer on master. Paths such as
+> `../components`, `../lib`, `../server` and `../src-tauri`, here and in
+> `Port of …` comments, refer to commit `25aa71bd`:
+> `git show 25aa71bd:<path>`.
+
 Goal: the native app must **look and behave exactly like the existing app**
 (Next.js UI in `../components`, `../app`, `../hooks`, logic in `../lib`,
 Bun sidecar in `../server`, Tauri shell in `../src-tauri`). It is a port, not

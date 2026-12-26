@@ -3,7 +3,8 @@ name: Native build (GPUI)
 # Builds the native (Rust/GPUI) app on macOS, Linux and Windows and uploads
 # packages as workflow artifacts. On native-v* tags it also publishes them to a
 # GitHub Release and merges native updater snippets into latest-native.json (using
-# native-* platform keys, which coexist with the Tauri updater entries).
+# native-* platform keys). The same artifacts are listed in latest.json so old
+# Tauri installs update into this app.
 on:
   workflow_dispatch:
     inputs:
@@ -69,7 +70,7 @@ jobs:
         shell: bash
         run: cd native && cargo test --workspace
 
-      # ---------- JDBC bridge (bridge.jar + jlinked JRE), as build.yml does ----------
+      # ---------- JDBC bridge (bridge.jar + jlinked JRE) ----------
       # Not checked in; every package below ships it next to the binary.
       - name: Build Java bridge (Docker)
         if: runner.os == 'Linux'
@@ -148,7 +149,6 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          npm install --no-save @tauri-apps/cli >/dev/null
           args=(--notarize); [ -z "$FEATURES" ] && args+=(--no-duckdb)
           native/tools/bundle-macos.sh "${args[@]}"
 
@@ -158,7 +158,6 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: |
-          npm install --no-save @tauri-apps/cli >/dev/null
           native/tools/bundle-linux.sh
 
       # ---------- Windows: portable zip + NSIS installer (updater-compatible) ----------
@@ -174,7 +173,7 @@ jobs:
           set -euo pipefail
           cd native
           cargo build --release -p rexa-app $FEATURES
-          VERSION=$(node -p "require('../src-tauri/tauri.conf.json').version")
+          VERSION=$(node -p "require('./release.json').version")
 
           # Keep staging outside native/dist so only the final zip/installer are
           # collected as artifacts (not the whole unpacked app + JRE).
@@ -192,7 +191,7 @@ jobs:
           # script-relative paths resolve predictably.
           cp -r "$APP" "$STAGE/RexaDB"
           cp packaging/windows/installer.nsi "$STAGE/installer.nsi"
-          ICON="$(cygpath -m "$GITHUB_WORKSPACE/src-tauri/icons/icon.ico")"
+          ICON="$(cygpath -m "$GITHUB_WORKSPACE/native/packaging/icons/icon.ico")"
           MAKENSIS="$(command -v makensis || true)"
           [ -n "$MAKENSIS" ] || MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
           (cd "$STAGE" && "$MAKENSIS" -DVERSION="$VERSION" -DSOURCE_DIR="RexaDB" -DOUT_FILE="RexaDB_${VERSION}_x64-setup.exe" -DICON_FILE="$ICON" installer.nsi)
@@ -207,16 +206,13 @@ jobs:
             echo "::warning::TAURI_PRIVATE_KEY is not set; the Windows updater bundle is unsigned and will be skipped by the native update feed."
             exit 0
           fi
-          npm install --no-save @tauri-apps/cli >/dev/null
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          VERSION=$(node -p "require('./native/release.json').version")
           EXE="native/dist/windows/RexaDB_${VERSION}_x64-setup.exe"
           printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" > "$RUNNER_TEMP/rexadb-sign-key"
           export TAURI_SIGNING_PRIVATE_KEY_PATH="$RUNNER_TEMP/rexadb-sign-key"
           unset TAURI_SIGNING_PRIVATE_KEY
-          "$GITHUB_WORKSPACE/node_modules/.bin/tauri" signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$EXE"
+          npx --yes @tauri-apps/cli@2 signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$EXE"
           SIGNATURE=$(cat "${EXE}.sig")
-          # The native release uses its own tag so it never becomes the repo's
-          # "latest" release (that would shadow Tauri's latest.json).
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != native-v* ]]; then TAG="native-v${VERSION}"; fi
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$EXE")"
@@ -276,13 +272,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          VERSION=$(node -p "require('./native/release.json').version")
           REPO="${{ github.repository }}"
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != native-v* ]]; then
             TAG="native-v${VERSION}"
           elif [[ "$TAG" != "native-v${VERSION}" ]]; then
-            echo "::error::Tag $TAG does not match version $VERSION in src-tauri/tauri.conf.json"
+            echo "::error::Tag $TAG does not match version $VERSION in native/release.json"
             exit 1
           fi
 

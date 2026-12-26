@@ -8,13 +8,7 @@ Self-hosted Oracle Database Free used to exercise the native Rust Oracle bridge 
 docker compose -f docker/oracle/docker-compose.yml up -d
 ```
 
-Wait until the PDB service is registered. Docker may report `healthy` a few seconds before `FREEPDB1` is available on the listener (ORA-12514 if you connect too early). The smoke script waits automatically:
-
-```bash
-bun run scripts/oracle-e2e-smoke.mjs
-```
-
-Or poll manually:
+Wait until the PDB service is registered. Docker may report `healthy` a few seconds before `FREEPDB1` is available on the listener (ORA-12514 if you connect too early). Check with:
 
 ```bash
 docker exec rexadb-oracle healthcheck.sh
@@ -60,12 +54,6 @@ Seed objects live in schema `REXADB`:
 | DB link | `REXADB_LOOPBACK` → `localhost:1521/FREEPDB1` |
 
 RexaDB’s Oracle sidebar currently lists **schemas / tables / views** for browsing. Indexes, packages, and database links exist in the DB (queryable via SQL) but are not first-class sidebar sections yet.
-
-## Smoke test
-
-```bash
-bun run scripts/oracle-e2e-smoke.mjs
-```
 
 ## Stop
 
