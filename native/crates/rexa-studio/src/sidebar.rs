@@ -17,6 +17,11 @@ use rusqlite::{params, Connection, OpenFlags};
 /// `ProviderLogo` (components/shared/provider-logo.tsx): SpacetimeDB / Supabase / Neon
 /// as their SVG marks (Supabase at 78%, Neon at 72% of the box), unknown types as a muted
 /// lucide Server, everything else as the LOGO_MAP image, `object-contain rounded-sm`.
+/// A saved connection's logo: its custom image or emoji when it has one, else its type's.
+pub fn connection_logo(kind: &str, icon: Option<&str>, size: f32, tokens: &rexa_ui::Tokens) -> AnyElement {
+    rexa_ui::images::custom_connection_icon(icon, size, 3.).unwrap_or_else(|| provider_logo(kind, size, tokens))
+}
+
 pub fn provider_logo(kind: &str, size: f32, tokens: &rexa_ui::Tokens) -> AnyElement {
     let key = if kind.is_empty() { "postgres".to_string() } else { kind.to_lowercase() };
     if let Some(mark) = rexa_ui::provider_logo::database_provider_mark(&key, size, tokens) {

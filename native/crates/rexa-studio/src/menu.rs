@@ -58,8 +58,8 @@ pub enum MenuEntry {
         checked: bool,
         swatch: Option<Hsla>,
         disabled: bool,
-        /// Connection type whose provider logo leads the row (size-3.5).
-        logo: Option<String>,
+        /// Connection type and custom icon; the connection's logo leads the row (size-3.5).
+        logo: Option<(String, Option<String>)>,
         compact: Compact,
         action: MenuAction,
     },
@@ -113,9 +113,9 @@ impl MenuEntry {
         }
         self
     }
-    pub fn logo(mut self, kind: impl Into<String>) -> Self {
+    pub fn logo(mut self, kind: impl Into<String>, icon: Option<String>) -> Self {
         if let MenuEntry::Item { logo, .. } = &mut self {
-            *logo = Some(kind.into());
+            *logo = Some((kind.into(), icon));
         }
         self
     }
@@ -268,7 +268,7 @@ fn render_entry(entry: &MenuEntry, index: usize, style: MenuStyle, open_submenu_
                 .when(compact != Compact::Off, |r| {
                     r.gap_2().tw_text_xs().when(compact == Compact::Muted, |r| r.text_color(t.muted_foreground))
                 })
-                .children(logo.as_deref().map(|k| crate::sidebar::provider_logo(k, 14., &t)))
+                .children(logo.as_ref().map(|(kind, icon)| crate::sidebar::connection_logo(kind, icon.as_deref(), 14., &t)))
                 .children(icon.map(|i| {
                     let size = if compact != Compact::Off { 14. } else { icon_size };
                     i.el(size, if *tone == Tone::Normal { t.muted_foreground } else { color })

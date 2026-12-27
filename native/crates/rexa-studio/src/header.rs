@@ -200,7 +200,7 @@ impl Studio {
                 let items = this.connection_menu_items();
                 this.open_menu("dd:header-connections", gpui::point(b.left(), b.bottom() + px(6.)), 224., items, cx);
             }))
-            .children(self.connection.as_ref().map(|c| crate::sidebar::provider_logo(&c.kind, 14., &t)))
+            .children(self.connection.as_ref().map(|c| crate::sidebar::connection_logo(&c.kind, c.icon.as_deref(), 14., &t)))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(conn_name))
             .child(icons::lucide("chevrons-up-down").el(12., t.muted_foreground).opacity(0.5));
 
@@ -341,7 +341,7 @@ impl Studio {
             items.push(
                 MenuEntry::item(c.name.clone(), move |s, _, cx| s.switch_connection(id, cx))
                     .checked(current)
-                    .logo(c.kind.clone())
+                    .logo(c.kind.clone(), c.icon.clone())
                     .compact(if current { Compact::Current } else { Compact::Normal }),
             );
         }
