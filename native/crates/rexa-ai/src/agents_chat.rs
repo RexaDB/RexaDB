@@ -50,7 +50,7 @@ pub fn pick_builtin_provider_for(settings: &Value, model: Option<&str>) -> Optio
         let lists = |c: &Value| {
             c["models"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(c["defaultModel"].as_str()).chain(c["model"].as_str()).any(|m| m.trim() == model)
         };
-        let priority = ["openai", "anthropic", "google", "openrouter", "kilo", "ollama", "external"];
+        let priority = ["openai", "anthropic", "google", "openrouter", "trustedrouter", "kilo", "ollama", "external"];
         let ordered = priority.iter().filter_map(|p| providers.get_key_value(*p)).chain(providers.iter().filter(|(p, _)| !priority.contains(&p.as_str())));
         for (p, c) in ordered {
             if provider_usable(p, c) && lists(c) {
@@ -72,7 +72,7 @@ pub fn pick_builtin_provider(settings: &Value) -> Option<(String, String)> {
             m
         }
     };
-    for p in ["openai", "anthropic", "google", "openrouter", "kilo", "ollama", "external"] {
+    for p in ["openai", "anthropic", "google", "openrouter", "trustedrouter", "kilo", "ollama", "external"] {
         let Some(c) = providers.get(p) else { continue };
         if c["enabled"] == Value::Bool(false) {
             continue;
@@ -243,6 +243,7 @@ mod tests {
         let s = json!({"providers": {"anthropic": {"apiKey": "k", "models": ["claude-x"]}, "openai": {"apiKey": "", "models": ["g"]}, "ollama": {"enabled": false}}});
         assert_eq!(pick_builtin_provider(&s), Some(("anthropic".into(), "claude-x".into())));
         assert_eq!(pick_builtin_provider(&json!({"providers": {"ollama": {}}})), Some(("ollama".into(), "llama3".into())));
+        assert_eq!(pick_builtin_provider(&json!({"providers": {"kilo": {"apiKey": "k", "models": ["m"]}, "trustedrouter": {"apiKey": "k", "models": ["m"]}}})), Some(("trustedrouter".into(), "m".into())));
         assert_eq!(pick_builtin_provider(&json!({"providers": {}})), None);
     }
 

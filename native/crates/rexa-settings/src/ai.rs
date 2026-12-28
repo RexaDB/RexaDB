@@ -12,7 +12,7 @@ use rexa_ui::{with_alpha, ActiveTokens, Button, ButtonSize, IconName, PasswordIn
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-pub const PINNED: &[&str] = &["openai", "anthropic", "google", "openrouter", "kilo", "ollama"];
+pub const PINNED: &[&str] = &["openai", "anthropic", "google", "openrouter", "trustedrouter", "kilo", "ollama"];
 
 fn default_providers() -> Vec<(&'static str, Option<&'static str>)> {
     vec![
@@ -20,6 +20,7 @@ fn default_providers() -> Vec<(&'static str, Option<&'static str>)> {
         ("google", None),
         ("anthropic", None),
         ("openrouter", Some("https://openrouter.ai/api/v1")),
+        ("trustedrouter", Some("https://api.trustedrouter.com/v1")),
         ("kilo", Some("https://api.kilo.ai/api/gateway")),
         ("ollama", Some("http://localhost:11434/v1")),
         ("external", None),
@@ -32,6 +33,7 @@ pub fn label_for(id: &str) -> String {
         "anthropic" => "Anthropic",
         "google" => "Google",
         "openrouter" => "OpenRouter",
+        "trustedrouter" => "TrustedRouter",
         "kilo" => "Kilo Code",
         "ollama" => "Ollama",
         "exa" => "Exa (web search)",
@@ -648,5 +650,16 @@ mod tests {
         assert_eq!(n["permissionMode"], "schema_with_data");
         assert_eq!(n["providers"]["ollama"]["baseUrl"], "http://localhost:11434/v1");
         assert_eq!(n["providers"]["openai"]["models"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn trustedrouter_is_offered_with_its_models() {
+        let entry = super::catalog().iter().find(|entry| entry.id == "trustedrouter").unwrap();
+        assert_eq!(super::label_for(&entry.id), "TrustedRouter");
+        assert_eq!(entry.base_url.as_deref(), Some("https://api.trustedrouter.com/v1"));
+        assert!(entry.models.iter().any(|model| model.id == "trustedrouter/auto"));
+        let n = super::normalize(&serde_json::Value::Null);
+        assert_eq!(n["providers"]["trustedrouter"]["baseUrl"], "https://api.trustedrouter.com/v1");
+        assert!(super::PINNED.contains(&"trustedrouter"));
     }
 }

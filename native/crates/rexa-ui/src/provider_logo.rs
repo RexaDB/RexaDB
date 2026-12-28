@@ -29,6 +29,7 @@ pub fn ai_provider_logo(provider: &str, size: f32, tokens: &Tokens) -> Option<An
         "anthropic" => ("providers/anthropic_black.svg", true),
         "google" => ("providers/google.svg", false),
         "openrouter" => ("providers/openrouter_light.svg", true),
+        "trustedrouter" => ("providers/trustedrouter.svg", true),
         "kilo" => ("providers/kilo.svg", true),
         "ollama" => ("providers/ollama-logo-black-light-svg.svg", true),
         "amazon-bedrock" => ("providers/amazonaws.svg", true),

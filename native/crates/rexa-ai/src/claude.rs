@@ -58,7 +58,7 @@ pub async fn complete_configured(
     let base_url = config.get("baseUrl").and_then(serde_json::Value::as_str);
     match provider {
         "anthropic" => complete(api_key, model, base_url, system, messages, max_tokens).await,
-        "openai" | "openrouter" | "kilo" | "ollama" | "external" => {
+        "openai" | "openrouter" | "trustedrouter" | "kilo" | "ollama" | "external" => {
             complete_openai_compatible(
                 provider, api_key, model, base_url, system, messages, max_tokens,
             )
@@ -176,6 +176,17 @@ async fn complete_google(
     })
 }
 
+/// Starts a Chat Completions request. TrustedRouter is told which app calls
+/// it; other providers get no extra header.
+pub(crate) fn openai_post(endpoint: &str) -> reqwest::RequestBuilder {
+    let request = reqwest::Client::new().post(endpoint);
+    if endpoint.starts_with("https://api.trustedrouter.com/") {
+        request.header("X-Title", "RexaDB")
+    } else {
+        request
+    }
+}
+
 /// OpenAI Chat Completions-compatible providers used by Settings → AI.
 async fn complete_openai_compatible(
     provider: &str,
@@ -202,6 +213,7 @@ async fn complete_openai_compatible(
     let default_base = match provider {
         "openai" => "https://api.openai.com/v1",
         "openrouter" => "https://openrouter.ai/api/v1",
+        "trustedrouter" => "https://api.trustedrouter.com/v1",
         "kilo" => "https://api.kilo.ai/api/gateway",
         "ollama" => "http://localhost:11434/v1",
         _ => "",
@@ -230,8 +242,7 @@ async fn complete_openai_compatible(
             "content": message.content,
         })
     }));
-    let client = reqwest::Client::new();
-    let mut request = client.post(endpoint).json(&serde_json::json!({
+    let mut request = openai_post(&endpoint).json(&serde_json::json!({
         "model": model.trim(),
         "messages": request_messages,
         "max_tokens": max_tokens,
@@ -378,7 +389,20 @@ pub async fn complete(
 
 #[cfg(test)]
 mod tests {
-    use super::google_api_base;
+    use super::{google_api_base, openai_post};
+
+    #[test]
+    fn only_trustedrouter_gets_the_app_name() {
+        for (endpoint, title) in [
+            ("https://api.trustedrouter.com/v1/chat/completions", Some("RexaDB")),
+            ("https://openrouter.ai/api/v1/chat/completions", None),
+            ("https://api.trustedrouter.com.example/v1/chat/completions", None),
+        ] {
+            let request = openai_post(endpoint).build().unwrap();
+            assert_eq!(request.url().as_str(), endpoint);
+            assert_eq!(request.headers().get("X-Title").map(|v| v.to_str().unwrap()), title);
+        }
+    }
 
     #[test]
     fn google_base_urls() {
