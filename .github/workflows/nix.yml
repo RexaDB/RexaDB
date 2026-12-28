@@ -31,7 +31,7 @@ jobs:
 
       - name: Dev shell smoke (toolchain present)
         run: |
-          nix develop --command bun --version
+          nix develop --command node --version
           nix develop --command cargo --version
           nix develop --command java -version
 
