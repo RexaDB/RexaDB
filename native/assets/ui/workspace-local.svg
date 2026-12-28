@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="154" viewBox="0 0 320 154">
+<g fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Isometric construction lines -->
+  <path opacity=".12" d="M40 112l78 39m84 0 78-39M58 44l38-19m128 0 38 19"/>
+  <path opacity=".38" d="M48 30h8m-4-4v8m240 4h6m-3-3v6M30 84h6m-3-3v6m250 26h8m-4-4v8"/>
+  <!-- Local link between the laptop and its database -->
+  <path stroke-width="1.5" stroke-dasharray="3 5" opacity=".66" d="M196 108l22-11v-14l14-7"/>
+  <g fill="black" stroke="none"><circle cx="196" cy="108" r="2.2"/><circle cx="232" cy="76" r="2.2"/></g>
+  <g stroke-width="1.6">
+    <!-- Laptop base -->
+    <path fill="black" fill-opacity=".07" d="M70 100l62-31 62 31-62 31Z"/>
+    <path d="M70 100v5l62 31 62-31v-5M132 131v5"/>
+    <path opacity=".55" d="M90 100l42-21 42 21-42 21Z"/>
+    <path opacity=".55" d="M98 100l34-17m-26 21 34-17m-26 21 34-17m-26 21 34-17"/>
+    <path d="M128 118l8 4-8 4-8-4Z"/>
+    <!-- Laptop screen -->
+    <path d="M70 100V48l62-31v52"/>
+    <path fill="black" fill-opacity=".07" d="M77 92V52l48-24v40Z"/>
+    <!-- Database glyph on the screen -->
+    <path d="M91 66c0-3 5-6 10-8s10-1 10 1-5 5-10 8-10 2-10-1Zm0 0v12c0 3 5 4 10 1s10-6 10-9V59M91 72c0 3 5 4 10 1s10-6 10-9"/>
+    <!-- Database next to it -->
+    <path fill="black" fill-opacity=".07" d="M236 56a20 10 0 1 0 40 0a20 10 0 1 0-40 0Z"/>
+    <path d="M236 56v30a20 10 0 0 0 40 0V56M236 71a20 10 0 0 0 40 0"/>
+    <path opacity=".55" d="M243 64h4m-4 15h4"/>
+  </g>
+</g>
+</svg>

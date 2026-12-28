@@ -27,6 +27,7 @@ pub struct AiHub {
     pub chats: Vec<StoredChat>,
     pub active_chat_id: Option<String>,
     pub messages: Vec<StoredMessage>,
+    pub designs: Vec<(&'static str, String, String)>,
     pub dashboards: Vec<(String, String)>,
     pub steps: Vec<String>,
     pub is_sending: bool,
@@ -81,10 +82,29 @@ fn final_assistant_content(result: &anyhow::Result<String>, stopped: bool, strea
     }
 }
 
+fn branch_before_prompt(messages: &[StoredMessage], message_id: &str, chat_id: &str) -> Option<(Vec<StoredMessage>, String)> {
+    let selected = messages.iter().position(|m| m.id == message_id)?;
+    let prompt = messages[..=selected].iter().rposition(|m| m.role == "user")?;
+    let mut history = messages[..prompt].to_vec();
+    for m in &mut history {
+        m.chat_id = chat_id.to_owned();
+        m.id = random_id();
+    }
+    Some((history, messages[prompt].content.clone()))
+}
+
 /// `messageTextForHistory`: artifacts are summarised by the original; we
 /// keep the plain text.
 fn history_text(m: &StoredMessage) -> String {
     m.content.clone()
+}
+
+fn design_names(connection:i64) -> Vec<(&'static str, String, String)> {
+    let Ok(store) = rexa_store::open_read_only() else { return vec![] };
+    let workflows = store.workflow_names(connection).unwrap_or_default();
+    let diagrams = store.diagram_names(connection).unwrap_or_default();
+    workflows.into_iter().map(|(id,name)| ("workflow",id,name))
+        .chain(diagrams.into_iter().map(|(id,name)| ("erd-designer",id,name))).collect()
 }
 
 fn dashboard_names(connection_id: i64) -> Vec<(String, String)> {
@@ -105,6 +125,7 @@ impl AiHub {
             chats,
             active_chat_id: active,
             messages,
+            designs: design_names(connection_id),
             dashboards: dashboard_names(connection_id),
             steps: Vec::new(),
             is_sending: false,
@@ -275,6 +296,25 @@ impl AiHub {
         }
     }
 
+    /// Restore the selected turn on a separate branch. Never replay a tool or SQL statement.
+    pub fn restore_prompt(&mut self, message_id: &str, cx: &mut Context<Self>) -> anyhow::Result<String> {
+        anyhow::ensure!(!self.is_sending && self.pending_approval.is_none(), "Wait for the current response to finish.");
+        let id = random_id();
+        let (messages, prompt) = branch_before_prompt(&self.messages, message_id, &id)
+            .ok_or_else(|| anyhow::anyhow!("This message has no prompt to restore."))?;
+        if !messages.is_empty() {
+            let title = format!("Branch · {}", self.active_title());
+            chat_store::save_chat(self.connection_id, &id, &title, &messages)?;
+            self.chats = chat_store::list_chats(self.connection_id);
+        }
+        self.active_chat_id = Some(id);
+        self.messages = messages;
+        self.steps.clear();
+        self.last_elapsed = None;
+        cx.notify();
+        Ok(prompt)
+    }
+
     pub fn remove_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) -> std::io::Result<()> {
         chat_store::delete_chat(self.connection_id, chat_id)?;
         self.chats.retain(|c| c.id != chat_id);
@@ -288,7 +328,8 @@ impl AiHub {
     }
 
     fn persist(&self, chat_id: &str, messages: &[StoredMessage]) {
-        let title = messages.iter().find(|m| m.role == "user").map(|m| m.content.chars().take(80).collect::<String>()).unwrap_or_else(|| "Chat".into());
+        let title = self.chats.iter().find(|c| c.id == chat_id && c.title.starts_with("Branch · "))
+            .map(|c| c.title.clone()).unwrap_or_else(|| messages.iter().find(|m| m.role == "user").map(|m| m.content.chars().take(80).collect::<String>()).unwrap_or_else(|| "Chat".into()));
         if let Err(e) = chat_store::save_chat(self.connection_id, chat_id, &title, messages) {
             eprintln!("[ai-chat] could not save chat: {e}");
         }
@@ -342,7 +383,7 @@ impl AiHub {
         let session = self.session.clone();
         let permission_mode = settings::permission_mode(&self.settings);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<AgentEvent>();
-        let refresh_dashboards = cfg.is_none() && permission_mode == "schema_with_data";
+        let refresh_canvases = permission_mode == "schema_with_data";
         let run: std::pin::Pin<Box<dyn Future<Output = anyhow::Result<String>>>> = if let Some(cfg) = cfg {
             let db = DbCtx {
                 driver: session.driver.clone(),
@@ -373,7 +414,7 @@ impl AiHub {
                 mode.kind = "custom".into();
                 mode.id = "studio-chat".into();
                 mode.label = "Ask AI".into();
-                mode.prompt_rules = "Use RexaDB tools only. You can run read-only SQL with run_sql. Never modify source data. When asked to create a dashboard, inspect the schema, explore the data with run_sql to find what is actually populated, then call create_dashboard. If it reports widget problems, fix those widgets and call it again. Only report success after it returns saved=true. Do not write files.".into();
+                mode.prompt_rules = "Use RexaDB tools only. You can run read-only SQL with run_sql. Never modify source data. When asked to create a dashboard, inspect the schema, explore the data with run_sql to find what is actually populated, then call create_dashboard. If it reports widget problems, fix those widgets and call it again. For requested local workflow drafts use create_workflow, and for requested ERD designs use create_erd. Include the exact saved name in **bold**. Only report success after it returns saved=true. Do not write files.".into();
                 if let Some(modes) = &mut mode.maps_to_provider_mode {
                     modes.insert("claude-code".into(), "default".into());
                 }
@@ -435,8 +476,11 @@ impl AiHub {
             }
             let result = run.await;
             this.update(cx, |this, cx| {
-                if refresh_dashboards {
+                if refresh_canvases {
+                    this.designs = design_names(this.connection_id);
                     this.dashboards = dashboard_names(this.connection_id);
+                    rexa_core::emit_studio(rexa_core::StudioEvent::WorkflowsChanged { connection_id: this.connection_id }, cx);
+                    rexa_core::emit_studio(rexa_core::StudioEvent::DiagramsChanged { connection_id: this.connection_id }, cx);
                     rexa_core::emit_studio(rexa_core::StudioEvent::DashboardsChanged { connection_id: this.connection_id }, cx);
                 }
                 this.is_sending = false;
@@ -590,6 +634,26 @@ async fn run_local_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_starts_before_selected_turn_and_preserves_original() {
+        let messages: Vec<_> = ["user", "assistant", "user", "assistant"].iter().enumerate()
+            .map(|(i, role)| StoredMessage {
+                id: i.to_string(), chat_id: "source".into(), role: role.to_string(),
+                content: format!("text {i}"), timestamp: i as u64, meta_json: None,
+            }).collect();
+        for selected in ["2", "3"] {
+            let (prior, prompt) = branch_before_prompt(&messages, selected, "new").unwrap();
+            assert_eq!(prompt, "text 2");
+            assert_eq!(prior.len(), 2);
+            assert_eq!(prior[1].content, "text 1");
+            assert!(prior.iter().all(|m| m.chat_id == "new"));
+            assert_ne!(prior[0].id, messages[0].id);
+        }
+        assert_eq!(messages[0].chat_id, "source");
+        assert!(branch_before_prompt(&messages, "1", "new").unwrap().0.is_empty());
+        assert!(branch_before_prompt(&messages, "missing", "new").is_none());
+    }
 
     #[test]
     fn final_content() {

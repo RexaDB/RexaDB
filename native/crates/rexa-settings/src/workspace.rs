@@ -2,20 +2,19 @@
 //! lib/studio-backend/auth-store.ts: saved workspaces (`app_settings.workspace_list`),
 //! the active workspace config (`app_settings.studio_backend_config`), and the
 //! invite / sign-in (+ TOTP) forms that talk to `<url>/studio-api/api/*` (what
-//! the sidecar's /api/studio-proxy forwards to). The local rexadb-studio server
-//! card (local-studio-server-card.tsx) is not ported.
+//! the sidecar's /api/studio-proxy forwards to).
+mod local;
+pub(crate) use local::restore;
 
 use gpui::{div, prelude::*, px, AnyElement, App, AppContext, Context, Entity, FontWeight, SharedString, Window};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::Icon;
-use rexa_ui::{tw, with_alpha, ActiveTokens, Button, ButtonSize, IconName, PasswordInput, TextInput, Tw};
+use rexa_ui::{with_alpha, ActiveTokens, Align, Button, ButtonSize, DropdownMenu, IconName, MenuItem, PasswordInput, TextInput, Tw};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+
 
 pub const WORKSPACE_LIST_KEY: &str = "workspace_list";
 pub const STUDIO_CONFIG_KEY: &str = "studio_backend_config";
-/// sessionStorage `workspace:active`.
-static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceInfo {
@@ -86,7 +85,6 @@ pub fn remove(url: &str) {
 
 /// disconnectStudioWorkspace (deactivate).
 pub fn deactivate() {
-    SESSION_ACTIVE.store(false, Ordering::SeqCst);
     clear_config();
 }
 
@@ -101,7 +99,6 @@ pub fn switch(url: &str) -> bool {
     if set_config(&w.studio_url, &w.studio_token, &w.user_id).is_err() {
         return false;
     }
-    SESSION_ACTIVE.store(true, Ordering::SeqCst);
     true
 }
 
@@ -127,11 +124,15 @@ async fn studio_api(url: String, token: Option<String>, method: &'static str, pa
 
 #[derive(Clone, Copy, PartialEq)]
 enum LoginMode {
+    Create,
     Invite,
     Login,
 }
 
 pub struct WorkspaceSection {
+    local_name: Entity<InputState>,
+    admin_email: Entity<InputState>,
+    admin_password: Entity<InputState>,
     add_page: bool,
     mode: LoginMode,
     totp_step: bool,
@@ -154,14 +155,17 @@ impl WorkspaceSection {
             cx.new(|cx| InputState::new(window, cx).placeholder(ph).masked(masked).default_value(v))
         };
         let url = mk("http://localhost:3000", "http://localhost:3000", false, window, cx);
-        let invite = mk("64-character hex token", "", false, window, cx);
-        let name = mk("John Doe", "", false, window, cx);
-        let email = mk("john@example.com", "", false, window, cx);
-        let login_email = mk("john@example.com", "", false, window, cx);
+        let invite = mk("Paste your invite token", "", true, window, cx);
+        let name = mk("Your name", "", false, window, cx);
+        let email = mk("you@example.com", "", false, window, cx);
+        let login_email = mk("you@example.com", "", false, window, cx);
         let password = mk("Your password", "", true, window, cx);
         let totp = mk("000000", "", false, window, cx);
+        let local_name = mk("My workspace", "", false, window, cx);
+        let admin_email = mk("you@example.com", "", false, window, cx);
+        let admin_password = mk("At least 8 characters", "", true, window, cx);
         let mut subs = Vec::new();
-        for s in [&url, &invite, &name, &email, &login_email, &password] {
+        for s in [&url, &invite, &name, &email, &login_email, &password, &local_name, &admin_email, &admin_password] {
             subs.push(cx.observe(s, |_, _, cx| cx.notify()));
         }
         // TOTP: digits only, max 6.
@@ -175,10 +179,15 @@ impl WorkspaceSection {
                 cx.notify();
             }
         }));
-        Self { add_page: false, mode: LoginMode::Invite, totp_step: false, temp_token: String::new(), busy: false, url, invite, name, email, login_email, password, totp, _subs: subs }
+        Self { local_name, admin_email, admin_password, add_page: false, mode: LoginMode::Invite, totp_step: false, temp_token: String::new(), busy: false, url, invite, name, email, login_email, password, totp, _subs: subs }
     }
 
     pub fn set_add_page(&mut self, add: bool, cx: &mut Context<Self>) {
+        if !add {
+            self.mode = LoginMode::Invite;
+            self.totp_step = false;
+            self.temp_token.clear();
+        }
         self.add_page = add;
         cx.notify();
     }
@@ -199,14 +208,13 @@ impl WorkspaceSection {
             let name = name_task.await.ok().and_then(|v| v["data"]["name"].as_str().map(str::to_string)).unwrap_or_else(|| url.clone());
             cx.update(|cx| {
                 set_config(&url, &token, &user).ok();
-                SESSION_ACTIVE.store(true, Ordering::SeqCst);
                 if !add(WorkspaceInfo { studio_url: url.clone(), studio_token: token.clone(), user_id: user.clone(), name }) {
                     rexa_ui::toast::warning("Connected but failed to save to workspace list", cx);
                 }
                 rexa_ui::toast::success(message, cx);
                 this.update(cx, |s, cx| {
                     s.busy = false;
-                    s.add_page = false;
+                    s.set_add_page(false, cx);
                     cx.notify();
                 })
                 .ok();
@@ -332,7 +340,7 @@ impl WorkspaceSection {
     }
 
     fn field(label: &'static str, input: AnyElement, cx: &App) -> AnyElement {
-        div().flex().flex_col().gap(px(6.)).child(div().tw_text_xs().text_color(cx.tokens().muted_foreground).child(label)).child(input).into_any_element()
+        div().flex().flex_col().gap(px(6.)).child(div().tw_text_xs().font_weight(FontWeight::MEDIUM).text_color(with_alpha(cx.tokens().foreground, 0.82)).child(label)).child(input).into_any_element()
     }
 
     fn card(cx: &App) -> gpui::Div {
@@ -342,52 +350,8 @@ impl WorkspaceSection {
 
     fn render_add(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
-        let config = active_config();
-        let active = config.is_some() && SESSION_ACTIVE.load(Ordering::SeqCst);
-        let body: AnyElement = if let Some((url, _, user)) = config.clone() {
-            let info = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .tw_text_xs()
-                .text_color(t.muted_foreground)
-                .child(format!("URL: {url}"))
-                .child(format!("User ID: {user}"))
-                .when(!active, |d| d.child(div().italic().text_color(with_alpha(t.foreground, 0.6)).child("Saved credentials found")));
-            let u = url.clone();
-            Self::card(cx)
-                .gap_3()
-                .when(active, |d| d.child(div().flex().items_center().gap_2().child(Icon::new(IconName::CircleCheck).size_5().text_color(tw("emerald-500"))).child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("Connected"))))
-                .child(info)
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(div().flex_1().child(if active {
-                            Button::new("ws-deactivate").secondary().size(ButtonSize::Sm).w_full().icon(IconName::LogOut).label("Deactivate").on_click(cx.listener(|_, _, _, cx| {
-                                deactivate();
-                                rexa_ui::toast::success("Switched to local connections", cx);
-                                cx.notify();
-                            }))
-                        } else {
-                            Button::new("ws-reconnect").size(ButtonSize::Sm).w_full().icon(IconName::ArrowRight).label("Reconnect").on_click(cx.listener(|_, _, _, cx| {
-                                SESSION_ACTIVE.store(true, Ordering::SeqCst);
-                                rexa_ui::toast::success("Reconnected to workspace", cx);
-                                cx.notify();
-                            }))
-                        }))
-                        .child(Button::new("ws-forget").destructive().size(ButtonSize::Sm).label("Forget").on_click(cx.listener(move |this, _, _, cx| {
-                            if active {
-                                remove(&u);
-                            }
-                            forget_all();
-                            this.mode = LoginMode::Invite;
-                            this.totp_step = false;
-                            rexa_ui::toast::success("Forgotten workspace credentials", cx);
-                            cx.notify();
-                        }))),
-                )
-                .into_any_element()
+        let body: AnyElement = if self.mode == LoginMode::Create {
+            self.render_create(cx)
         } else if self.totp_step {
             let code_len = Self::val(&self.totp, cx).len();
             Self::card(cx)
@@ -429,179 +393,268 @@ impl WorkspaceSection {
                 )
                 .into_any_element()
         } else {
-            let tab = |id: &'static str, label: &'static str, on: bool, mode: LoginMode, cx: &mut Context<Self>| {
-                div()
-                    .id(id)
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .tw_rounded_lg()
-                    .px_3()
-                    .py(px(6.))
-                    .tw_text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(t.background).text_color(t.foreground).border_1().border_color(with_alpha(t.border, 0.4)).shadow_sm())
-                    .when(!on, |d| d.text_color(t.muted_foreground).hover(|s| s.text_color(t.foreground)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.mode = mode;
-                        cx.notify();
-                    }))
-                    .child(label)
-            };
             let invite = self.mode == LoginMode::Invite;
-            let mut card = Self::card(cx)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .tw_rounded_lg()
-                        .bg(with_alpha(t.muted, 0.4))
-                        .p_1()
-                        .child(tab("ws-tab-invite", "Accept Invite", invite, LoginMode::Invite, cx))
-                        .child(tab("ws-tab-login", "Sign In", !invite, LoginMode::Login, cx)),
-                )
-                .child(Self::field("Workspace URL", TextInput::new(&self.url).h(40.).into_any_element(), cx));
-            if invite {
-                let ready = !Self::val(&self.invite, cx).trim().is_empty() && !Self::val(&self.name, cx).trim().is_empty() && !Self::val(&self.email, cx).trim().is_empty();
-                card = card
-                    .child(Self::field("Invite Token", TextInput::new(&self.invite).h(40.).into_any_element(), cx))
-                    .child(Self::field("Name", TextInput::new(&self.name).h(40.).into_any_element(), cx))
-                    .child(Self::field("Email", TextInput::new(&self.email).h(40.).into_any_element(), cx))
-                    .child(
-                        Button::new("ws-connect")
-                            .w_full()
-                            .label(if self.busy { "Connecting..." } else { "Connect to Workspace" })
-                            .disabled(self.busy || !ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.accept_invite(cx))),
-                    );
+            let (title, hint, switch_hint, switch_label, next) = if invite {
+                ("Join a workspace", "Use the URL and token from your invitation.", "Already a member?", "Sign in", LoginMode::Login)
             } else {
+                ("Sign in to your workspace", "Use the email and password for this workspace.", "Have an invitation?", "Accept invite", LoginMode::Invite)
+            };
+            let text = |state: &Entity<InputState>| TextInput::new(state).h(36.).into_any_element();
+            let mut form = div().w_full().max_w(px(396.)).flex().flex_col().gap_3()
+                .child(div().flex().flex_col().items_center().text_center().gap_1().mb_2()
+                    .child(gpui::svg().path(if invite { "ui/workspace-letter.svg" } else { "ui/workspace.svg" })
+                        .text_color(t.foreground).w(px(184.)).h(px(84.)).mb_2())
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().tw_text_xs().text_color(with_alpha(t.foreground, 0.65)).child(hint)))
+                .child(Self::field("Workspace URL", text(&self.url), cx));
+            let has_url = !self.base_url(cx).is_empty();
+            let submit = if invite {
+                form = form
+                    .child(Self::field("Invite token", PasswordInput::new("ws-token", &self.invite).into_any_element(), cx))
+                    .child(div().flex().flex_wrap().gap_3()
+                        .child(div().flex_1().min_w(px(170.)).child(Self::field("Display name", text(&self.name), cx)))
+                        .child(div().flex_1().min_w(px(200.)).child(Self::field("Email", text(&self.email), cx))));
+                let ready = [&self.invite, &self.name, &self.email].iter().all(|s| !Self::val(s, cx).trim().is_empty());
+                Button::new("ws-connect").label(if self.busy { "Joining…" } else { "Join workspace" })
+                    .disabled(self.busy || !has_url || !ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.accept_invite(cx)))
+            } else {
+                form = form
+                    .child(Self::field("Email", text(&self.login_email), cx))
+                    .child(Self::field("Password", PasswordInput::new("ws-password", &self.password).into_any_element(), cx));
                 let ready = !Self::val(&self.login_email, cx).trim().is_empty() && !Self::val(&self.password, cx).is_empty();
-                card = card
-                    .child(Self::field("Email", TextInput::new(&self.login_email).h(40.).into_any_element(), cx))
-                    .child(Self::field("Password", PasswordInput::new("ws-password", &self.password).into_any_element(), cx))
-                    .child(
-                        Button::new("ws-login")
-                            .w_full()
-                            .label(if self.busy { "Signing in..." } else { "Sign In & Connect" })
-                            .disabled(self.busy || !ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.login(cx))),
-                    );
-            }
-            card.into_any_element()
+                Button::new("ws-login").label(if self.busy { "Signing in…" } else { "Sign in" })
+                    .disabled(self.busy || !has_url || !ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.login(cx)))
+            };
+            form.child(div().mt_1().child(submit.w_full()))
+                .child(div().flex().justify_center().items_center().gap_1().tw_text_xs()
+                    .text_color(with_alpha(t.foreground, 0.65)).child(switch_hint)
+                    .child(div().id(if invite { "ws-tab-login" } else { "ws-tab-invite" })
+                        .text_color(t.foreground).font_weight(FontWeight::MEDIUM)
+                        .when(!self.busy, |d| d.cursor_pointer().hover(|s| s.underline())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.mode = next;
+                                cx.notify();
+                            })))
+                        .child(switch_label)))
+                .child(div().flex().justify_center().child(Button::new("ws-create-link").ghost().size(ButtonSize::Sm)
+                    .icon(IconName::Plus).label("Create local workspace").disabled(self.busy)
+                    .on_click(cx.listener(|this,_,_,cx| this.show_create(cx)))))
+                .into_any_element()
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.muted_foreground).child("Connect to an existing workspace"))
-            .child(body)
-            .into_any_element()
+        body
     }
 
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
         let saved = list();
         let active_url = active_config().map(|c| c.0);
-        let mut grid = div().flex().flex_wrap().gap(px(10.));
-        for ws in &saved {
-            let is_active = active_url.as_deref() == Some(ws.studio_url.as_str());
-            let (u1, u2) = (ws.studio_url.clone(), ws.studio_url.clone());
-            let actions = if is_active {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().flex_1().child(Button::new(SharedString::from(format!("ws-deact-{u1}"))).secondary().size(ButtonSize::Sm).w_full().icon(IconName::LogOut).label("Deactivate").on_click(cx.listener(|_, _, _, cx| {
-                        deactivate();
-                        rexa_ui::toast::success("Switched to local connections", cx);
-                        cx.notify();
-                    }))))
-                    .child(Button::new(SharedString::from(format!("ws-forget-{u1}"))).destructive().size(ButtonSize::Sm).label("Forget").on_click(cx.listener(move |_, _, _, cx| {
-                        remove(&u2);
-                        forget_all();
-                        rexa_ui::toast::success("Forgotten workspace credentials", cx);
-                        cx.notify();
-                    })))
+        let servers = local::SERVERS.list();
+        let busy = self.busy;
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        // Saved workspaces, then local servers this app runs that were never signed in to.
+        let mut entries: Vec<(String, String, Option<bool>, bool)> = saved
+            .iter()
+            .map(|ws| (ws.name.clone(), ws.studio_url.clone(), servers.iter().find(|(s, _)| s.url() == ws.studio_url).map(|(_, r)| *r), true))
+            .collect();
+        entries.extend(servers.iter().filter(|(s, _)| !saved.iter().any(|w| w.studio_url == s.url())).map(|(s, r)| (s.name.clone(), s.url(), Some(*r), false)));
+
+        for (name, url, server, signed_in) in entries {
+            let is_active = signed_in && active_url.as_deref() == Some(url.as_str());
+            let primary = if !signed_in {
+                let endpoint = url.clone();
+                if server == Some(true) {
+                    Button::new(SharedString::from(format!("ws-login-{url}"))).outline().size(ButtonSize::Sm).label("Sign in").disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| this.sign_in_local(endpoint.clone(), window, cx)))
+                } else {
+                    Button::new(SharedString::from(format!("ws-start-{url}"))).outline().size(ButtonSize::Sm).label("Start").disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_server(endpoint.clone(), true, cx)))
+                }
+            } else if is_active {
+                Button::new(SharedString::from(format!("ws-deact-{url}"))).outline().size(ButtonSize::Sm).label("Disconnect").on_click(cx.listener(|_, _, _, cx| {
+                    deactivate();
+                    rexa_ui::toast::success("Switched to local connections", cx);
+                    cx.notify();
+                }))
+            } else if server == Some(false) {
+                let endpoint = url.clone();
+                Button::new(SharedString::from(format!("ws-start-{url}"))).outline().size(ButtonSize::Sm).label("Start").disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_server(endpoint.clone(), true, cx)))
             } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().flex_1().child(Button::new(SharedString::from(format!("ws-switch-{u1}"))).outline().size(ButtonSize::Sm).w_full().icon(IconName::ArrowRight).label("Switch").on_click(cx.listener(move |_, _, _, cx| {
-                        if switch(&u1) {
-                            rexa_ui::toast::success("Switched workspace", cx);
-                            rexa_core::navigate(rexa_core::Route::Connections, cx);
-                        } else {
-                            rexa_ui::toast::error("Failed to switch workspace", cx);
-                        }
-                        cx.notify();
-                    }))))
-                    .child(Button::new(SharedString::from(format!("ws-rm-{u2}"))).ghost().size(ButtonSize::IconSm).icon(IconName::Trash).on_click(cx.listener(move |_, _, _, cx| {
-                        remove(&u2);
-                        cx.notify();
-                    })))
+                let target = url.clone();
+                Button::new(SharedString::from(format!("ws-switch-{url}"))).outline().size(ButtonSize::Sm).label("Connect").disabled(busy).on_click(cx.listener(move |_, _, _, cx| {
+                    if switch(&target) {
+                        rexa_ui::toast::success("Connected to workspace", cx);
+                        rexa_core::navigate(rexa_core::Route::Connections, cx);
+                    } else {
+                        rexa_ui::toast::error("Failed to connect to workspace", cx);
+                    }
+                    cx.notify();
+                }))
             };
-            grid = grid.child(
+
+            let weak = cx.entity().downgrade();
+            let target = url.clone();
+            let menu = DropdownMenu::new(SharedString::from(format!("ws-menu-{url}")))
+                .align(Align::End)
+                .trigger_with({
+                    let (muted, hover, fg) = (t.muted_foreground, with_alpha(t.foreground, 0.08), t.foreground);
+                    let id = SharedString::from(format!("ws-more-{url}"));
+                    move |open| {
+                        div()
+                            .id(id)
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tw_rounded_md()
+                            .cursor_pointer()
+                            .text_color(if open { fg } else { muted })
+                            .when(open, |d| d.bg(hover))
+                            .hover(move |s| s.bg(hover).text_color(fg))
+                            .child(Icon::new(IconName::Ellipsis).size(px(16.)))
+                    }
+                })
+                .menu(move |mut menu, _, _| {
+                    menu = menu.w(192.);
+                    let copy = target.clone();
+                    menu = menu.item(MenuItem::new("Copy address").icon(IconName::Copy).on_select(move |_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                        rexa_ui::toast::success("Address copied", cx);
+                    }));
+                    if server == Some(true) {
+                        let (weak, endpoint) = (weak.clone(), target.clone());
+                        menu = menu.item(MenuItem::new("Stop server").icon(IconName::CirclePause).on_select(move |_, cx| {
+                            weak.update(cx, |this, cx| this.toggle_server(endpoint.clone(), false, cx)).ok();
+                        }));
+                    }
+                    if signed_in {
+                        let (weak, target) = (weak.clone(), target.clone());
+                        menu = menu.separator().item(MenuItem::new(if is_active { "Forget workspace" } else { "Remove workspace" }).icon(IconName::Trash).destructive().on_select(move |_, cx| {
+                            remove(&target);
+                            if is_active {
+                                forget_all();
+                                rexa_ui::toast::success("Forgotten workspace credentials", cx);
+                            }
+                            weak.update(cx, |_, cx| cx.notify()).ok();
+                        }));
+                    }
+                    menu
+                });
+
+            let success = t.var_or("--success", rexa_ui::tw("emerald-500"));
+            let (dot, status): (Option<gpui::Hsla>, &str) = match (server, is_active) {
+                (_, true) => (Some(success), "Connected"),
+                (Some(true), false) if signed_in => (Some(with_alpha(success, 0.6)), "Running"),
+                (Some(true), false) => (Some(with_alpha(success, 0.6)), "Running · not signed in"),
+                (Some(false), _) => (None, "Stopped"),
+                (None, false) => (None, "Shared"),
+            };
+            let host = url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+            let art = if server.is_some() { "ui/workspace-local.svg" } else { "ui/workspace.svg" };
+            let dim = server == Some(false);
+            let border = t.border;
+            rows.push(
                 div()
-                    .w(px(300.))
                     .flex()
                     .flex_col()
-                    .justify_between()
-                    .gap_3()
                     .tw_rounded_lg()
                     .border_1()
-                    .p_3()
-                    .when(is_active, |d| d.border_color(with_alpha(t.primary, 0.3)).bg(with_alpha(t.primary, 0.03)))
-                    .when(!is_active, |d| d.border_color(t.studio_border).bg(with_alpha(t.studio_bg, 0.3)).hover(|s| s.bg(with_alpha(t.muted, 0.1))))
+                    .border_color(border)
+                    .overflow_hidden()
                     .child(
                         div()
-                            .min_w_0()
+                            .relative()
+                            .h(px(132.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(with_alpha(t.muted, 0.25))
+                            .child(gpui::svg().path(art).w(px(240.)).h(px(116.)).text_color(with_alpha(t.foreground, if dim { 0.3 } else { 0.7 })))
+                            .child(div().absolute().top_2().right_2().child(menu)),
+                    )
+                    .child(div().h(px(1.)).bg(border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_4()
+                            .py_3()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ws.name.clone()))
-                                    .when(is_active, |d| {
-                                        d.child(div().rounded_full().border_1().border_color(with_alpha(t.primary, 0.2)).px(px(6.)).py(px(2.)).tw_text_10().font_weight(FontWeight::MEDIUM).text_color(t.primary).child("Active"))
-                                    }),
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .tw_text_xs()
+                                            .text_color(t.muted_foreground)
+                                            .child(match dot {
+                                                Some(c) => div().size(px(6.)).flex_shrink_0().rounded_full().bg(c),
+                                                None => div().size(px(6.)).flex_shrink_0().rounded_full().border_1().border_color(with_alpha(t.muted_foreground, 0.7)),
+                                            })
+                                            .child(div().flex_shrink_0().when(is_active, |d| d.text_color(t.foreground)).child(status))
+                                            .child(div().flex_shrink_0().text_color(with_alpha(t.muted_foreground, 0.5)).child("·"))
+                                            .child(div().min_w_0().truncate().child(host)),
+                                    ),
                             )
-                            .child(div().mt_1().font_family(rexa_ui::MONO).tw_text_10().text_color(with_alpha(t.muted_foreground, 0.6)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ws.studio_url.clone())),
+                            .child(div().flex_shrink_0().child(primary)),
                     )
-                    .child(actions),
+                    .into_any_element(),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().tw_text_xs().font_weight(FontWeight::SEMIBOLD).text_color(t.muted_foreground).child("Your workspaces"))
-            .child(if saved.is_empty() {
-                div().flex().flex_col().items_center().py_12().gap_3().border_1().border_color(t.border).tw_rounded_xl()
-                    .child(gpui::svg().path("ui/settings-workspace.svg").w(px(180.)).h(px(108.)).text_color(t.primary))
-                    .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("No saved workspaces"))
-                    .child(div().tw_text_xs().text_color(t.muted_foreground).child("Join with an invite or sign in to your Studio account."))
-                    .child(Button::new("ws-join").pill().size(ButtonSize::Sm).label("Connect workspace")
-                        .on_click(cx.listener(|this, _, _, cx| this.set_add_page(true, cx))))
-                    .into_any_element()
-            } else {
-                grid.into_any_element()
-            })
-            .into_any_element()
+
+        // The last tile starts a new workspace.
+        rows.push(
+            div()
+                .id("ws-new-tile")
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .min_h(px(196.))
+                .tw_rounded_lg()
+                .border_1()
+                .border_dashed()
+                .border_color(t.border)
+                .text_color(t.muted_foreground)
+                .when(!busy, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(with_alpha(t.muted, 0.35)).text_color(t.foreground))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_create(cx)))
+                })
+                .child(gpui::svg().path("ui/workspace-create.svg").w(px(184.)).h(px(84.)).text_color(with_alpha(t.foreground, 0.5)))
+                .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("New workspace"))
+                .child(div().tw_text_xs().text_color(t.muted_foreground).child("Runs on this computer"))
+                .into_any_element(),
+        );
+        div().grid().grid_cols(2).gap_3().children(rows).into_any_element()
     }
 }
 
 impl Render for WorkspaceSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
-        let header_btn = if self.add_page {
-            Button::new("ws-back").ghost().size(ButtonSize::Sm).icon(IconName::ArrowLeft).label("Back to workspaces").on_click(cx.listener(|this, _, _, cx| this.set_add_page(false, cx)))
-        } else {
-            Button::new("ws-add").size(ButtonSize::Sm).icon(IconName::Plus).label("Add workspace").on_click(cx.listener(|this, _, _, cx| this.set_add_page(true, cx)))
-        };
-        let body = if self.add_page { self.render_add(cx) } else { self.render_list(cx) };
+        if self.add_page {
+            return div().w_full().flex().flex_col().gap_2()
+                .child(div().flex().child(Button::new("ws-back").ghost().size(ButtonSize::Sm)
+                    .icon(IconName::ArrowLeft).label("Workspaces").disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_add_page(false, cx)))))
+                .child(div().flex().justify_center().child(self.render_add(cx)));
+        }
+        let header_btn = Button::new("ws-add").outline().size(ButtonSize::Sm).label("Join workspace").disabled(self.busy)
+            .on_click(cx.listener(|this, _, _, cx| this.set_add_page(true, cx)));
+        let body = self.render_list(cx);
         div()
             .flex()
             .flex_col()
@@ -610,14 +663,16 @@ impl Render for WorkspaceSection {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_between().flex_wrap()
                     .gap_3()
                     .child(
                         div()
                             .child(div().tw_text_sm().font_weight(FontWeight::SEMIBOLD).child("Workspaces"))
-                            .child(div().tw_text_xs().text_color(t.muted_foreground).child("Connect to a RexaDB Studio workspace to manage shared connections.")),
+                            .child(div().tw_text_xs().text_color(t.muted_foreground).child("Manage local and shared workspaces.")),
                     )
-                    .child(header_btn),
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(header_btn)
+),
             )
             .child(body)
     }

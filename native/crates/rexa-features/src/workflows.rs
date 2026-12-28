@@ -20,9 +20,9 @@ use rexa_ui::{
     tw, with_alpha, ActiveTokens, Button, ButtonSize, Checkbox, Dialog, IconName, Select, SelectOption, TextArea,
     TextInput, Toast, Tw,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{OptionalExtension};
 use serde_json::{json, Value};
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, sync::OnceLock, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, sync::OnceLock};
 
 // ---- node registry ----------------------------------------------------------------
 
@@ -194,24 +194,7 @@ fn fill_input(template: &str, input: &Value) -> Result<String, String> {
 
 // ---- persistence ------------------------------------------------------------------
 
-fn open_db() -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(rexa_store::Store::database_path(), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT, nodes_json TEXT NOT NULL DEFAULT '[]',
-            schedule_enabled INTEGER DEFAULT 0, schedule_type TEXT, schedule_value TEXT, last_run_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-            connection_id INTEGER, edges_json TEXT NOT NULL DEFAULT '[]');
-         CREATE TABLE IF NOT EXISTS workflow_runs (id TEXT PRIMARY KEY NOT NULL, workflow_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL,
-            finished_at INTEGER, nodes_output_json TEXT, error TEXT, trigger TEXT NOT NULL);",
-    )?;
-    let columns: Vec<String> = db.prepare("PRAGMA table_info(workflows)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
-    for (name, decl) in [("connection_id", "INTEGER"), ("description", "TEXT"), ("edges_json", "TEXT NOT NULL DEFAULT '[]'"), ("schedule_enabled", "INTEGER DEFAULT 0"), ("schedule_type", "TEXT"), ("schedule_value", "TEXT"), ("last_run_at", "INTEGER")] {
-        if !columns.iter().any(|c| c == name) {
-            db.execute_batch(&format!("ALTER TABLE workflows ADD COLUMN {name} {decl}"))?;
-        }
-    }
-    Ok(db)
-}
+use rexa_store::canvas::open_workflow_db as open_db;
 
 #[derive(Clone, Default)]
 struct Row {
@@ -2379,19 +2362,11 @@ impl gpui::Render for WorkflowEditor {
         let content = {
             let main = if self.nodes.is_empty() {
                 let add = this.clone();
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(div().rounded_full().bg(t.muted).p_4().child(icon("icons/play.svg", 32., t.muted_foreground)))
-                    .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).child("No nodes yet"))
-                    .child(div().tw_text_xs().text_color(t.muted_foreground).child("Add nodes to build your workflow"))
-                    .child(Button::new("wf-first").pill().size(ButtonSize::Sm).label("Add First Node").on_click(move |_, window, cx| {
+                rexa_ui::empty_canvas::welcome(&t, rexa_ui::empty_canvas::Preview::Workflow,
+                    "Build a workflow", "Ask AI to draft a query workflow, or add a node to start from scratch.",
+                    Some(Button::new("wf-first").outline().icon(IconName::Plus).label("Add node").on_click(move |_, window, cx| {
                         add.update(cx, |this, cx| this.open_palette(window, cx)).ok();
-                    }))
+                    }).into_any_element()))
                     .into_any_element()
             } else {
                 self.render_canvas(window, cx)

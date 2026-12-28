@@ -12,11 +12,11 @@
 use super::{fetch, ListBase, ListView};
 use crate::common;
 use crate::data_table::{Column, DataTable, Row};
-use gpui::{div, prelude::*, px, svg, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, SharedString, Window};
 use rexa_core::{runtime, Session, TabSpec};
 use rexa_drivers::{Kind, TableRef};
 use rexa_ui::widgets::{Icon, InputState};
-use rexa_ui::{parse_color, tw, with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Checkbox, Dialog, DropdownMenu, IconName, Menu, MenuItem, Popover, Side, TextInput, Toast, Tooltip, Tw};
+use rexa_ui::{empty_canvas, parse_color, tw, with_alpha, ActiveTokens, Align, Badge, BadgeVariant, Button, ButtonSize, Checkbox, Dialog, DropdownMenu, IconName, Menu, MenuItem, Popover, Side, TextInput, Toast, Tooltip, Tw};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -849,20 +849,43 @@ impl Render for TablesList {
         };
 
         let body = if filtered.is_empty() {
-            let filtering = !search.is_empty() || !self.tag_filter.is_empty() || self.type_filter != TypeFilter::All;
-            let c = create.clone();
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .py_20()
-                .text_center()
-                .child(svg().path("ui/erd-table.svg").size(px(40.)).mb_4().text_color(with_alpha(t.muted_foreground, 0.1)))
-                .child(div().tw_text_sm().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child("No tables found"))
-                .child(div().mt_1().max_w(px(200.)).tw_text_xs().text_color(t.muted_foreground).child(if filtering { "No tables matching your filters" } else { "This schema doesn't have any tables yet." }))
-                .when(!filtering, |d| d.child(div().mt_4().child(common::create_button("tables-empty-create", format!("Create {noun}"), move |w, cx| c(w, cx)))))
-                .into_any_element()
+            let filtering = !search.trim().is_empty() || !self.tag_filter.is_empty() || self.type_filter != TypeFilter::All;
+            let panel = if self.base.error.is_some() {
+                empty_canvas::table_list(
+                    &t, "Couldn’t load the list", "Check your connection and try again.",
+                    Button::new("tables-retry").icon(IconName::RefreshCw).label("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    None,
+                )
+            } else if filtering {
+                empty_canvas::table_list(
+                    &t, "No matches", "Try a different search or clear your filters.",
+                    Button::new("tables-empty-clear").label("Clear search and filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.base.search.update(cx, |input, cx| input.set_value("", window, cx));
+                            this.tag_filter.clear();
+                            this.type_filter = TypeFilter::All;
+                            this.case_sensitive = false;
+                            this.wildcards = true;
+                            this.reset_page(cx);
+                        })),
+                    None,
+                )
+            } else {
+                let (title, hint, prompt) = match self.db_type() {
+                    "mongodb" => ("No collections yet", "Create a collection to store your first documents.", "Help me design a collection for "),
+                    "redis" => ("No keys yet", "Create a key to store your first value.", "Help me design a Redis key for "),
+                    _ => ("No tables yet", "Define your columns or ask AI to suggest them.", "Help me design a table for "),
+                };
+                let c = create.clone();
+                empty_canvas::table_list(
+                    &t, title, hint,
+                    Button::new("tables-empty-create").icon(IconName::Plus).label(format!("Create {noun}"))
+                        .on_click(move |_, window, cx| c(window, cx)),
+                    Some(empty_canvas::ask_ai(prompt).outline()),
+                )
+            };
+            panel.into_any_element()
         } else {
             let colors: HashMap<String, String> = self.tags.iter().cloned().collect();
             let rows: Vec<Row> = filtered

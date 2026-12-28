@@ -8,14 +8,10 @@
 //! - `truncate` → `overflow_hidden + text_ellipsis + whitespace_nowrap`.
 //! - The shimmer gradient on "Thinking" and the rainbow sweep / pop-in
 //!   animations are not reproduced (static muted text).
-//! - The prompt bar's "wide" layout is decided by a character-count heuristic
-//!   instead of measuring the text against the inline input width.
-//! - Inline `code` gets the muted background through a text highlight (no
-//!   padding / monospace inside a run).
 
 use crate::agent::ApprovalQuestion;
 use crate::hub::AiHub;
-use crate::markdown::{self, Block, InlineKind, SqlToken};
+use crate::markdown::{self, Block, SqlToken};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
     Subscription, Window,
@@ -52,10 +48,7 @@ struct ApprovalState {
 pub struct AiChat {
     hub: Entity<AiHub>,
     draft: Entity<TextareaState>,
-    /// Last painted width of the prompt bar's controls row (recomputeExpansion's `controls.clientWidth`).
-    controls_w: std::rc::Rc<std::cell::Cell<f32>>,
-    /// Draft length at which the compact prompt wrapped; expanded while at least this long.
-    wide_at: std::cell::Cell<Option<usize>>,
+    parsed: HashMap<String, (String, std::rc::Rc<Vec<Block>>)>,
     scroll: ScrollHandle,
     dismissed: bool,
     plus_open: bool,
@@ -154,8 +147,7 @@ impl AiChat {
         AiChat {
             hub,
             draft,
-            controls_w: Default::default(),
-            wide_at: Default::default(),
+            parsed: HashMap::new(),
             scroll: ScrollHandle::new(),
             dismissed: false,
             plus_open: false,
@@ -193,7 +185,8 @@ impl AiChat {
             self.pick(&key, window, cx);
             return;
         }
-        let disabled = self.hub.read(cx).models().is_empty();
+        let hub = self.hub.read(cx);
+        let disabled = hub.models().is_empty() || (hub.is_sending && hub.pending_approval.is_none());
         if (draft.trim().is_empty() && self.attachments.is_empty()) || disabled {
             return;
         }
@@ -201,15 +194,15 @@ impl AiChat {
         if !self.attachments.is_empty() {
             text.push_str(&format!("\n\n[attached: {}]", self.attachments.join(", ")));
         }
+        if let Err(e) = self.hub.update(cx, |h, cx| h.send_from_prompt_bar(text, cx)) {
+            rexa_ui::toast::error(format!("{e:#}"), cx);
+            return;
+        }
         self.attachments.clear();
         self.plus_open = false;
         self.model_open = false;
         self.trace_expanded = None;
         self.set_draft(String::new(), window, cx);
-        let res = self.hub.update(cx, |h, cx| h.send_from_prompt_bar(text, cx));
-        if let Err(e) = res {
-            rexa_ui::toast::error(format!("{e:#}"), cx);
-        }
     }
 
     fn menu(&self, draft: &str) -> Option<Menu> {
@@ -505,23 +498,171 @@ impl AiChat {
             )
     }
 
-    /// Selectable inline-markdown run; `id` must be unique within the message list.
-    fn inline(id: String, order: u64, text: &str, t: &Tokens) -> rexa_ui::SelectableStyledText {
-        let mut s = String::new();
-        let mut highlights = Vec::new();
-        for (kind, run) in markdown::inline_runs(text) {
-            let start = s.len();
-            s.push_str(&run);
-            match kind {
-                InlineKind::Bold => highlights.push((start..s.len(), HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), color: Some(t.foreground), ..Default::default() })),
-                InlineKind::Code => highlights.push((start..s.len(), HighlightStyle { background_color: Some(t.muted), ..Default::default() })),
-                InlineKind::Text => {}
+    fn inline(id: String, order: u64, node: &Block, t: &Tokens) -> AnyElement {
+        #[derive(Default)]
+        struct Line {
+            text: String,
+            styles: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+            links: Vec<(std::ops::Range<usize>, String)>,
+            code: Vec<std::ops::Range<usize>>,
+        }
+        impl Line {
+            fn append(&mut self, node: &Block, mut style: HighlightStyle, t: &Tokens) {
+                let start = self.text.len();
+                match node {
+                    Block::Strong(_) => style.font_weight = Some(FontWeight::SEMIBOLD),
+                    Block::Emphasis(_) => style.font_style = Some(gpui::FontStyle::Italic),
+                    Block::Delete(_) => style.strikethrough = Some(gpui::StrikethroughStyle { thickness: px(1.), color: None }),
+                    Block::InlineCode(code) => {
+                        self.code.push(start..start + code.value.len());
+                        // Keep a separate shaped run for the monospace font override.
+                        style.color.get_or_insert(t.foreground);
+                    }
+                    Block::Link(link) if url::Url::parse(&link.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) => {
+                        style.color = Some(t.primary);
+                        for child in &link.children { self.append(child, style, t); }
+                        self.links.push((start..self.text.len(), link.url.clone()));
+                        return;
+                    }
+                    _ => {}
+                }
+                if let Some(children) = node.children() {
+                    for child in children { self.append(child, style, t); }
+                    return;
+                }
+                match node {
+                    Block::Break(_) => self.text.push('\n'),
+                    Block::Image(img) => self.text.push_str(&img.alt),
+                    Block::Text(text) => self.text.push_str(&text.value.replace('\n', " ")),
+                    _ => self.text.push_str(&node.to_string()),
+                }
+                if style != HighlightStyle::default() && self.text.len() > start {
+                    self.styles.push((start..self.text.len(), style));
+                }
             }
         }
-        rexa_ui::SelectableStyledText::new(SharedString::from(id), s).highlights(highlights).document_order(order)
+        let mut line = Line::default();
+        line.append(node, HighlightStyle::default(), t);
+        let fonts = line.code.iter().cloned().map(|range| (range, rexa_ui::MONO.into()));
+        let (text, layout) = if line.links.is_empty() {
+            let text = rexa_ui::SelectableStyledText::new(SharedString::from(id), line.text)
+                .highlights(line.styles).font_family_overrides(fonts).document_order(order);
+            let layout = text.layout().clone();
+            (text.into_any_element(), layout)
+        } else {
+            let styled = gpui::StyledText::new(line.text).with_highlights(line.styles).with_font_family_overrides(fonts);
+            let layout = styled.layout().clone();
+            let (ranges, urls): (Vec<_>, Vec<_>) = line.links.into_iter().unzip();
+            let text = gpui::InteractiveText::new(SharedString::from(id), styled)
+                .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]));
+            (text.into_any_element(), layout)
+        };
+        if line.code.is_empty() { return text; }
+        let bg = with_alpha(t.foreground, if t.dark { 0.10 } else { 0.07 });
+        let background = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| Self::paint_code(&layout, &line.code, bg, window),
+        ).absolute().inset_0();
+        div().relative().child(background).child(text).into_any_element()
     }
 
-    fn sql_block(&self, idx: String, query: &str, t: &Tokens) -> AnyElement {
+    // Paint each visual line separately. Whitespace used for padding must never enter
+    // the selectable text, especially when copying a column name or a SQL expression.
+    fn paint_code(layout: &gpui::TextLayout, ranges: &[std::ops::Range<usize>], bg: gpui::Hsla, window: &mut Window) {
+        use gpui::{point, Bounds, TextAlign};
+        let bounds = layout.bounds();
+        let height = layout.line_height();
+        let align = window.text_style().text_align;
+        let mut y = bounds.top();
+        let mut offset = 0;
+        for line in layout.line_layouts() {
+            let raw = &line.unwrapped_layout;
+            let mut start = 0;
+            let breaks = line.wrap_boundaries().iter().map(|b| raw.runs[b.run_ix].glyphs[b.glyph_ix].index);
+            for end in breaks.chain([line.len()]) {
+                let x0 = raw.x_for_index(start);
+                let remaining = bounds.size.width - (raw.x_for_index(end) - x0);
+                let x = bounds.left() - x0 + match align {
+                    TextAlign::Left => px(0.),
+                    TextAlign::Center => remaining / 2.,
+                    TextAlign::Right => remaining,
+                };
+                for range in ranges {
+                    if range.start >= offset + end { break; }
+                    if range.end <= offset + start { continue; }
+                    let left = x + raw.x_for_index(range.start.max(offset + start) - offset);
+                    let right = x + raw.x_for_index(range.end.min(offset + end) - offset);
+                    if right > left {
+                        let rect = Bounds::from_corners(point(left - px(2.5), y + px(1.)), point(right + px(2.5), y + height - px(1.)));
+                        window.paint_quad(gpui::fill(rect, bg).corner_radii(px(4.)));
+                    }
+                }
+                start = end;
+                y += height;
+            }
+            offset += line.len() + 1;
+        }
+    }
+
+    fn copy_button(id: String, text: String) -> impl IntoElement {
+        Tooltip::studio("Copy").child(
+            Button::new(SharedString::from(id)).ghost().size(ButtonSize::IconXs).icon(IconName::Copy)
+                .aria_label("Copy").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                    rexa_ui::toast::success("Copied", cx);
+                }),
+        )
+    }
+
+    fn message_actions(&self, m: &crate::chat_store::StoredMessage, cx: &mut Context<Self>) -> impl IntoElement {
+        let user = m.role == "user";
+        let hub = self.hub.read(cx);
+        let busy = hub.is_sending || hub.pending_approval.is_some();
+        let draft = !self.draft_text(cx).is_empty() || !self.attachments.is_empty();
+        let id = m.id.clone();
+        let content = m.content.clone();
+        let label = if user { "Edit" } else { "Revert" };
+        let tip = if draft {
+            "Finish your draft before restoring an earlier prompt"
+        } else {
+            "Restore this prompt in a new chat. The original chat and database are unchanged."
+        };
+        let button = |action: &'static str, icon| {
+            Button::new(SharedString::from(format!("msg-{action}-{}", m.id)))
+                .ghost().size(ButtonSize::Xs).icon(icon).label(action)
+        };
+        div().flex().items_center().gap_1().when(user, |d| d.justify_end())
+            .child(Self::copy_button(format!("copy-msg-{id}"), m.content.clone()))
+            .when(!user, |d| d.child(button("Quote", IconName::PencilLine)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut text = this.draft_text(cx);
+                    if !text.is_empty() { text.push_str("\n\n"); }
+                    for line in content.lines() {
+                        text.push_str("> ");
+                        text.push_str(line);
+                        text.push('\n');
+                    }
+                    text.push('\n');
+                    this.set_draft(text, window, cx);
+                }))))
+            .when(!busy, |d| d.child(Tooltip::studio(tip).child(
+                button(label, if user { IconName::Pencil } else { IconName::Undo2 })
+                    .disabled(draft)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.draft_text(cx).is_empty() || !this.attachments.is_empty() { return; }
+                        match this.hub.update(cx, |hub, cx| hub.restore_prompt(&id, cx)) {
+                            Ok(prompt) => {
+                                this.set_draft(prompt, window, cx);
+                                this.trace_expanded = None;
+                                rexa_ui::toast::success("Prompt restored. Original chat kept in history.", cx);
+                            }
+                            Err(e) => { rexa_ui::toast::error(e.to_string(), cx); }
+                        }
+                    })),
+            )))
+    }
+
+    fn sql_block(&self, idx: String, query: &str, order: u64, t: &Tokens) -> AnyElement {
         let mut highlights = Vec::new();
         for (range, kind) in markdown::sql_tokens(query) {
             let color = match kind {
@@ -533,7 +674,7 @@ impl AiChat {
             };
             highlights.push((range, HighlightStyle { color: Some(color), ..Default::default() }));
         }
-        let code = rexa_ui::SelectableStyledText::new(SharedString::from(format!("sql-text-{idx}")), query.to_string()).highlights(highlights);
+        let code = rexa_ui::SelectableStyledText::new(SharedString::from(format!("sql-text-{idx}")), query.to_string()).highlights(highlights).document_order(order);
         let (q1, q2) = (query.to_string(), query.to_string());
         let btn = |id: String, name: IconName, label: &'static str| {
             div()
@@ -572,7 +713,8 @@ impl AiChat {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(Tooltip::studio("Open in Editor").child(btn(format!("sql-open-{idx}"), IconName::ExternalLink, "Open in Editor").on_click(move |_, _, cx| send_to_sql(&q1, false, cx))))
+                            .child(Self::copy_button(format!("sql-copy-{idx}"), query.into()))
+                            .child(Tooltip::studio("Open in Editor").child(btn(format!("sql-open-{idx}"), IconName::ExternalLink, "Editor").on_click(move |_, _, cx| send_to_sql(&q1, false, cx))))
                             .child(Tooltip::studio("Run Query").child(btn(format!("sql-run-{idx}"), IconName::Play, "Run").on_click(move |_, _, cx| send_to_sql(&q2, true, cx)))),
                     ),
             )
@@ -885,8 +1027,8 @@ impl AiChat {
     }
 
     fn toggle_option(&mut self, key: &str, qi: usize, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let n_questions = self.current_questions(key, cx).len();
-        let Some(questions) = Some(self.current_questions(key, cx)) else { return };
+        let questions = self.current_questions(key, cx);
+        let n_questions = questions.len();
         let radio = questions.get(qi).is_none_or(|q| q.kind == "radio");
         let Some(s) = self.approvals.get_mut(key) else { return };
         let picked = s.answers.entry(qi).or_default();
@@ -917,13 +1059,18 @@ impl AiChat {
         if key.starts_with("pending:") {
             return hub.pending_approval.as_ref().map(|(_, q)| q.clone()).unwrap_or_default();
         }
-        let Some((mid, bidx)) = key.rsplit_once(':') else { return Vec::new() };
-        let Some(m) = hub.messages.iter().find(|m| m.id == mid) else { return Vec::new() };
-        let Ok(bidx) = bidx.parse::<usize>() else { return Vec::new() };
-        match markdown::parse_blocks(&m.content).get(bidx) {
-            Some(Block::Code { code, .. }) => markdown::parse_approval_block(code).map(|(q, _)| q).unwrap_or_default(),
-            _ => Vec::new(),
+        let mut path = key.split(':');
+        let Some(blocks) = path.next().and_then(|id| self.parsed.get(id)) else { return Vec::new() };
+        let mut children = blocks.1.as_slice();
+        for index in path {
+            let Some(node) = index.parse::<usize>().ok().and_then(|i| children.get(i)) else { break };
+            if let Block::Code(fence) = node {
+                return markdown::parse_approval_block(&fence.value).map(|(q, _)| q).unwrap_or_default();
+            }
+            let Some(nodes) = node.children() else { break };
+            children = nodes;
         }
+        Vec::new()
     }
 
     fn send_approval(&mut self, key: &str, questions: &[ApprovalQuestion], cx: &mut Context<Self>) {
@@ -953,62 +1100,90 @@ impl AiChat {
     }
 
     fn message_content(&mut self, msg_id: &str, content: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Streaming repaints every frame. Reparse only the message that changed.
+        let cached = self.parsed.entry(msg_id.into()).or_default();
+        if cached.0 != content {
+            *cached = (content.into(), std::rc::Rc::new(markdown::parse_blocks(content)));
+        }
+        let blocks = cached.1.clone();
+        self.render_blocks(msg_id, &blocks, &std::cell::Cell::new(0), window, cx)
+    }
+
+    fn render_blocks(&mut self, prefix: &str, blocks: &[Block], next: &std::cell::Cell<u64>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
-        let mut col = div().flex().flex_col().gap_3().tw_text_sm().line_height(px(21.)).text_color(t.foreground);
-        let next = std::cell::Cell::new(0u64);
-        let order = || {
-            let n = next.get();
-            next.set(n + 1);
-            n
-        };
-        for (i, block) in markdown::parse_blocks(content).into_iter().enumerate() {
-            let key = format!("{msg_id}:{i}");
-            let el: AnyElement = match block {
-                Block::Paragraph(text) => div().child(Self::inline(format!("md-{key}"), order(), &text, &t)).into_any_element(),
-                Block::List(items) => div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pl_5()
-                    .children(items.iter().enumerate().map(|(j, item)| div().relative().child(div().absolute().left(px(-14.)).child("•")).child(Self::inline(format!("md-{key}-{j}"), order(), item, &t))))
-                    .into_any_element(),
-                Block::Code { language, code } => {
-                    let lang = language.to_lowercase();
-                    if lang == "sql" {
-                        self.sql_block(key, &code, &t)
-                    } else if let Some(tb) = ["tasks", "task", "task-rows", "task_rows"].contains(&lang.as_str()).then(|| markdown::parse_task_block(&code)).flatten() {
+        let mut col = div().flex().flex_col().min_w_0().gap_3().tw_text_sm().line_height(px(21.)).text_color(t.foreground);
+        let order = || { let n = next.get(); next.set(n + 1); n };
+        for (i, block) in blocks.iter().enumerate() {
+            let key = format!("{prefix}:{i}");
+            let el = match block {
+                Block::Heading(h) => {
+                    let size = match h.depth { 1 => 20., 2 => 17., _ => 15. };
+                    div().mt_1().text_size(px(size)).line_height(px(size + 7.)).font_weight(FontWeight::SEMIBOLD)
+                        .child(Self::inline(format!("md-{key}"), order(), block, &t)).into_any_element()
+                }
+                Block::ThematicBreak(_) => div().h_px().bg(t.border).into_any_element(),
+                Block::Blockquote(q) => div().border_l_2().border_color(t.muted_foreground).pl_3()
+                    .child(self.render_blocks(&key, &q.children, next, window, cx)).into_any_element(),
+                Block::List(list) => {
+                    let mut rows = div().flex().flex_col().gap_1();
+                    for (j, item) in list.children.iter().enumerate() {
+                        let Block::ListItem(item) = item else { continue };
+                        let marker = match item.checked {
+                            Some(true) => "☑".to_string(),
+                            Some(false) => "☐".to_string(),
+                            None if list.ordered => format!("{}.", list.start.unwrap_or(1) as usize + j),
+                            None => "•".to_string(),
+                        };
+                        rows = rows.child(div().flex().gap_2()
+                            .child(div().min_w(px(12.)).flex_shrink_0().text_center().text_color(t.muted_foreground).child(marker))
+                            .child(div().flex_1().min_w_0().child(self.render_blocks(&format!("{key}:{j}"), &item.children, next, window, cx))));
+                    }
+                    rows.into_any_element()
+                }
+                Block::Code(fence) => {
+                    let code = &fence.value;
+                    let lang = fence.lang.as_deref().unwrap_or_default().to_lowercase();
+                    if ["sql", "postgresql", "postgres", "mysql", "sqlite"].contains(&lang.as_str()) {
+                        self.sql_block(key, code, order(), &t)
+                    } else if let Some(tb) = ["tasks", "task", "task-rows", "task_rows"].contains(&lang.as_str()).then(|| markdown::parse_task_block(code)).flatten() {
                         self.task_rows(&key, &tb, &t, cx)
-                    } else if let Some((qs, resettable)) = ["approval", "ask", "questions", "question"].contains(&lang.as_str()).then(|| markdown::parse_approval_block(&code)).flatten() {
+                    } else if let Some((qs, resettable)) = ["approval", "ask", "questions", "question"].contains(&lang.as_str()).then(|| markdown::parse_approval_block(code)).flatten() {
                         self.approval_card(key, &qs, resettable, window, cx)
                     } else {
-                        div()
-                            .overflow_hidden()
-                            .tw_rounded_lg()
-                            .border_1()
-                            .border_color(t.border)
-                            .bg(with_alpha(t.muted, 0.4))
-                            .p_3()
-                            .font_family(rexa_ui::MONO)
-                            .tw_text_xs()
-                            .line_height(px(24.))
-                            .child(rexa_ui::SelectableStyledText::new(SharedString::from(format!("code-{key}")), code).document_order(order()))
+                        div().overflow_hidden().tw_rounded_lg().border_1().border_color(t.border).bg(with_alpha(t.muted, 0.4))
+                            .child(div().flex().items_center().justify_between().px_2().py_1().tw_text_xs().text_color(t.muted_foreground)
+                                .child(truncate(div().min_w_0()).child(if lang.is_empty() { "Code".to_string() } else { lang }))
+                                .child(Self::copy_button(format!("copy-code-{key}"), code.clone())))
+                            .child(div().bg(t.background).p_3().font_family(rexa_ui::MONO).tw_text_xs().line_height(px(20.))
+                                .child(rexa_ui::SelectableStyledText::new(SharedString::from(format!("code-{key}")), code.clone()).document_order(order())))
                             .into_any_element()
                     }
                 }
-                Block::Table { headers, rows } => {
-                    let cell = |id: String, s: &str, head: bool| {
-                        div().flex_1().min_w(px(60.)).px_3().py_2().when(head, |d| d.font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground)).child(Self::inline(id, order(), s, &t))
-                    };
-                    div()
-                        .overflow_hidden()
-                        .tw_rounded_lg()
-                        .border_1()
-                        .border_color(t.border)
-                        .tw_text_xs()
-                        .child(div().flex().bg(with_alpha(t.muted, 0.4)).border_b_1().border_color(t.border).children(headers.iter().enumerate().map(|(c, h)| cell(format!("th-{key}-{c}"), h, true))))
-                        .children(rows.iter().enumerate().map(|(ri, r)| div().flex().when(ri + 1 < rows.len(), |d| d.border_b_1().border_color(t.border)).children(r.iter().enumerate().map(|(c, v)| cell(format!("td-{key}-{ri}-{c}"), v, false)))))
-                        .into_any_element()
+                Block::Table(table) => {
+                    let mut grid = div().w_full().min_w(px(table.align.len() as f32 * 94.)).tw_text_xs()
+                        .tw_rounded_lg().border_1().border_color(t.border);
+                    for (ri, row) in table.children.iter().enumerate() {
+                        let Block::TableRow(row) = row else { continue };
+                        let mut line = div().flex().border_color(t.border)
+                            .when(ri == 0, |d| d.bg(t.muted).rounded_t(px(9.)).font_weight(FontWeight::SEMIBOLD)
+                                .when(table.children.len() == 1, |d| d.rounded_b(px(9.))))
+                            .when(ri > 0, |d| d.border_t_1());
+                        for (ci, align) in table.align.iter().enumerate() {
+                            let mut cell = div().flex_1().min_w_0().px_2().py(px(6.))
+                                .when(*align == markdown_rs::mdast::AlignKind::Right, |d| d.text_right())
+                                .when(*align == markdown_rs::mdast::AlignKind::Center, |d| d.text_center());
+                            if let Some(value) = row.children.get(ci) {
+                                cell = cell.child(Self::inline(format!("td-{key}-{ri}-{ci}"), order(), value, &t));
+                            }
+                            line = line.child(cell);
+                        }
+                        grid = grid.child(line);
+                    }
+                    div().id(SharedString::from(format!("table-{key}"))).overflow_x_scroll()
+                        .child(grid).into_any_element()
                 }
+                Block::Definition(_) => continue,
+                _ => div().child(Self::inline(format!("md-{key}"), order(), block, &t)).into_any_element(),
             };
             col = col.child(el);
         }
@@ -1284,28 +1459,7 @@ impl AiChat {
         let disabled = models.is_empty();
         let model = hub.selected_model_key().and_then(|k| models.iter().find(|m| m.key == k).cloned());
         let can_send = (!draft.trim().is_empty() || !self.attachments.is_empty()) && !disabled;
-        // recomputeExpansion: full-width layout when the draft (or placeholder) at 13px
-        // doesn't fit beside the +, model and send controls (28·2 + model + 3·4 gaps).
         let model_label = model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "Select model".into());
-        let measured_text = if draft.is_empty() { "Write a message...".to_string() } else { draft.clone() };
-        let text_w = text_width(cx, &measured_text, 13., FontWeight::NORMAL);
-        // px-2 + logo 14 + gap 6 + label + gap 6 + chevron 11 + px-2.
-        let model_w = text_width(cx, &model_label, 12., FontWeight::MEDIUM).min(150.) + 16. + 14. + 6. + 6. + 11.;
-        let controls_w = self.controls_w.get();
-        let inline_w = controls_w - (28. * 2. + model_w) - 12.;
-        let mut wide = draft.contains('\n') || (controls_w > 0. && text_w + 8. > inline_w);
-        // The width estimate misses the editor's own insets, so also expand as soon as
-        // the compact textarea actually wraps, and stay expanded until the draft is
-        // shorter than where it first wrapped (the wider layout may fit it on one row).
-        let len = draft.chars().count();
-        if !wide && self.draft.read(cx).display_map().wrap_row_count() > 1 {
-            self.wide_at.set(Some(len));
-        }
-        wide |= self.wide_at.get().is_some_and(|at| len >= at);
-        if !wide {
-            self.wide_at.set(None);
-        }
-        let round = if !self.attachments.is_empty() || wide { 24. } else { 999. };
         let plus = div()
             .id("ai-plus")
             .flex()
@@ -1400,21 +1554,9 @@ impl AiChat {
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 .child(Icon::new(IconName::ArrowUp).size(px(16.)))
         };
-        let input = div().flex_1().min_w_0().min_h_7().flex().items_center().px_1().text_size(px(13.)).line_height(px(18.)).when(disabled, |d| d.opacity(0.6)).child(
-            // gpui-component's editor insets its text ~12px; Monaco-less textarea in the
-            // original starts at px-1. Single-line state is `min-h-7` (28px) tall.
-            Textarea::new(&self.draft)
-                .appearance(false)
-                .disabled(disabled)
-                .flex_1()
-                .min_w_0()
-                .ml(px(-12.))
-                // Its text sits ~3.5px below the row centre; nudge to match py-[5px].
-                .relative()
-                .top(px(-3.5))
-                .when(!wide, |t| t.h(px(28.)))
-                .text_size(px(13.))
-                .line_height(px(18.)),
+        let input = div().w_full().min_w_0().min_h_7().px_1().child(
+            Textarea::new(&self.draft).appearance(false).w_full().min_w_0()
+                .text_size(px(14.)).line_height(px(20.)),
         );
         let attachments = (!self.attachments.is_empty()).then(|| {
             div().flex().flex_wrap().gap(px(6.)).pt(px(2.)).px_1().children(self.attachments.iter().enumerate().map(|(i, f)| {
@@ -1454,32 +1596,9 @@ impl AiChat {
                     )
             }))
         });
-        let cw = self.controls_w.clone();
-        // useLayoutEffect(recomputeExpansion): re-render when the measured width changes.
-        let me = cx.entity().downgrade();
-        let recorder = gpui::canvas(
-            move |b, _, cx| {
-                let w = f32::from(b.size.width);
-                if (cw.get() - w).abs() > 0.5 {
-                    cw.set(w);
-                    // Views render from cache until notified; re-run the layout switch.
-                    let me = me.clone();
-                    cx.defer(move |cx| {
-                        me.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        let controls = if wide {
-            div().relative().flex().flex_col().gap(px(6.)).child(recorder).child(input).child(div().flex().items_end().gap_1().child(plus).child(model_btn).child(div().flex_1()).child(action))
-        } else {
-            div().relative().flex().items_center().gap_1().child(recorder).child(plus).child(input).child(model_btn).child(action)
-        };
+        let controls = div().flex().flex_col().gap_2()
+            .child(input)
+            .child(div().flex().items_center().gap_1().child(plus).child(model_btn).child(div().flex_1()).child(action));
         let menus = self.render_menus(&draft, cx);
         div()
             .relative()
@@ -1498,8 +1617,8 @@ impl AiChat {
                     .bg(t.card)
                     .shadow_sm()
                     .gap(px(6.))
-                    .p(px(6.))
-                    .rounded(px(round))
+                    .p_2()
+                    .rounded(px(16.))
                     .children(attachments)
                     .child(controls),
             )
@@ -1524,9 +1643,14 @@ fn send_to_sql(query: &str, run: bool, cx: &mut App) {
 impl Render for AiChat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
+        if let Some(prefix) = rexa_ui::empty_canvas::take_prompt(window, cx) {
+            let draft = self.draft_text(cx);
+            self.set_draft(if draft.starts_with(prefix) { draft } else { format!("{prefix}{draft}") }, window, cx);
+        }
         let hub = self.hub.read(cx);
         let messages = hub.messages.clone();
         let connection_id = hub.connection_id;
+        let designs = hub.designs.clone();
         let dashboards = hub.dashboards.clone();
         let sending = hub.is_sending;
         let pending = hub.pending_approval.clone();
@@ -1534,16 +1658,18 @@ impl Render for AiChat {
             // Keep the elapsed counter ticking.
             window.request_animation_frame();
         }
-        let mut list = div().flex().flex_col().gap_5().mx_auto().max_w(px(672.)).w_full();
+        let visible: std::collections::HashSet<_> = messages.iter().map(|m| &m.id).collect();
+        self.parsed.retain(|id, _| visible.contains(id));
+        let mut list = div().flex().flex_col().gap_3().mx_auto().max_w(px(672.)).w_full();
         if messages.is_empty() {
             list = list.child(self.empty_state(cx));
         }
         for m in &messages {
             if m.role == "user" {
                 list = list.child(
-                    div().flex().justify_end().child(
+                    div().flex().flex_col().items_end().gap_1().child(
                         div()
-                            .max_w(gpui::relative(0.8))
+                            .max_w(gpui::relative(0.88))
                             .rounded(px(16.))
                             .bg(rexa_ui::veil(0.08))
                             .px_4()
@@ -1552,9 +1678,23 @@ impl Render for AiChat {
                             .line_height(px(24.))
                             .text_color(t.foreground)
                             .child(rexa_ui::SelectableStyledText::new(SharedString::from(format!("user-msg-{}", m.id)), m.content.clone())),
-                    ),
+                    ).child(self.message_actions(m, cx)),
                 );
             } else if !m.content.is_empty() || m.meta_json.is_some() {
+                for (view,id,name) in &designs {
+                    if name.is_empty() || !m.content.contains(&format!("**{name}**")) { continue; }
+                    let params = if *view == "workflow" {
+                        serde_json::json!({"id":format!("workflow-{id}"),"workflowId":id,"name":name})
+                    } else {
+                        serde_json::json!({"id":format!("erd-{id}"),"erdId":id,"name":name})
+                    };
+                    let view = *view;
+                    list = list.child(div().flex().child(
+                        Button::new(SharedString::from(format!("open-{view}-{}-{id}", m.id)))
+                            .outline().label(format!("Open {name}")).icon_end(IconName::ArrowRight)
+                            .on_click(move |_, _, cx| rexa_core::open_tab(rexa_core::TabSpec::View {view:view.into(),params:params.clone()},cx)),
+                    ));
+                }
                 // Resolve saved names against this connection, including older chats.
                 if m.content.to_ascii_lowercase().contains("dashboard") {
                     for (id, name) in &dashboards {
@@ -1571,10 +1711,11 @@ impl Render for AiChat {
                     }
                 }
                 let el = self.message_content(&m.id, &m.content, window, cx);
-                list = list.child(el);
+                list = list.child(div().flex().flex_col().gap_2().child(el)
+                    .when(m.role == "assistant" && !m.content.is_empty(), |d| d.child(self.message_actions(m, cx))));
             }
         }
-        let mut body = div().px_4().pt_4().child(list);
+        let mut body = div().px_4().py_4().child(list);
         if let Some((id, qs)) = pending {
             let card = self.approval_card(format!("pending:{id}"), &qs, true, window, cx);
             body = body.child(div().pt_2().pb_2().child(div().mx_auto().max_w(px(672.)).child(card)));
@@ -1593,8 +1734,8 @@ impl Render for AiChat {
             .bg(t.var("--shell-content-bg").unwrap_or(t.studio_bg))
             .text_color(t.foreground)
             .child(header)
-            .child(div().id("ai-messages").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(body).child(div().h(px(176.))))
-            .child(div().absolute().left_0().right_0().bottom_0().px_3().pb_3().child(bar))
+            .child(div().id("ai-messages").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(body))
+            .child(div().flex_shrink_0().px_3().pt_2().pb_3().child(div().mx_auto().max_w(px(680.)).child(bar)))
     }
 }
 
@@ -1610,11 +1751,4 @@ mod tests {
         assert!(parse_token("@x.y").is_none());
         assert!(parse_token("hi").is_none());
     }
-}
-
-/// Width of `text` in the UI font (the original's hidden `measureRef` span).
-fn text_width(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
-    let ts = cx.text_system();
-    let id = ts.resolve_font(&gpui::Font { weight, ..gpui::font(rexa_ui::SANS) });
-    text.chars().map(|c| ts.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(size * 0.55)).sum()
 }

@@ -504,7 +504,7 @@ impl Studio {
                 self.lists.workflows = crate::sidebar::SideLists::load(self.connection_id).workflows;
                 cx.notify();
             }
-            StudioEvent::WorkflowsChanged { .. } => {}
+            StudioEvent::WorkflowsChanged { .. } | StudioEvent::DiagramsChanged { .. } => {}
             StudioEvent::MarkDirty { tab, dirty } => {
                 let mut changed = false;
                 for t in self.tabs.iter_mut().filter(|t| tabs::spec_matches(tab, t)) {

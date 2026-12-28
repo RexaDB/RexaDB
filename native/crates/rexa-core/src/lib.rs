@@ -199,6 +199,7 @@ pub enum StudioEvent {
     QueryHistoryChanged { connection_id: i64 },
     /// A connection's note collection changed (native notes autosave / creation).
     NotesChanged { connection_id: i64 },
+    DiagramsChanged { connection_id: i64 },
     DashboardsChanged { connection_id: i64 },
     OpenDashboard { connection_id: i64, id: String },
     /// A connection's workflow collection changed in the native editor.

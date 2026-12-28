@@ -1099,10 +1099,17 @@ impl SchemaDiagram {
         let t = cx.tokens().clone();
         let mongo = self.db_type == "mongodb";
         let editable = self.editable;
-        let title = if editable { "Start your ERD" } else if mongo { "No Collections Found" } else { "No Tables Found" };
-        let body: AnyElement = if editable {
-            div().child("Add tables visually, define columns and relationships, then export SQL when you are ready.").into_any_element()
-        } else {
+        if editable {
+            return div().size_full().relative().bg(t.studio_bg)
+                .child(rexa_ui::empty_canvas::welcome(&t, rexa_ui::empty_canvas::Preview::Diagram,
+                    "Design your schema", "Describe your data to generate a diagram, or add a table and define its columns.",
+                    Some(Button::new("erd-empty-add").outline().icon(IconName::Plus).label("Add table")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::AddTable))).into_any_element())))
+                .child(common::width_tracker(self.bounds.clone()))
+                .into_any_element();
+        }
+        let title = if mongo { "No Collections Found" } else { "No Tables Found" };
+        let body: AnyElement = {
             div()
                 .flex()
                 .flex_wrap()
@@ -1112,11 +1119,7 @@ impl SchemaDiagram {
                 .child(if mongo { "\u{a0}database to visualize." } else { "\u{a0}schema to visualize." })
                 .into_any_element()
         };
-        let button = if editable {
-            Button::new("erd-empty-add").pill().outline().icon(IconName::PencilLine).label("Add table").on_click(cx.listener(|_, _, _, cx| cx.emit(DiagramEvent::AddTable)))
-        } else {
-            Button::new("erd-refresh-empty").pill().outline().icon(IconName::RefreshCw).label("Refresh Schema").on_click(cx.listener(|v, _, _, cx| v.load(cx)))
-        };
+        let button = Button::new("erd-refresh-empty").pill().outline().icon(IconName::RefreshCw).label("Refresh Schema").on_click(cx.listener(|v, _, _, cx| v.load(cx)));
         div()
             .size_full()
             .relative()

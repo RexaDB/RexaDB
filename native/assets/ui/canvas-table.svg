@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="252" height="120" viewBox="0 0 504 240">
+  <defs>
+    <linearGradient id="sheet" x2=".2" y2="1">
+      <stop stop-opacity=".10"/>
+      <stop offset="1" stop-opacity=".015"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-opacity=".25"/>
+      <stop offset="1" stop-opacity=".04"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Faint construction lines on the ground plane -->
+    <g stroke-width="1.5" opacity=".14">
+      <path d="M89 237 440 110M76 194 165 232M234 202 380 149M296 166 372 198M89 102 111 94"/>
+      <path d="M167 53 249 23M342 67 423 38M393 99 453 77"/>
+    </g>
+    <path d="M67 121h11m-5.5-5.5v11M144 43h8m-4-4v8M348 27h10m-5-5v10M427 153h12m-6-6v12" stroke-width="1.7" opacity=".44"/>
+    <g stroke-width="2" opacity=".72" stroke-dasharray="4 7">
+      <path d="M60 160 93 174V149L114 141"/>
+      <path d="M270 193 306 208 397 175V142"/>
+    </g>
+    <g fill="#000" stroke="none" opacity=".86">
+      <circle cx="93" cy="174" r="3.5"/>
+      <circle cx="306" cy="208" r="3.5"/>
+      <circle cx="397" cy="142" r="3.5"/>
+      <circle cx="193" cy="25" r="2"/>
+      <circle cx="453" cy="115" r="2"/>
+    </g>
+
+    <!-- An empty grid with an open slot for the sliding record. -->
+    <g transform="matrix(1 -.36 0 1 124 90)" stroke-width="2.2" stroke-opacity=".93">
+      <path d="M4 134l-10-8q-5-4-5-11V1q0-11 11-11h162q6 0 10 3l8 9Q178 0 173 0H11Q0 0 0 11v114q0 6 4 9Z" fill="url(#edge)" stroke="none"/>
+      <path d="M4 134l-10-8q-5-4-5-11V1q0-11 11-11h162q6 0 10 3l8 9" stroke-opacity=".62"/>
+      <path d="M-9-6 3 3M-11 23 0 32" opacity=".59"/>
+      <path d="M184 63V11Q184 0 173 0H11Q0 0 0 11v114q0 11 11 11h162q11 0 11-11v-19" fill="url(#sheet)"/>
+      <path d="M0 32V11Q0 0 11 0h162q11 0 11 11v21Z" fill="#000" fill-opacity=".105" stroke="none"/>
+      <path d="M0 32h184" opacity=".88"/>
+      <path d="M0 66h71M0 103h78M36 0v66m0 37v33M106 0v62m0 41v33" stroke-width="1.9" opacity=".45"/>
+      <path d="M12 13h13m-14 6h13m-8-10-2 14m8-14-2 14" opacity=".8"/>
+      <path d="M50 16h31m39 0h21" stroke-width="4.5" opacity=".73"/>
+      <path d="M18 49h.1M18 119h.1" stroke-width="5" opacity=".55"/>
+      <path d="M72 72H17q-7 0-7 7v11q0 7 7 7h55" stroke-dasharray="4 7" stroke-width="1.9" opacity=".65"/>
+      <path d="M42 84.5h22m-16-6-6 6 6 6" opacity=".7"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="184" height="104" viewBox="0 0 184 104">
+  <defs>
+    <linearGradient id="paper" x2=".25" y2="1">
+      <stop stop-opacity=".12"/>
+      <stop offset="1" stop-opacity=".025"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".4" y2="1">
+      <stop stop-opacity=".88"/>
+      <stop offset="1" stop-opacity=".42"/>
+    </linearGradient>
+    <!-- The app tints the alpha channel. Cut away covered cards to keep the layers opaque. -->
+    <mask id="rear">
+      <rect width="184" height="104" fill="white"/>
+      <rect x="78" y="16" width="75" height="59" rx="9" transform="rotate(15 115 45)"/>
+    </mask>
+    <mask id="middle">
+      <rect width="184" height="104" fill="white"/>
+      <rect x="47" y="24" width="90" height="68" rx="10" transform="rotate(-4 92 58)"/>
+      <circle cx="130" cy="81" r="15"/>
+    </mask>
+    <mask id="front">
+      <rect width="184" height="104" fill="white"/>
+      <circle cx="130" cy="81" r="15"/>
+    </mask>
+  </defs>
+  <g opacity=".72" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+    <g mask="url(#middle)">
+      <g mask="url(#rear)">
+        <g transform="rotate(-16 68 45)" opacity=".56">
+          <rect x="31" y="16" width="75" height="59" rx="9" fill="url(#paper)"/>
+          <path d="M31 34h75M45 34v41" opacity=".72"/>
+          <path d="M39 25h12" stroke-width="3"/>
+          <path d="M31 48h75M31 61h75" opacity=".5"/>
+          <path d="M38 40h.1M38 54h.1M38 68h.1" stroke-width="2.6"/>
+        </g>
+      </g>
+      <g transform="rotate(15 115 45)" opacity=".66">
+        <rect x="78" y="16" width="75" height="59" rx="9" fill="url(#paper)"/>
+        <path d="M78 34h75" opacity=".72"/>
+        <path d="M133 25h11M87 25h23" stroke-width="3"/>
+        <path d="M118 43h26m-26 10h20m-20 10h24" opacity=".65" stroke-width="2.5"/>
+      </g>
+    </g>
+    <g mask="url(#front)">
+      <g transform="rotate(-4 92 58)">
+        <rect x="50" y="27" width="84" height="62" rx="8" fill="url(#paper)" stroke="url(#edge)" stroke-width="1.6"/>
+        <path d="M50 47h84M69 47v42m32-42v42M50 61h84M50 75h84" opacity=".38" stroke-width="1.1"/>
+        <path d="M59 35h8m-8 4h8m-5-6-1 8m4-8-1 8" opacity=".9" stroke-width="1.2"/>
+        <path d="M77 37h16m16 0h14" opacity=".75" stroke-width="3"/>
+        <path d="M59 54h.1M59 68h.1M59 82h.1" stroke-width="3" opacity=".6"/>
+        <path d="M77 54h11m21 0h15M77 68h15m17 0h7M77 82h8" stroke-width="2.5" opacity=".32"/>
+      </g>
+    </g>
+    <path fill="#000" stroke="none" fill-rule="evenodd" d="M142 81a12 12 0 1 1-24 0 12 12 0 1 1 24 0Zm-13-5v4h-4a1 1 0 0 0 0 2h4v4a1 1 0 0 0 2 0v-4h4a1 1 0 0 0 0-2h-4v-4a1 1 0 0 0-2 0Z"/>
+  </g>
+</svg>

@@ -4,6 +4,7 @@
 mod connection_writes;
 mod credentials;
 mod dashboard;
+pub mod canvas;
 pub mod masking;
 mod mcp_audit;
 mod paths;

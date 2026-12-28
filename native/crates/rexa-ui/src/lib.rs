@@ -13,6 +13,7 @@ pub mod command;
 pub mod controls;
 pub mod data_table;
 pub mod disclosure;
+pub mod empty_canvas;
 pub mod display;
 pub mod gallery;
 pub mod images;

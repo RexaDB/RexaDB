@@ -32,6 +32,17 @@ impl SelectableStyledText {
         self
     }
 
+    /// Shape runs with the same font overrides as an interactive StyledText.
+    pub fn font_family_overrides(mut self, overrides: impl IntoIterator<Item = (Range<usize>, SharedString)>) -> Self {
+        self.styled = self.styled.with_font_family_overrides(overrides);
+        self
+    }
+
+    /// Shared with decorations that need the final positions of the wrapped glyphs.
+    pub fn layout(&self) -> &gpui::TextLayout {
+        self.styled.layout()
+    }
+
     /// Reading order among runs, so a drag across several copies them in order.
     pub fn document_order(mut self, order: u64) -> Self {
         self.order = order;

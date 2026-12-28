@@ -40,6 +40,7 @@ use gpui::{App, AppContext};
 use rexa_core::{Registry, Route, TabSpec};
 
 pub fn init(cx: &mut App) {
+    workspace::restore(cx);
     let model = model::SettingsModel::global(cx);
     let (id, custom, font, button_style) = {
         let m = model.read(cx);

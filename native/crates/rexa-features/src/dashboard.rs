@@ -2211,8 +2211,8 @@ impl Render for Dashboard {
 
         if self.widgets.is_empty() && self.draft.is_none() {
             inner = inner.child(
-                div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().text_center().child(
-                    div().child(div().tw_text_sm().text_color(t.muted_foreground).child("Empty dashboard canvas")).child(div().tw_text_xs().mt_1().text_color(with_alpha(t.muted_foreground, 0.7)).child("Click and drag to draw your first widget.")),
+                div().absolute().top_0().left_0().size_full().child(
+                    rexa_ui::empty_canvas::welcome(&t, rexa_ui::empty_canvas::Preview::Dashboard, "What do you want to track?", "Ask AI to build a dashboard from your data, or drag anywhere here to draw a widget.", None),
                 ),
             );
         }

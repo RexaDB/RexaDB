@@ -849,6 +849,75 @@ impl TableEditor {
 
     // ---- states (states.tsx) ------------------------------------------------------------------------
 
+    fn render_empty_rows(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::view::{ActionKind, SheetKind};
+        use rexa_ui::{empty_canvas::table, Button, IconName};
+
+        let t = cx.tokens().clone();
+        if self.page > 0 && !self.infinite() {
+            return table(
+                &t, "No rows on this page", "Return to the first page to check for rows.",
+                Button::new("empty-first-page").label("Go to first page")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_page(0, cx))),
+                None,
+            );
+        }
+        if !self.filter_query.trim().is_empty() {
+            return table(
+                &t, "No matching rows", "Edit your filters or clear them to see all rows.",
+                Button::new("empty-clear").label("Clear filters")
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
+                (!self.toolbar.hidden_items.iter().any(|item| item == "filter")).then(|| {
+                    Button::new("empty-edit").outline().label("Edit filters")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_filter_panel(window, cx)))
+                }),
+            );
+        }
+        if self.preview_only() {
+            return table(
+                &t, "No visible rows", "This permission preview returned no rows.",
+                Button::new("empty-exit-preview").outline().label("Exit preview")
+                    .on_click(cx.listener(|this, _, window, cx| this.set_permission_context(None, window, cx))),
+                None,
+            );
+        }
+        if self.pending_actions.iter().any(|a| a.kind == ActionKind::InsertRow) {
+            return table(
+                &t, "Rows ready for review", "New rows will appear here once you commit your changes.",
+                Button::new("empty-review").label("Review changes").on_click(cx.listener(|this, _, _, cx| {
+                    this.sheet = Some(SheetKind::Review);
+                    cx.notify();
+                })),
+                None,
+            );
+        }
+        if matches!(self.kind, rexa_drivers::Kind::SpacetimeDb | rexa_drivers::Kind::Federated)
+            || self.data.as_ref().is_none_or(|d| d.columns.is_empty())
+        {
+            return table(
+                &t, "No rows yet", "Refresh to check for new data.",
+                Button::new("empty-refresh").outline().icon(IconName::RefreshCw).label("Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_current_tab(cx))),
+                None,
+            );
+        }
+        let import = Button::new("empty-import").icon(IconName::Upload).label("Import CSV")
+            .on_click(cx.listener(|this, _, window, cx| this.open_import_csv(window, cx)));
+        if !self.fetching_structure && self.structure.is_empty() {
+            return table(
+                &t, "No rows yet", "Paste CSV data with a header row to get started.",
+                import, None,
+            );
+        }
+        table(
+            &t, "No rows yet", "Insert your first row or paste data from a CSV.",
+            Button::new("empty-insert").icon(IconName::Plus).label("Insert row")
+                .disabled(self.fetching_structure)
+                .on_click(cx.listener(|this, _, window, cx| this.open_insert_sheet(window, cx))),
+            Some(import.outline()),
+        )
+    }
+
     fn render_no_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens().clone();
         let err = self.error.clone();
@@ -1007,6 +1076,20 @@ impl TableEditor {
                 )
                 .size_full(),
             )
+            // Keep the painted column headers and their hit targets above the empty state.
+            .when(!self.loading && self.data.as_ref().is_some_and(|d| d.rows.is_empty()), |grid| {
+                grid.child(
+                    div()
+                        .id("grid-empty-scroll")
+                        .absolute()
+                        .top(px(HEADER_HEIGHT))
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .overflow_y_scroll()
+                        .child(self.render_empty_rows(cx)),
+                )
+            })
             .children(self.render_editor_overlay(window, cx))
             .children(self.render_menu(cx))
     }

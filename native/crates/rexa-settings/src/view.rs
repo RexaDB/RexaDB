@@ -188,7 +188,7 @@ impl SettingsView {
         if entry.section == "workspace" {
             let page_add = entry.id != "workspace-saved";
             let ws = self.workspace_section(window, cx);
-            ws.update(cx, |w, cx| w.set_add_page(page_add, cx));
+            ws.update(cx, |w, cx| if entry.id == "workspace-local-server" { w.show_create(cx) } else { w.set_add_page(page_add, cx) });
         }
         self.clear_search(window, cx);
         self.highlight = Some(entry.id);

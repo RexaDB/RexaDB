@@ -250,8 +250,9 @@ impl TableEditor {
     }
 
     /// `handleClearFilters`.
-    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toolbar.filter_panel = None;
+        self.page = 0;
         self.search_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.set_search_scope(SearchScope::Page, cx);
         self.apply_filter_sort(String::new(), self.sort.clone(), cx);

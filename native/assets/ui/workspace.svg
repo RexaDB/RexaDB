@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="154" viewBox="0 0 320 154">
+<g fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Isometric construction lines -->
+  <path opacity=".12" d="M33 75l134 67m-14 0 134-67M52 57l53-26m110 0 53 26M70 125l40-20m100 0 40 20M160 4v12"/>
+  <path opacity=".38" d="M68 23h8m-4-4v8m171 3h6m-3-3v6M26 98h6m-3-3v6m253 2h8m-4-4v8"/>
+  <!-- Two shared routes -->
+  <path stroke-width="1.5" stroke-dasharray="3 5" opacity=".66" d="M60 71l30 15v17l33 16m137-48-30 15v17l-33 16"/>
+  <g fill="black" stroke="none">
+    <circle cx="90" cy="86" r="2.5"/><circle cx="230" cy="103" r="2.5"/>
+    <circle cx="30" cy="46" r="1.5"/><circle cx="264" cy="121" r="1.5"/>
+  </g>
+  <!-- Stacked server blades -->
+  <g stroke-width="1.5">
+    <path opacity=".36" d="M113 98l-9 5q-5 3 0 6l52 26q4 2 8 0l52-26q5-3 0-6l-9-5"/>
+    <path fill="black" fill-opacity=".05" d="M129 73l-24 12q-4 2-4 6v6q0 4 4 6l50 25q5 2 10 0l50-25q4-2 4-6v-6q0-4-4-6l-24-12"/>
+    <path opacity=".65" d="M102 89l54 27q4 2 8 0l54-27M160 118v10"/>
+    <path fill="black" fill-opacity=".09" d="M129 54l-24 12q-4 2-4 6v6q0 4 4 6l50 25q5 2 10 0l50-25q4-2 4-6v-6q0-4-4-6l-24-12"/>
+    <path d="M102 70l54 27q4 2 8 0l54-27M160 99v10"/>
+    <path stroke-width="2.3" d="M111 81l3 1.5m5 2.5 3 1.5m-11 13.5 3 1.5m5 2.5 3 1.5"/>
+    <path opacity=".6" d="M192 91l16-8m-16 27 16-8"/>
+    <!-- Database cylinder -->
+    <ellipse cx="160" cy="34" rx="33" ry="14" fill="black" fill-opacity=".13"/>
+    <ellipse cx="160" cy="34" rx="23" ry="8" opacity=".35"/>
+    <path d="M127 34v36c0 19 66 19 66 0V34M127 52c0 19 66 19 66 0"/>
+    <path stroke-width="3" d="M136 51l.1.1m-.1 18 .1.1"/>
+    <path opacity=".32" d="M179 50v5m4-7v5m4-7v5m-8 17v5m4-7v5m4-7v5"/>
+    <!-- Collaborator pointers -->
+    <path fill="black" fill-opacity=".8" d="M44 42l12 31 5-13 13-5z"/>
+    <path fill="black" fill-opacity=".12" d="M276 42l-12 31-5-13-13-5z"/>
+    <path opacity=".65" d="M39 34l-4-5m11 3 1-6m-13 15-6-1"/>
+  </g>
+</g></svg>

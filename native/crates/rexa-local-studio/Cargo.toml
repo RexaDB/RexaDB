@@ -1,0 +1,24 @@
+[package]
+name = "rexa-local-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
+axum = "0.8"
+bcrypt = "0.17"
+rand = "0.8"
+hmac = "0.12"
+sha1 = "0.10"
+chrono = "0.4"
+jsonwebtoken = "9"
+log = "0.4"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tempfile = "3"

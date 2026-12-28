@@ -89,21 +89,27 @@ impl Server {
         Ok(ctx)
     }
 
-    fn dashboard_target(&self) -> Option<i64> {
+    fn canvas_target(&self) -> Option<i64> {
         self.chat_connection.filter(|_| self.allow_read && !self.allow_write)
     }
 
     fn tools(&self) -> Vec<Value> {
         let mut tools = tool_list();
-        if self.dashboard_target().is_some() {
+        if self.canvas_target().is_some() {
             tools.push(crate::chat_dashboard::tool());
+            tools.extend(crate::chat_canvas::tools().into_iter().filter(|t| t.name != "create_dashboard").map(|t|
+                json!({"name":t.name,"description":t.description,"inputSchema":t.input_schema})));
         }
         tools
     }
 
     async fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
+        if matches!(name, "create_workflow" | "create_erd") {
+            let Some(connection) = self.canvas_target() else { bail!("Creation unavailable") };
+            return crate::chat_canvas::save(name, connection, &self.db_type, args);
+        }
         if name == "create_dashboard" {
-            let Some(connection) = self.dashboard_target() else { bail!("Dashboard creation unavailable") };
+            let Some(connection) = self.canvas_target() else { bail!("Dashboard creation unavailable") };
             let ctx = self.ctx().await?;
             return crate::chat_dashboard::create(&*ctx.driver, connection, args).await;
         }
@@ -204,6 +210,6 @@ mod tests {
         s.chat_connection = Some(42);
         assert!(s.tools().iter().any(|t| t["name"] == "create_dashboard"));
         s.allow_read = false;
-        assert!(s.dashboard_target().is_none());
+        assert!(s.canvas_target().is_none());
     }
 }

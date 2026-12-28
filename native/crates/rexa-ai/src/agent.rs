@@ -212,6 +212,8 @@ async fn execute_chat_tool(ctx: &ChatToolCtx, id: &str, name: &str, args: &Value
     let schema_only_msg = "This chat is limited to schema-only access.";
     match name {
         "describe_connection_capabilities" => Ok(json!({"dbType": db.db_type, "capabilities": db_capabilities(&db.db_type)})),
+        "create_dashboard" => crate::chat_dashboard::create(&*db.driver, db.connection_id.ok_or_else(|| anyhow!("Missing connection"))?, args).await,
+        "create_workflow" | "create_erd" => crate::chat_canvas::save(name, db.connection_id.ok_or_else(|| anyhow!("Missing connection"))?, &db.db_type, args),
         "list_namespaces" => db_tools::list_namespaces(db).await,
         "list_tables" => db_tools::list_tables(db, args).await,
         "list_dashboards" => Ok(json!({"dashboards": []})),
@@ -301,11 +303,17 @@ const MAX_STEPS: usize = 40;
 
 /// `streamPiResponse`: returns the full assistant text.
 pub async fn run_chat(req: ChatRequest, events: mpsc::UnboundedSender<AgentEvent>, cancel: Arc<AtomicBool>) -> Result<String> {
-    let tools: Vec<ToolSpec> = chat_tools().into_iter().filter(|t| req.ask_user || !ASK_USER_TOOLS.contains(&t.name)).collect();
+    let mut tools: Vec<ToolSpec> = chat_tools().into_iter().filter(|t| req.ask_user || !ASK_USER_TOOLS.contains(&t.name)).collect();
+    if req.ask_user && req.permission_mode == "schema_with_data" && req.db.connection_id.is_some() {
+        tools.extend(crate::chat_canvas::tools());
+    }
     let mut db = req.db;
     db.allow_read = req.permission_mode != "schema_only";
     db.allow_write = false;
-    let system = crate::system_prompt::build_system_prompt(&db.db_type, db.default_namespace.as_deref(), &req.schema_context, &req.permission_mode, &tools);
+    let mut system = crate::system_prompt::build_system_prompt(&db.db_type, db.default_namespace.as_deref(), &req.schema_context, &req.permission_mode, &tools);
+    if tools.iter().any(|t| t.name == "create_dashboard") {
+        system.push_str("\nOnly save local designs on explicit request. After saved=true, include the exact saved name in **bold** and the kind of design.");
+    }
     let mut messages: Vec<Msg> = req.history.into_iter().map(|(role, text)| if role == "assistant" { Msg::assistant_text(text) } else { Msg::user_text(text) }).collect();
     messages.push(Msg::user_text(req.prompt));
     let ctx = ChatToolCtx { db, exa_api_key: req.exa_api_key, events: events.clone() };

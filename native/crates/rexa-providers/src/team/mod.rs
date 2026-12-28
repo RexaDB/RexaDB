@@ -174,6 +174,126 @@ enum Confirm {
     },
 }
 
+fn workspace_empty(icon: IconName, title: &'static str, hint: &'static str, cx: &App) -> gpui::Div {
+    let t = cx.tokens();
+    div()
+        .flex_1()
+        .min_h(px(192.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .gap_2()
+        .text_center()
+        .child(
+            div()
+                .size(px(48.))
+                .mb_2()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(t.studio_border)
+                .bg(t.var_or("--studio-tab-active", t.muted))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    rexa_ui::widgets::Icon::new(icon)
+                        .size(px(22.))
+                        .text_color(t.foreground),
+                ),
+        )
+        .child(
+            div()
+                .tw_text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(px(352.))
+                .tw_text_xs()
+                .text_color(t.muted_foreground)
+                .child(hint),
+        )
+}
+
+fn open_workspace_settings(cx: &mut App) {
+    if matches!(rexa_core::navigator(cx).read(cx).route, Route::Team) {
+        navigate(Route::ConnectionScreen("settings".into()), cx);
+    } else {
+        rexa_core::emit_studio(
+            rexa_core::StudioEvent::OpenSettings {
+                section: Some("workspace".into()),
+            },
+            cx,
+        );
+    }
+}
+
+fn join_workspace(cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .px_4()
+        .gap_2()
+        .child(
+            gpui::svg()
+                .path("ui/workspace.svg")
+                .text_color(t.foreground)
+                .w(px(320.))
+                .max_w_full()
+                .h(px(154.))
+                .min_h_0()
+                .mb_3(),
+        )
+        .child(
+            div()
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Connect a workspace"),
+        )
+        .child(
+            div()
+                .max_w(px(360.))
+                .tw_text_sm()
+                .text_color(t.muted_foreground)
+                .child("Share database connections and review queries with your team."),
+        )
+        .child(
+            div()
+                .mt_3()
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap_2()
+                .child(
+                    Button::new("team-open-workspace")
+                        .size(ButtonSize::Sm)
+                        .icon(IconName::Settings)
+                        .label("Workspace settings")
+                        .on_click(|_, _, cx| open_workspace_settings(cx)),
+                )
+                .child(
+                    Button::new("team-accept")
+                        .outline()
+                        .size(ButtonSize::Sm)
+                        .icon(IconName::Mail)
+                        .label("Accept invite")
+                        .on_click(|_, _, cx| {
+                            navigate(Route::ConnectionScreen("accept-invite".into()), cx)
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
 pub struct TeamScreen {
     tab: Tab,
     auth: Option<api::Auth>,
@@ -472,11 +592,12 @@ impl TeamScreen {
         div()
             .flex()
             .items_center()
-            .gap_3()
-            .px_6()
-            .py_4()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .flex_shrink_0()
             .border_b_1()
-            .border_color(t.border)
+            .border_color(t.studio_border)
             .child(
                 Button::new("team-back")
                     .ghost()
@@ -487,40 +608,39 @@ impl TeamScreen {
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .flex_col()
                     .gap(px(2.))
                     .child(
                         div()
                             .tw_text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Team"),
+                            .child("Workspace"),
                     )
-                    .child(div().tw_text_xs().text_color(t.muted_foreground).child(
-                        if url.is_empty() {
-                            "No workspace connected".to_string()
-                        } else {
-                            url
-                        },
-                    )),
+                    .child(
+                        div()
+                            .truncate()
+                            .tw_text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(if url.is_empty() {
+                                "No workspace connected".to_string()
+                            } else {
+                                url
+                            }),
+                    ),
             )
             .child(div().flex_1())
             .child(
                 Button::new("team-settings")
-                    .outline()
+                    .ghost()
                     .size(ButtonSize::Sm)
                     .icon(IconName::Settings)
-                    .label("Workspace settings")
-                    .on_click(|_, _, cx| {
-                        // Only `Studio` handles `StudioEvent::OpenSettings`; on
-                        // this route nothing is listening, so open the
-                        // standalone settings screen like the connections home
-                        // does (its Workspace section manages credentials).
-                        navigate(Route::ConnectionScreen("settings".into()), cx);
-                    }),
+                    .label("Settings")
+                    .on_click(|_, _, cx| open_workspace_settings(cx)),
             )
             .child(
                 Button::new("team-refresh")
-                    .outline()
+                    .ghost()
                     .size(ButtonSize::Sm)
                     .icon(IconName::RefreshCw)
                     .label(if self.loading {
@@ -549,9 +669,14 @@ impl TeamScreen {
             .flex()
             .items_center()
             .gap_1()
-            .px_4()
+            .id("team-navigation")
+            .overflow_x_scroll()
+            .flex_shrink_0()
+            .bg(t.studio_header_bg)
+            .px_2()
+            .py_1()
             .border_b_1()
-            .border_color(t.border);
+            .border_color(t.studio_border);
         for tab in Tab::ALL {
             let active = self.tab == tab;
             bar = bar.child(
@@ -560,17 +685,20 @@ impl TeamScreen {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h_10()
+                    .flex_shrink_0()
+                    .rounded(px(6.))
+                    .h_7()
                     .px_3()
-                    .tw_text_sm()
+                    .tw_text_xs()
                     .cursor_pointer()
                     .when(active, |d| {
                         d.text_color(t.foreground)
-                            .border_b_2()
-                            .border_color(t.primary)
+                            .bg(t.var_or("--studio-tab-active", t.muted))
+                            .font_weight(FontWeight::MEDIUM)
                     })
                     .when(!active, |d| {
-                        d.text_color(t.muted_foreground)
+                        d.bg(t.var_or("--studio-tab-inactive", t.studio_bg))
+                            .text_color(t.muted_foreground)
                             .hover(|d| d.text_color(t.foreground))
                     })
                     .child(rexa_ui::widgets::Icon::new(tab.icon()).size(px(14.)))
@@ -859,8 +987,10 @@ impl TeamScreen {
                                     let entity = cx.entity();
                                     move |values: std::collections::HashSet<SharedString>, _, cx| {
                                         entity.update(cx, |this, cx| {
-                                            this.role_perms =
-                                                values.iter().filter_map(|v| v.parse().ok()).collect();
+                                            this.role_perms = values
+                                                .iter()
+                                                .filter_map(|v| v.parse().ok())
+                                                .collect();
                                             this.role_perms.sort_unstable();
                                             cx.notify();
                                         });
@@ -888,12 +1018,13 @@ impl TeamScreen {
                     Col::right("", 56.),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::Shield,
                     "No roles yet",
                     "Create a role to control what team members can do.",
                     cx,
-                ),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1041,9 +1172,7 @@ impl TeamScreen {
                         .tw_text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.primary)
-                        .child(
-                            rexa_ui::widgets::Icon::new(IconName::CircleCheck).size(px(16.)),
-                        )
+                        .child(rexa_ui::widgets::Icon::new(IconName::CircleCheck).size(px(16.)))
                         .child("Invite created! Share this token securely:"),
                 )
                 .child(
@@ -1058,7 +1187,7 @@ impl TeamScreen {
                                 .tw_rounded_sm()
                                 .border_1()
                                 .border_color(t.border)
-                                .bg(t.background)
+                                .bg(t.studio_bg)
                                 .font_family(rexa_ui::MONO)
                                 .tw_text_xs()
                                 .child(token),
@@ -1110,12 +1239,13 @@ impl TeamScreen {
                     Col::w("ID", 90.),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::Users,
-                    "No users yet",
+                    "No team members yet",
                     "Invite a teammate to join this workspace.",
                     cx,
-                ),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1191,12 +1321,13 @@ impl TeamScreen {
                     Col::right("", 56.),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::Database,
                     "No shared connections",
-                    "Connections added to the workspace appear here.",
+                    "Share a database connection with this workspace to list it here.",
                     cx,
-                ),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1307,12 +1438,13 @@ impl TeamScreen {
                     Col::right("", 180.),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::ClipboardCheck,
-                    "No pending queries",
-                    "Queries waiting for approval will appear here.",
+                    "All caught up",
+                    "There are no queries waiting for approval.",
                     cx,
-                ),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1372,12 +1504,20 @@ impl TeamScreen {
                     Col::w("ID", 90.),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::Mail,
-                    "No invites yet",
-                    "Invite teammates from the Users tab.",
+                    "No invitations sent",
+                    "Invite a teammate to give them access to this workspace.",
                     cx,
-                ),
+                )
+                .child(
+                    Button::new("team-invite-users")
+                        .size(ButtonSize::Sm)
+                        .outline()
+                        .label("Go to Users")
+                        .on_click(cx.listener(|this, _, _, cx| this.switch(Tab::Users, cx))),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1442,12 +1582,13 @@ impl TeamScreen {
                     Col::new("User"),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::ScrollText,
                     "No audit logs yet",
                     "Administrative actions in this workspace are recorded here.",
                     cx,
-                ),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1503,12 +1644,13 @@ impl TeamScreen {
                     Col::w("Date", 110.),
                 ],
                 rows,
-                common::empty(
+                workspace_empty(
                     IconName::FileText,
                     "No query logs yet",
                     "Queries run through this workspace are recorded here.",
                     cx,
-                ),
+                )
+                .into_any_element(),
                 cx,
             ))
             .into_any_element()
@@ -1575,32 +1717,6 @@ impl TeamScreen {
     }
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.auth.as_ref().is_none_or(|a| !a.is_configured()) {
-            return div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(common::empty(
-                    IconName::Server,
-                    "No workspace connected",
-                    "Connect a RexaDB workspace in Settings → Workspace, or accept an invite to create one.",
-                    cx,
-                ))
-                .child(
-                    Button::new("team-open-workspace")
-                        .outline()
-                        .size(ButtonSize::Sm)
-                        .icon(IconName::Settings)
-                        .label("Open workspace settings")
-                        .on_click(|_, _, cx| {
-                            navigate(Route::ConnectionScreen("settings".into()), cx);
-                        }),
-                )
-                .into_any_element();
-        }
         if let Some(error) = self.error.clone() {
             return div()
                 .flex_1()
@@ -1650,18 +1766,36 @@ impl Render for TeamScreen {
         // clears the cached results and rejects actions from that session.
         self.sync_auth(cx);
         let t = cx.tokens().clone();
-        let header = self.render_header(cx);
-        let tabs = self.render_tabs(cx);
-        let confirm = self.render_confirm(cx);
-        let body = self.render_body(cx);
-        div()
+        let panel = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.background)
-            .text_color(t.foreground)
-            .child(header)
-            .child(tabs)
+            .bg(t.studio_bg)
+            .text_color(t.foreground);
+        if self.auth.as_ref().is_none_or(|a| !a.is_configured()) {
+            return panel
+                .when(
+                    matches!(rexa_core::navigator(cx).read(cx).route, Route::Team),
+                    |panel| {
+                        panel.child(
+                            div().flex().p_2().child(
+                                Button::new("team-back")
+                                    .ghost()
+                                    .size(ButtonSize::Sm)
+                                    .icon(IconName::ArrowLeft)
+                                    .label("Connections")
+                                    .on_click(|_, _, cx| navigate(Route::Connections, cx)),
+                            ),
+                        )
+                    },
+                )
+                .child(join_workspace(cx));
+        }
+        let confirm = self.render_confirm(cx);
+        let body = self.render_body(cx);
+        panel
+            .child(self.render_header(cx))
+            .child(self.render_tabs(cx))
             .children(confirm)
             .child(body)
     }
@@ -1870,7 +2004,7 @@ impl Render for AcceptInvite {
             .flex()
             .items_center()
             .justify_center()
-            .bg(t.background)
+            .bg(t.studio_bg)
             .text_color(t.foreground)
             .child(
                 div()
@@ -1881,8 +2015,8 @@ impl Render for AcceptInvite {
                     .p_6()
                     .tw_rounded_xl()
                     .border_1()
-                    .border_color(t.border)
-                    .bg(t.studio_bg)
+                    .border_color(t.studio_border)
+                    .bg(t.studio_header_bg)
                     .children(self.error.clone().map(|error| common::error_box(error, cx)))
                     .child(body),
             )
@@ -2004,31 +2138,47 @@ impl Render for Workspaces {
                     .into_any_element()
             })
             .collect();
-        div()
+        let panel = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.background)
-            .text_color(t.foreground)
-            .child(common::header("Workspaces", "Saved studio backends. Activate one to use its Team screen and shared connections.", cx))
-            .child(common::toolbar().child(
-                Button::new("ws-connect")
-                    .size(ButtonSize::Sm)
-                    .icon(IconName::Plus)
-                    .label("Connect workspace")
-                    .on_click(|_, _, cx| navigate(Route::ConnectionScreen("accept-invite".into()), cx)),
-            ).child(
-                Button::new("ws-team")
-                    .outline()
-                    .size(ButtonSize::Sm)
-                    .label("Open Team")
-                    .on_click(|_, _, cx| navigate(Route::Team, cx)),
+            .bg(t.studio_bg)
+            .text_color(t.foreground);
+        if rows.is_empty() {
+            return panel.child(join_workspace(cx));
+        }
+        panel
+            .child(common::header(
+                "Workspaces",
+                "Select a workspace to access its team and shared connections.",
+                cx,
             ))
-            .child(if rows.is_empty() {
-                common::empty(IconName::Server, "No workspaces saved", "Connect a workspace to collaborate with your team.", cx)
-            } else {
-                div().flex_1().min_h_0().overflow_y_scrollbar().children(rows).into_any_element()
-            })
+            .child(
+                common::toolbar()
+                    .child(
+                        Button::new("ws-connect")
+                            .size(ButtonSize::Sm)
+                            .icon(IconName::Plus)
+                            .label("Accept invite")
+                            .on_click(|_, _, cx| {
+                                navigate(Route::ConnectionScreen("accept-invite".into()), cx)
+                            }),
+                    )
+                    .child(
+                        Button::new("ws-team")
+                            .outline()
+                            .size(ButtonSize::Sm)
+                            .label("Open Team")
+                            .on_click(|_, _, cx| navigate(Route::Team, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .children(rows),
+            )
     }
 }
 
@@ -2085,10 +2235,7 @@ mod tests {
         assert!(same_auth(Some(&a), Some(&a)));
         assert!(same_auth(None, None));
         // Trailing slashes are not a session change.
-        assert!(same_auth(
-            Some(&a),
-            Some(&auth("https://x.dev/", "t1"))
-        ));
+        assert!(same_auth(Some(&a), Some(&auth("https://x.dev/", "t1"))));
         // Deactivate / Forget (no active config) and a new token both rebind.
         assert!(!same_auth(Some(&a), None));
         assert!(!same_auth(None, Some(&a)));

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="252" height="120" viewBox="0 0 504 240">
+  <defs>
+    <linearGradient id="record" x2="1" y2=".4">
+      <stop stop-opacity=".22"/>
+      <stop offset="1" stop-opacity=".065"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="matrix(1 -.36 0 .94 204 130)" stroke-width="2.3">
+      <path d="M3 32l-7-6q-3-3-3-8V2q0-9 9-9h163q7 0 10 3l6 6Q179 0 175 0H9Q0 0 0 9v16q0 5 3 7Z" fill="#000" fill-opacity=".24" stroke="none"/>
+      <path d="M3 32l-7-6q-3-3-3-8V2q0-9 9-9h163q7 0 10 3l6 6" stroke-opacity=".66"/>
+      <path d="M-5-4 2 3" opacity=".64"/>
+      <rect width="184" height="34" rx="9" fill="url(#record)"/>
+      <path d="M36 0v34M106 0v34" opacity=".54"/>
+      <path d="M11 17h14m-7-7v14" stroke-width="3.5"/>
+      <path d="M51 17h36m34 0h22" stroke-width="4.5" opacity=".8"/>
+      <path d="M161 17h.1m7 0h.1" stroke-width="3.5" opacity=".58"/>
+    </g>
+    <path d="M386 45l4-10m8 18 10-5m-5 18 10 1" stroke-width="2.4" opacity=".74"/>
+  </g>
+</svg>

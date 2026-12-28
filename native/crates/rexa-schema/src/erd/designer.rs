@@ -413,7 +413,14 @@ impl ErdDesignerView {
                     this.push_to_diagram(cx);
                 }
             }
-            None => this.projects = list_projects(connection_id),
+            None => {
+                this.projects = list_projects(connection_id);
+                this._subs.push(cx.subscribe(&rexa_core::studio_bus(cx), |v: &mut Self, _, event, cx| {
+                    if matches!(event, rexa_core::StudioEvent::DiagramsChanged { connection_id } if *connection_id == v.connection_id) {
+                        v.refresh_projects(cx);
+                    }
+                }));
+            }
         }
         this
     }
@@ -1109,6 +1116,16 @@ impl ErdDesignerView {
 
     fn render_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens().clone();
+        if self.projects.is_empty() {
+            return rexa_ui::empty_canvas::welcome(&t, rexa_ui::empty_canvas::Preview::Diagram,
+                "Map your database", "Generate a schema with AI, start from scratch, or import your existing tables.",
+                Some(div().flex().gap_2()
+                    .child(Button::new("erd-new").outline().icon(IconName::Plus).label("New diagram").on_click(cx.listener(|v, _, _, cx| v.handle_new(cx))))
+                    .child(Button::new("erd-import").ghost().label("Import from database").on_click(cx.listener(|v, _, _, cx| v.handle_import(cx))))
+                    .into_any_element()))
+                .bg(t.studio_bg)
+                .into_any_element();
+        }
         // ROW: flex h-8 items-center gap-2 rounded-lg px-1 text-sm text-muted-foreground hover:bg-white/5 hover:text-foreground
         let row = move |id: SharedString| div().id(id).flex().h_8().w_full().items_center().gap_2().tw_rounded_lg().px_1().tw_text_sm().text_color(t.muted_foreground).cursor_pointer().hover(move |s| s.bg(rexa_ui::veil(0.05)).text_color(t.foreground));
         let mut list = div()
@@ -1174,9 +1191,6 @@ impl ErdDesignerView {
                             }),
                     ),
             );
-        }
-        if self.projects.is_empty() {
-            list = list.child(div().px_1().py_2().tw_text_xs().text_color(t.muted_foreground).child("No ERD projects yet"));
         }
         div().size_full().flex().justify_center().pt_8().bg(t.studio_bg).text_color(t.foreground).child(list).into_any_element()
     }

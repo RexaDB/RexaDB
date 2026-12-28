@@ -1,155 +1,14 @@
-//! Port of lib/ai/markdown-blocks.ts (`parseMarkdownBlocks`), the inline
-//! renderer of components/studio/ai/ai-inline-markdown.tsx (backtick code +
-//! `**bold**`), lib/ai/sql-highlight.tsx (token classes) and the
-//! ```tasks / ```approval block parsers (lib/ai/task-block.ts, approval-block.ts).
+//! GitHub-flavored Markdown for Studio chat, plus SQL highlighting and RexaDB cards.
 
 use crate::agent::{parse_questions, ApprovalQuestion};
+pub use markdown_rs::mdast::Node as Block;
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    Paragraph(String),
-    Code { language: String, code: String },
-    List(Vec<String>),
-    Table { headers: Vec<String>, rows: Vec<Vec<String>> },
-}
-
-fn is_table_separator(line: &str) -> bool {
-    let t = line.trim().trim_start_matches('|').trim_end_matches('|');
-    let cells: Vec<&str> = t.split('|').collect();
-    cells.len() >= 2
-        && cells.iter().all(|c| {
-            let c = c.trim().trim_start_matches(':').trim_end_matches(':');
-            c.len() >= 3 && c.chars().all(|ch| ch == '-')
-        })
-}
-
-fn split_row(line: &str) -> Vec<String> {
-    let t = line.trim();
-    let t = t.strip_prefix('|').unwrap_or(t);
-    let t = t.strip_suffix('|').unwrap_or(t);
-    t.split('|').map(|c| c.trim().to_string()).collect()
-}
-
-fn list_item(line: &str) -> Option<&str> {
-    let t = line.trim();
-    let rest = t.strip_prefix('-').or_else(|| t.strip_prefix('*'))?;
-    rest.starts_with(char::is_whitespace).then(|| rest.trim_start())
-}
-
-/// `parseMarkdownBlocks`.
 pub fn parse_blocks(source: &str) -> Vec<Block> {
-    let src = source.replace("\r\n", "\n");
-    let lines: Vec<&str> = src.split('\n').collect();
-    let mut blocks = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if trimmed.is_empty() {
-            i += 1;
-            continue;
-        }
-        if let Some(lang) = trimmed.strip_prefix("```") {
-            let language = lang.trim().to_string();
-            let mut code = Vec::new();
-            i += 1;
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
-                code.push(lines[i]);
-                i += 1;
-            }
-            i += 1;
-            blocks.push(Block::Code { language, code: code.join("\n").trim().to_string() });
-            continue;
-        }
-        let next = lines.get(i + 1).map(|l| l.trim()).unwrap_or("");
-        if trimmed.contains('|') && is_table_separator(next) {
-            let headers = split_row(trimmed);
-            let mut rows = Vec::new();
-            i += 2;
-            while i < lines.len() && lines[i].trim().contains('|') {
-                rows.push(split_row(lines[i]));
-                i += 1;
-            }
-            blocks.push(Block::Table { headers, rows });
-            continue;
-        }
-        if list_item(trimmed).is_some() {
-            let mut items = Vec::new();
-            while i < lines.len() {
-                let Some(item) = list_item(lines[i]) else { break };
-                items.push(item.to_string());
-                i += 1;
-            }
-            blocks.push(Block::List(items));
-            continue;
-        }
-        let mut para: Vec<&str> = Vec::new();
-        while i < lines.len() && !lines[i].trim().is_empty() {
-            if !para.is_empty() && (lines[i].trim().starts_with("```") || list_item(lines[i]).is_some()) {
-                break;
-            }
-            para.push(lines[i].trim());
-            i += 1;
-        }
-        blocks.push(Block::Paragraph(para.join(" ")));
+    match markdown_rs::to_mdast(source, &markdown_rs::ParseOptions::gfm()) {
+        Ok(Block::Root(root)) => root.children,
+        _ => vec![Block::Text(markdown_rs::mdast::Text { value: source.into(), position: None })],
     }
-    blocks
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InlineKind {
-    Text,
-    Bold,
-    Code,
-}
-
-/// `renderInlineMarkdown`: split on `` `code` `` then `**bold**`.
-pub fn inline_runs(text: &str) -> Vec<(InlineKind, String)> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    let push_bold = |s: &str, out: &mut Vec<(InlineKind, String)>| {
-        let mut r = s;
-        while let Some(a) = r.find("**") {
-            let after = &r[a + 2..];
-            match after.find("**") {
-                Some(b) if b > 0 && !after[..b].contains('*') => {
-                    if a > 0 {
-                        out.push((InlineKind::Text, r[..a].to_string()));
-                    }
-                    out.push((InlineKind::Bold, after[..b].to_string()));
-                    r = &after[b + 2..];
-                }
-                _ => {
-                    out.push((InlineKind::Text, r[..a + 2].to_string()));
-                    r = after;
-                }
-            }
-        }
-        if !r.is_empty() {
-            out.push((InlineKind::Text, r.to_string()));
-        }
-    };
-    while let Some(a) = rest.find('`') {
-        let after = &rest[a + 1..];
-        match after.find('`') {
-            Some(b) if b > 0 => {
-                push_bold(&rest[..a], &mut out);
-                out.push((InlineKind::Code, after[..b].to_string()));
-                rest = &after[b + 1..];
-            }
-            _ => break,
-        }
-    }
-    push_bold(rest, &mut out);
-    // Merge adjacent text runs.
-    let mut merged: Vec<(InlineKind, String)> = Vec::new();
-    for (k, s) in out {
-        match merged.last_mut() {
-            Some((InlineKind::Text, prev)) if k == InlineKind::Text => prev.push_str(&s),
-            _ => merged.push((k, s)),
-        }
-    }
-    merged
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,28 +173,30 @@ mod tests {
 
     #[test]
     fn list_after_heading_without_blank_line() {
-        assert_eq!(parse_blocks("**Metrics**\n- Sessions\n- Tokens"), vec![
-            Block::Paragraph("**Metrics**".into()),
-            Block::List(vec!["Sessions".into(), "Tokens".into()]),
-        ]);
+        let blocks = parse_blocks("**Metrics**\n- Sessions\n- Tokens");
+        assert!(matches!(&blocks[..], [Block::Paragraph(_), Block::List(l)] if l.children.len() == 2));
     }
 
     #[test]
     fn blocks() {
-        let b = parse_blocks("Hello\nworld\n\n- a\n* b\n\n```sql\nselect 1;\n```\n| a | b |\n| --- | --- |\n| 1 | 2 |\n");
-        assert_eq!(b[0], Block::Paragraph("Hello world".into()));
-        assert_eq!(b[1], Block::List(vec!["a".into(), "b".into()]));
-        assert_eq!(b[2], Block::Code { language: "sql".into(), code: "select 1;".into() });
-        assert_eq!(b[3], Block::Table { headers: vec!["a".into(), "b".into()], rows: vec![vec!["1".into(), "2".into()]] });
-        // unterminated fence while streaming
-        assert_eq!(parse_blocks("```sql\nselect")[0], Block::Code { language: "sql".into(), code: "select".into() });
+        let blocks = parse_blocks("## Metrics\n\n3. Tokens\n4. Calls\n\n> Note\n\n---\n\n~~~sql\nselect 1;\n~~~\n\n| a | b |\n| --- | --- |\n| a\\|b | 2 |");
+        assert!(matches!(&blocks[0], Block::Heading(h) if h.depth == 2));
+        assert!(matches!(&blocks[1], Block::List(l) if l.start == Some(3)));
+        assert!(matches!(&blocks[2], Block::Blockquote(_)));
+        assert!(matches!(&blocks[3], Block::ThematicBreak(_)));
+        assert!(matches!(&blocks[4], Block::Code(c) if c.lang.as_deref() == Some("sql") && c.value == "select 1;"));
+        assert!(matches!(&blocks[5], Block::Table(t) if t.children.len() == 2 && t.children[1].to_string().contains("a|b")));
+        assert!(matches!(&parse_blocks("```sql\nselect")[0], Block::Code(c) if c.value == "select"));
     }
 
     #[test]
     fn inline() {
-        let r = inline_runs("Use `id` and **bold** text");
-        assert_eq!(r, vec![(InlineKind::Text, "Use ".into()), (InlineKind::Code, "id".into()), (InlineKind::Text, " and ".into()), (InlineKind::Bold, "bold".into()), (InlineKind::Text, " text".into())]);
-        assert_eq!(inline_runs("a ** b"), vec![(InlineKind::Text, "a ** b".into())]);
+        let blocks = parse_blocks("Use **`user_id` and *name*** or ~~old~~ [docs](https://example.org)");
+        let parts = blocks[0].children().unwrap();
+        assert!(matches!(&parts[1], Block::Strong(b) if matches!(b.children[0], Block::InlineCode(_)) && matches!(b.children[2], Block::Emphasis(_))));
+        assert!(parts.iter().any(|p| matches!(p, Block::Delete(_))));
+        assert!(parts.iter().any(|p| matches!(p, Block::Link(_))));
+        assert_eq!(parse_blocks("a ** b")[0].to_string(), "a ** b");
     }
 
     #[test]
