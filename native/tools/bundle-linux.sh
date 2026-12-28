@@ -16,6 +16,7 @@ cp "$target/release/rexadb" "$app/usr/bin/rexadb"
 # Resources are looked up in ../lib/RexaDB next to the binary (rexa-drivers bridge::resource_dirs).
 [ -f "$repo/resources/java-bridge/dist/bridge.jar" ] && cp "$repo/resources/java-bridge/dist/bridge.jar" "$app/usr/lib/RexaDB/"
 [ -d "$repo/resources/java-bridge/dist/jre" ] && cp -a "$repo/resources/java-bridge/dist/jre" "$app/usr/lib/RexaDB/jre"
+[ -d "$repo/resources/oracle-bridge" ] && cp -a "$repo/resources/oracle-bridge" "$app/usr/lib/RexaDB/oracle-bridge"
 cp "$native/packaging/icons/128x128@2x.png" "$app/rexadb.png"
 cat > "$app/rexadb.desktop" <<DESK
 [Desktop Entry]

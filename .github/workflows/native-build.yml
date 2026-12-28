@@ -110,6 +110,17 @@ jobs:
             echo "found $f ($(wc -c < "$f") bytes)"
           done
 
+      # ---------- Oracle thin-driver bridge ----------
+      # oracle.rs looks for oracle-bridge/rexadb-oracle-bridge[.exe] in the
+      # app's resource folder; every package below ships it there.
+      - name: Build Oracle bridge
+        shell: bash
+        run: |
+          node scripts/build-oracle-bridge.mjs
+          BIN="resources/oracle-bridge/rexadb-oracle-bridge"; [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
+          [ -f "$BIN" ] || { echo "::error::Missing Oracle bridge: $BIN"; exit 1; }
+          echo "found $BIN ($(wc -c < "$BIN") bytes)"
+
       # ---------- macOS: signed .app, DMG, updater bundle ----------
       - name: Import Apple signing certificate
         if: runner.os == 'macOS'
@@ -185,6 +196,7 @@ jobs:
           # jdbc.rs looks for bridge.jar and jre/ next to the executable.
           cp ../resources/java-bridge/dist/bridge.jar "$APP/"
           cp -a ../resources/java-bridge/dist/jre "$APP/jre"
+          cp -a ../resources/oracle-bridge "$APP/oracle-bridge"
           (cd build/windows-app && 7z a "../../dist/windows/RexaDB_${VERSION}_x64-portable.zip" RexaDB)
 
           # NSIS installer (updater-compatible .exe). Build from a staging dir so
@@ -355,10 +367,18 @@ jobs:
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$REPO" --clobber "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
           else
-            gh release create "$TAG" --repo "$REPO" \
-              --title "RexaDB Native ${VERSION}" --generate-notes --latest=false \
-              --target "$GITHUB_SHA" \
-              "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
+            # 1.3.48's create was refused with HTTP 403 even with contents: write;
+            # fall back to a plain release on the existing tag, then upload.
+            if ! gh release create "$TAG" --repo "$REPO" \
+                --title "RexaDB Native ${VERSION}" --generate-notes --latest=false \
+                --target "$GITHUB_SHA" \
+                "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt; then
+              echo "::warning::gh release create with generated notes failed; retrying without them"
+              gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || \
+                gh release create "$TAG" --repo "$REPO" --verify-tag \
+                  --title "RexaDB Native ${VERSION}" --notes "RexaDB Native ${VERSION}" --latest=false
+              gh release upload "$TAG" --repo "$REPO" --clobber "${FILES[@]}" latest-native.json latest.json SHA256SUMS-native.txt
+            fi
           fi
 
           # Older GPUI clients still poll native-latest. Keep it in sync without

@@ -15,7 +15,13 @@ const destName = srcName;
 console.log("[build-oracle-bridge] Building release bridge...");
 const build = spawnSync(
   "cargo",
-  ["build", "--release", "--manifest-path", "native/oracle-bridge/Cargo.toml"],
+  [
+    "build", "--release", "--locked",
+    "--manifest-path", "native/oracle-bridge/Cargo.toml",
+    // Fixed target dir: CI sets CARGO_TARGET_DIR for the app, and the copy
+    // below reads from here.
+    "--target-dir", "native/oracle-bridge/target",
+  ],
   { stdio: "inherit", cwd: ROOT },
 );
 if (build.status !== 0) {
