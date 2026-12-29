@@ -137,23 +137,60 @@ fn rows_as_values(r: &QueryResult) -> Vec<Vec<Value>> {
     r.rows.iter().map(|row| row.iter().zip(&metas).map(|(c, m)| cell_value(c, m)).collect()).collect()
 }
 
+fn row_objects(r: &QueryResult, rows: Vec<Vec<Value>>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| {
+            let mut m = Map::new();
+            for (k, v) in r.columns.iter().zip(row) {
+                m.insert(k.clone(), v);
+            }
+            Value::Object(m)
+        })
+        .collect()
+}
+
+/// One statement's outcome for [`all_results_json`].
+pub struct StatementResult<'a> {
+    pub label: &'a str,
+    pub query: &'a str,
+    pub result: Option<&'a QueryResult>,
+    pub error: Option<&'a str>,
+}
+
+/// Every result tab of a run in one JSON document: an array with, per
+/// statement, its label and SQL, then its rows (as `Export as JSON` writes
+/// them) or its error. `truncated` marks results cut at the row limit.
+pub fn all_results_json(statements: &[StatementResult]) -> String {
+    let items: Vec<Value> = statements
+        .iter()
+        .map(|s| {
+            let mut m = Map::new();
+            m.insert("label".into(), Value::String(s.label.to_string()));
+            m.insert("query".into(), Value::String(s.query.to_string()));
+            if let Some(e) = s.error {
+                m.insert("error".into(), Value::String(e.to_string()));
+            } else if let Some(r) = s.result {
+                if !r.columns.is_empty() || !r.rows.is_empty() {
+                    m.insert("rows".into(), Value::Array(row_objects(r, rows_as_values(r))));
+                }
+                if let Some(n) = r.affected {
+                    m.insert("affectedRows".into(), Value::from(n));
+                }
+                if r.truncated {
+                    m.insert("truncated".into(), Value::Bool(true));
+                }
+            }
+            Value::Object(m)
+        })
+        .collect();
+    serde_json::to_string_pretty(&items).unwrap_or_default()
+}
+
 pub fn format_results(format: ExportFormat, r: &QueryResult) -> String {
     let rows = rows_as_values(r);
     match format {
-        ExportFormat::Json => {
-            let objects: Vec<Value> = rows
-                .into_iter()
-                .map(|row| {
-                    let mut m = Map::new();
-                    for (k, v) in r.columns.iter().zip(row) {
-                        m.insert(k.clone(), v);
-                    }
-                    Value::Object(m)
-                })
-                .collect();
-            // JSON.stringify(rows, null, 2)
-            serde_json::to_string_pretty(&objects).unwrap_or_default()
-        }
+        // JSON.stringify(rows, null, 2)
+        ExportFormat::Json => serde_json::to_string_pretty(&row_objects(r, rows)).unwrap_or_default(),
         ExportFormat::Csv => {
             let header = r.columns.iter().map(|c| format_delimited_value(&Value::String(c.clone()), ",")).collect::<Vec<_>>().join(",");
             let body = rows
@@ -215,6 +252,24 @@ mod tests {
             "INSERT INTO exported_results (\"id\", \"name\") VALUES (1, 'a,b');"
         );
         assert!(format_results(ExportFormat::Markdown, &r).contains("| 2 | NULL |"));
+    }
+
+    #[test]
+    fn all_results() {
+        let r = result();
+        let dml = QueryResult { affected: Some(3), ..Default::default() };
+        let json = all_results_json(&[
+            StatementResult { label: "Result 1", query: "select 1", result: Some(&r), error: None },
+            StatementResult { label: "Result 2", query: "update t set x = 1", result: Some(&dml), error: None },
+            StatementResult { label: "Result 3", query: "select nope", result: None, error: Some("no such column") },
+        ]);
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v[0]["rows"][1]["id"], 2);
+        assert_eq!(v[0]["rows"][0]["name"], "a,b");
+        assert!(v[1].get("rows").is_none());
+        assert_eq!(v[1]["affectedRows"], 3);
+        assert_eq!(v[2]["error"], "no such column");
+        assert_eq!(v[2]["query"], "select nope");
     }
 
     #[test]

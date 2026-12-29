@@ -8,7 +8,7 @@
 use crate::ai::{commented_snippet, sql_ai_generator, SqlAiRequest};
 use crate::editor_theme::{CompiledTheme, EditorSettings};
 use crate::explain::{extract_explain_plan, plan_node, plan_node_card, ToggleHandler};
-use crate::export::{export_bytes, format_results, ExportFormat};
+use crate::export::{all_results_json, export_bytes, format_results, ExportFormat, StatementResult};
 use crate::format::{format_query, FormatSettings};
 use crate::monaco_input::{MonacoEvent, MonacoSqlInput};
 use crate::params;
@@ -942,25 +942,45 @@ impl SqlEditor {
                 return;
             }
         };
-        let name = format!("export-{}{}", now_millis(), format.extension());
-        let dir = std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join("Downloads")).unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&dir, Some(&name));
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = rx.await {
-                let res = std::fs::write(&path, content);
-                cx.update(|cx| match res {
-                    Ok(()) => {
-                        toast::success(format!("Exported to {}", path.display()), cx);
-                    }
-                    Err(e) => {
-                        toast::error(format!("Export failed: {e}"), cx);
-                    }
-                });
-            }
-        })
-        .detach();
+        save_export(format!("export-{}{}", now_millis(), format.extension()), content, cx);
     }
 
+    /// Every result tab of the last run (one per statement), as one JSON file.
+    fn all_results_json(&self) -> String {
+        let items: Vec<StatementResult> = self
+            .result_tabs
+            .iter()
+            .map(|t| StatementResult { label: &t.label, query: &t.query, result: t.results.as_deref(), error: t.error.as_deref() })
+            .collect();
+        all_results_json(&items)
+    }
+
+    fn handle_copy_all(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(self.all_results_json()));
+    }
+
+    fn handle_export_all(&mut self, cx: &mut Context<Self>) {
+        save_export(format!("results-{}.json", now_millis()), self.all_results_json().into_bytes(), cx);
+    }
+}
+
+/// Asks where to save (default `~/Downloads/<name>`) and writes `content` there.
+fn save_export(name: String, content: Vec<u8>, cx: &mut App) {
+    let dir = std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join("Downloads")).unwrap_or_default();
+    let rx = cx.prompt_for_new_path(&dir, Some(&name));
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(path))) = rx.await {
+            let res = std::fs::write(&path, content);
+            cx.update(|cx| match res {
+                Ok(()) => toast::success(format!("Exported to {}", path.display()), cx),
+                Err(e) => toast::error(format!("Export failed: {e}"), cx),
+            });
+        }
+    })
+    .detach();
+}
+
+impl SqlEditor {
     // ---- snippets ------------------------------------------------------------------
 
     fn persist_snippets(&mut self) {
@@ -1437,36 +1457,63 @@ impl SqlEditor {
         let sql = !matches!(self.db_type.as_str(), "mongodb" | "redis");
         let weak = cx.entity().downgrade();
         let copy = verb == "Copy";
+        let multi_count = self.result_tabs.len();
         let group: SharedString = format!("{id}-g").into();
         DropdownMenu::new(id)
             .align(Align::Start)
-            .trigger(
+            .trigger_with(move |open| {
                 div()
                     .id(SharedString::from(format!("{id}-trigger")))
                     .group(group.clone())
+                    .h(px(26.))
+                    .px_2()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .text_color(t.muted_foreground)
-                    .hover(|s| s.text_color(t.foreground))
+                    .gap(px(6.))
+                    .rounded_md()
+                    .tw_text_xs()
+                    .text_color(if open { t.foreground } else { t.muted_foreground })
+                    .when(open, |d| d.bg(t.accent))
+                    .hover(|s| s.bg(t.accent).text_color(t.foreground))
                     .cursor_pointer()
                     .child(Icon::new(icon).size(px(14.)))
-                    .child(div().opacity(0.5).group_hover(group, |s| s.opacity(1.)).child(Icon::new(IconName::ChevronDown).size(px(12.)))),
-            )
+                    .child(verb)
+                    .child(div().opacity(0.6).child(Icon::new(IconName::ChevronDown).size(px(12.))))
+            })
             .menu(move |m, _, _| {
-                let item = |label: String, f: ExportFormat| {
+                let item = |label: &'static str, icon: IconName, f: ExportFormat| {
                     let w = weak.clone();
-                    MenuItem::new(label).text_xs().on_select(move |_, cx| {
+                    let mut it = MenuItem::new(label).icon(icon).icon_size(14.).text_xs().on_select(move |_, cx| {
                         w.update(cx, |this, cx| if copy { this.handle_copy(f, cx) } else { this.handle_export(f, cx) }).ok();
-                    })
+                    });
+                    if !copy {
+                        it = it.shortcut(f.extension());
+                    }
+                    it
                 };
-                let as_ = if copy { "Copy as" } else { "Export as" };
-                m.w(160.)
-                    .item(item(format!("{as_} CSV"), ExportFormat::Csv))
-                    .item(item(format!("{as_} JSON"), ExportFormat::Json))
-                    .when(sql, |m| m.item(item(format!("{as_} SQL Inserts"), ExportFormat::Sql)))
-                    .item(item(format!("{as_} Markdown"), ExportFormat::Markdown))
-                    .when(!copy, |m| m.item(item("Export as Excel (.xlsx)".into(), ExportFormat::Xlsx)).item(item("Export as Parquet".into(), ExportFormat::Parquet)))
+                let m = m
+                    .w(232.)
+                    .label(if copy { "Copy result as" } else { "Export result as" })
+                    .item(item("CSV", IconName::Table, ExportFormat::Csv))
+                    .item(item("JSON", IconName::Braces, ExportFormat::Json))
+                    .when(sql, |m| m.item(item("SQL inserts", IconName::Database, ExportFormat::Sql)))
+                    .item(item("Markdown table", IconName::FileText, ExportFormat::Markdown))
+                    .when(!copy, |m| {
+                        m.separator()
+                            .label("Files")
+                            .item(item("Excel workbook", IconName::FileSpreadsheet, ExportFormat::Xlsx))
+                            .item(item("Parquet", IconName::Columns3, ExportFormat::Parquet))
+                    });
+                m.when(multi_count > 1, |m| {
+                    let w = weak.clone();
+                    let mut all = MenuItem::new(format!("All {multi_count} results as JSON")).icon(IconName::Files).icon_size(14.).text_xs().on_select(move |_, cx| {
+                        w.update(cx, |this, cx| if copy { this.handle_copy_all(cx) } else { this.handle_export_all(cx) }).ok();
+                    });
+                    if !copy {
+                        all = all.shortcut(".json");
+                    }
+                    m.separator().label("Every statement").item(all)
+                })
             })
     }
 
@@ -1520,7 +1567,7 @@ impl SqlEditor {
                 div()
                     .flex()
                     .items_center()
-                    .gap_4()
+                    .gap_1()
                     .child(self.export_menu("copy-menu", IconName::Copy, "Copy", cx))
                     .child(self.export_menu("export-menu", IconName::Download, "Export", cx))
                     .when(!matches!(self.db_type.as_str(), "mongodb" | "redis"), |d| {
@@ -1540,11 +1587,11 @@ impl SqlEditor {
                     .h_10()
                     .flex_shrink_0()
                     .border_b_1()
-                    .border_color(t.studio_border)
+                    .border_color(t.border)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_4()
+                    .pl_2().pr_4()
                     .bg(t.studio_header_bg)
                     .child(div().flex().items_center().gap_4().child(left))
                     .child(div().tw_text_xs().text_color(t.muted_foreground).child(if self.error.is_some() {

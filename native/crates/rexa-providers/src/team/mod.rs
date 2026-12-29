@@ -5,14 +5,17 @@
 //! (`studio-backend`) API the same way `lib/studio-backend/api-client.ts` does.
 
 pub mod api;
+mod dashboard;
+mod navigation;
 
-use crate::common::{self, Col};
+use crate::{common, ui};
 use gpui::{
     div, prelude::*, px, AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight,
     SharedString, Subscription, Window,
 };
 use gpui_component::scroll::ScrollableElement;
 use rexa_core::{navigate, Route};
+use rexa_ui::data_table::{Column, DataTable, Row, TableState};
 use rexa_ui::widgets::{InputEvent, InputState};
 use rexa_ui::{
     with_alpha, ActiveTokens, Badge, BadgeVariant, Button, ButtonSize, IconName, Select,
@@ -35,25 +38,25 @@ enum Tab {
 impl Tab {
     const ALL: [Tab; 8] = [
         Tab::Dashboard,
-        Tab::Roles,
-        Tab::Users,
         Tab::Connections,
-        Tab::Pending,
+        Tab::Users,
+        Tab::Roles,
         Tab::Invites,
+        Tab::Pending,
         Tab::Audit,
         Tab::QueryLog,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Tab::Dashboard => "Dashboard",
+            Tab::Dashboard => "Overview",
             Tab::Roles => "Roles",
             Tab::Users => "Users",
             Tab::Connections => "Connections",
-            Tab::Pending => "Pending",
+            Tab::Pending => "Pending queries",
             Tab::Invites => "Invites",
-            Tab::Audit => "Audit Logs",
-            Tab::QueryLog => "Query Logs",
+            Tab::Audit => "Audit logs",
+            Tab::QueryLog => "Query logs",
         }
     }
 
@@ -174,50 +177,6 @@ enum Confirm {
     },
 }
 
-fn workspace_empty(icon: IconName, title: &'static str, hint: &'static str, cx: &App) -> gpui::Div {
-    let t = cx.tokens();
-    div()
-        .flex_1()
-        .min_h(px(192.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .p_4()
-        .gap_2()
-        .text_center()
-        .child(
-            div()
-                .size(px(48.))
-                .mb_2()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(t.studio_border)
-                .bg(t.var_or("--studio-tab-active", t.muted))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    rexa_ui::widgets::Icon::new(icon)
-                        .size(px(22.))
-                        .text_color(t.foreground),
-                ),
-        )
-        .child(
-            div()
-                .tw_text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .max_w(px(352.))
-                .tw_text_xs()
-                .text_color(t.muted_foreground)
-                .child(hint),
-        )
-}
-
 fn open_workspace_settings(cx: &mut App) {
     if matches!(rexa_core::navigator(cx).read(cx).route, Route::Team) {
         navigate(Route::ConnectionScreen("settings".into()), cx);
@@ -296,6 +255,8 @@ fn join_workspace(cx: &App) -> AnyElement {
 
 pub struct TeamScreen {
     tab: Tab,
+    table: Entity<TableState>,
+    search: Entity<InputState>,
     auth: Option<api::Auth>,
     loading: bool,
     error: Option<String>,
@@ -322,7 +283,16 @@ impl TeamScreen {
         let role_name = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Analyst"));
         let role_desc =
             cx.new(|cx| InputState::new(window, cx).placeholder("What can this role do?"));
+        let table = cx.new(|_| TableState::default());
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let subs = vec![
+            cx.observe(&table, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.table.update(cx, |table, _| table.reset_page());
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&invite_email, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -336,6 +306,8 @@ impl TeamScreen {
         ];
         let mut this = Self {
             tab: Tab::Dashboard,
+            table,
+            search,
             auth: api::active(),
             loading: false,
             error: None,
@@ -464,11 +436,16 @@ impl TeamScreen {
         .detach();
     }
 
-    fn switch(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn switch(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == tab {
             return;
         }
         self.tab = tab;
+        self.table
+            .update(cx, |state, _| *state = TableState::default());
+        self.search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.loaded = Loaded::default();
         self.confirm = None;
         self.load(cx);
     }
@@ -582,285 +559,58 @@ impl TeamScreen {
 
     // ── render ───────────────────────────────────────────────────────────
 
-    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
-        let url = self
-            .auth
-            .as_ref()
-            .map(|a| a.url.clone())
-            .unwrap_or_default();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(t.studio_border)
-            .child(
-                Button::new("team-back")
-                    .ghost()
-                    .size(ButtonSize::IconSm)
-                    .icon(IconName::ArrowLeft)
-                    .on_click(|_, _, cx| navigate(Route::Connections, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .tw_text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Workspace"),
+    fn list(
+        &self,
+        columns: impl IntoIterator<Item = Column>,
+        rows: Vec<Row>,
+        noun: &'static str,
+        empty_title: &'static str,
+        hint: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if rows.is_empty() && self.search.read(cx).value().trim().is_empty() {
+            let action = (self.tab == Tab::Invites).then(|| {
+                Button::new("team-invite-users")
+                    .size(ButtonSize::Sm)
+                    .outline()
+                    .label("Go to Users")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.switch(Tab::Users, window, cx)),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .tw_text_xs()
-                            .text_color(t.muted_foreground)
-                            .child(if url.is_empty() {
-                                "No workspace connected".to_string()
-                            } else {
-                                url
-                            }),
-                    ),
-            )
-            .child(div().flex_1())
+                    .into_any_element()
+            });
+            return ui::empty_state(self.tab.icon(), empty_title, Some(hint.into()), action, cx);
+        }
+
+        div()
+            .id("team-table-scroll")
+            .overflow_x_scroll()
+            .flex_none()
             .child(
-                Button::new("team-settings")
-                    .ghost()
-                    .size(ButtonSize::Sm)
-                    .icon(IconName::Settings)
-                    .label("Settings")
-                    .on_click(|_, _, cx| open_workspace_settings(cx)),
-            )
-            .child(
-                Button::new("team-refresh")
-                    .ghost()
-                    .size(ButtonSize::Sm)
-                    .icon(IconName::RefreshCw)
-                    .label(if self.loading {
-                        "Loading…"
-                    } else {
-                        "Refresh"
-                    })
-                    .disabled(self.loading)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sync_auth(cx);
-                        this.load(cx);
-                    })),
+                div().min_w(px(780.)).child(
+                    DataTable::new(
+                        SharedString::from(format!("team-{}", self.tab.label())),
+                        &self.table,
+                    )
+                    .columns(columns)
+                    .rows(rows)
+                    .paginate(10, noun)
+                    .empty(common::muted("No matching results", cx)),
+                ),
             )
             .into_any_element()
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
-        let pending_count = self
-            .loaded
-            .pending
-            .iter()
-            .filter(|q| api::text(q, "status") == "PENDING")
-            .count();
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .id("team-navigation")
-            .overflow_x_scroll()
-            .flex_shrink_0()
-            .bg(t.studio_header_bg)
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(t.studio_border);
-        for tab in Tab::ALL {
-            let active = self.tab == tab;
-            bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("team-tab-{}", tab.label())))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .rounded(px(6.))
-                    .h_7()
-                    .px_3()
-                    .tw_text_xs()
-                    .cursor_pointer()
-                    .when(active, |d| {
-                        d.text_color(t.foreground)
-                            .bg(t.var_or("--studio-tab-active", t.muted))
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!active, |d| {
-                        d.bg(t.var_or("--studio-tab-inactive", t.studio_bg))
-                            .text_color(t.muted_foreground)
-                            .hover(|d| d.text_color(t.foreground))
-                    })
-                    .child(rexa_ui::widgets::Icon::new(tab.icon()).size(px(14.)))
-                    .child(tab.label())
-                    .when(tab == Tab::Pending && pending_count > 0, |d| {
-                        d.child(
-                            Badge::new(pending_count.to_string()).variant(BadgeVariant::Warning),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.switch(tab, cx))),
-            );
-        }
-        bar.into_any_element()
-    }
-
-    fn render_dashboard(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
-        let user_count: u64 = self
-            .loaded
-            .roles
-            .iter()
-            .map(|r| api::num(r, "userCount"))
-            .sum();
-        let role_count = self.loaded.roles.len();
-        let connection_count = self.loaded.connections.len();
-        let stat = |label: &'static str, value: u64, icon: IconName| {
-            div()
-                .flex_1()
-                .min_w(px(160.))
-                .flex()
-                .items_center()
-                .gap_3()
-                .p_4()
-                .tw_rounded_lg()
-                .border_1()
-                .border_color(t.border)
-                .bg(t.muted)
-                .child(
-                    rexa_ui::widgets::Icon::new(icon)
-                        .size(px(24.))
-                        .text_color(t.primary),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .tw_text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .child(value.to_string()),
-                        )
-                        .child(
-                            div()
-                                .tw_text_xs()
-                                .text_color(t.muted_foreground)
-                                .child(label),
-                        ),
-                )
-        };
-        let recent: Vec<AnyElement> = self
-            .loaded
-            .connections
-            .iter()
-            .take(5)
-            .map(|c| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .h_10()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(with_alpha(t.border, 0.6))
-                    .child(
-                        rexa_ui::widgets::Icon::new(IconName::Database)
-                            .size(px(14.))
-                            .text_color(t.muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .tw_text_sm()
-                            .child(api::text(c, "name")),
-                    )
-                    .child(
-                        div()
-                            .tw_text_xs()
-                            .text_color(t.muted_foreground)
-                            .child(api::text(c, "type")),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+    fn list_page(&self) -> impl IntoElement + ParentElement {
         div()
-            .id("team-dashboard")
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
-            .p_6()
+            .px_6()
+            .pb_8()
+            .gap_4()
             .flex()
             .flex_col()
-            .gap_5()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .tw_text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Overview"),
-                    )
-                    .child(
-                        div()
-                            .tw_text_xs()
-                            .text_color(t.muted_foreground)
-                            .child("Users, roles and connections in this workspace."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(stat("Users", user_count, IconName::Users))
-                    .child(stat("Roles", role_count as u64, IconName::Shield))
-                    .child(stat(
-                        "Connections",
-                        connection_count as u64,
-                        IconName::Database,
-                    )),
-            )
-            .child(
-                div()
-                    .tw_rounded_lg()
-                    .border_1()
-                    .border_color(t.border)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .bg(t.muted)
-                            .tw_text_xs()
-                            .text_color(t.muted_foreground)
-                            .child("Recent connections"),
-                    )
-                    .when(recent.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_6()
-                                .text_center()
-                                .tw_text_xs()
-                                .text_color(t.muted_foreground)
-                                .child("No connections in this workspace yet."),
-                        )
-                    })
-                    .children(recent),
-            )
-            .into_any_element()
     }
 
     fn render_roles(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -887,6 +637,7 @@ impl TeamScreen {
             .iter()
             .map(|id| SharedString::from(id.to_string()))
             .collect();
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
         for role in roles {
             let id = api::text(&role, "id");
@@ -909,62 +660,70 @@ impl TeamScreen {
                 .unwrap_or_default();
             let delete_id = id.clone();
             let delete_name = name.clone();
-            rows.push(vec![
+            if !common::matches(&search, &[&name, &description, &perms]) {
+                continue;
+            }
+            rows.push(
+                Row::new(id.clone())
+                    .sort("name", name.clone())
+                    .sort("description", description.clone())
+                    .sort("users", users as f64)
+                    .cell(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.clone())
+                            .when(system, |d| {
+                                d.child(Badge::new("System").variant(BadgeVariant::Outline))
+                            }),
+                    )
+                    .cell(common::muted(description, cx))
+                    .cell(
+                        div()
+                            .truncate()
+                            .tw_text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(if perms.is_empty() {
+                                "—".to_string()
+                            } else {
+                                perms
+                            }),
+                    )
+                    .cell(
+                        div()
+                            .tw_text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(users.to_string()),
+                    )
+                    .cell(
+                        div().flex().justify_end().child(
+                            Button::new(SharedString::from(format!("team-role-del-{id}")))
+                                .ghost()
+                                .size(ButtonSize::IconSm)
+                                .icon(IconName::Trash)
+                                .disabled(system || self.busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm = Some(Confirm::DeleteRole {
+                                        id: delete_id.clone(),
+                                        name: delete_name.clone(),
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            );
+        }
+        self.list_page()
+            .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name.clone())
-                    .when(system, |d| {
-                        d.child(Badge::new("System").variant(BadgeVariant::Outline))
-                    })
-                    .into_any_element(),
-                common::muted(description, cx),
-                div()
-                    .truncate()
-                    .tw_text_xs()
-                    .text_color(t.muted_foreground)
-                    .child(if perms.is_empty() {
-                        "—".to_string()
-                    } else {
-                        perms
-                    })
-                    .into_any_element(),
-                div()
-                    .tw_text_xs()
-                    .text_color(t.muted_foreground)
-                    .child(users.to_string())
-                    .into_any_element(),
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        Button::new(SharedString::from(format!("team-role-del-{id}")))
-                            .ghost()
-                            .size(ButtonSize::IconSm)
-                            .icon(IconName::Trash)
-                            .disabled(system || self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::DeleteRole {
-                                    id: delete_id.clone(),
-                                    name: delete_name.clone(),
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            ]);
-        }
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .child(
-                common::toolbar()
+                    .flex_none()
                     .child(
                         div()
                             .w(px(200.))
@@ -973,6 +732,7 @@ impl TeamScreen {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(150.))
                             .child(rexa_ui::TextInput::new(&self.role_desc)),
                     )
                     .child(
@@ -1000,6 +760,7 @@ impl TeamScreen {
                     )
                     .child(
                         Button::new("team-role-create")
+                            .outline()
                             .size(ButtonSize::Sm)
                             .icon(IconName::Plus)
                             .label("Create role")
@@ -1009,22 +770,18 @@ impl TeamScreen {
                             ),
                     ),
             )
-            .child(common::list_table(
-                &[
-                    Col::new("Role"),
-                    Col::new("Description"),
-                    Col::new("Permissions"),
-                    Col::w("Users", 90.),
-                    Col::right("", 56.),
+            .child(self.list(
+                [
+                    Column::new("name", "Role").fr(1.1).sortable(),
+                    Column::new("description", "Description").fr(1.3).sortable(),
+                    Column::new("permissions", "Permissions").fr(1.5),
+                    Column::new("users", "Users").px(110.).right().sortable(),
+                    Column::new("actions", "").px(48.).right(),
                 ],
                 rows,
-                workspace_empty(
-                    IconName::Shield,
-                    "No roles yet",
-                    "Create a role to control what team members can do.",
-                    cx,
-                )
-                .into_any_element(),
+                "roles",
+                "No roles yet",
+                "Create a role to control what team members can do.",
                 cx,
             ))
             .into_any_element()
@@ -1041,6 +798,7 @@ impl TeamScreen {
             .invite_role
             .clone()
             .or_else(|| options.first().map(|o| o.value.to_string()));
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
         for user in self.loaded.users.clone() {
             let id = api::text(&user, "id");
@@ -1056,71 +814,97 @@ impl TeamScreen {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let created = common::time_ago(&api::text(&user, "createdAt"));
-            rows.push(vec![
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
+            if !common::matches(
+                &search,
+                &[
+                    &name,
+                    &email,
+                    &role,
+                    &id,
+                    if active { "Active" } else { "Inactive" },
+                ],
+            ) {
+                continue;
+            }
+            rows.push(
+                Row::new(id.clone())
+                    .sort(
+                        "name",
+                        if name.is_empty() {
+                            email.clone()
+                        } else {
+                            name.clone()
+                        },
+                    )
+                    .sort("role", role.clone())
+                    .sort("active", i64::from(active))
+                    .sort("created", api::text(&user, "createdAt"))
+                    .cell(
                         div()
-                            .size(px(24.))
-                            .tw_rounded_lg()
-                            .bg(t.muted)
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .tw_text_xs()
-                            .child(
-                                name.chars()
-                                    .next()
-                                    .map(|c| c.to_uppercase().to_string())
-                                    .unwrap_or_else(|| "?".into()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                            .gap_2()
                             .min_w_0()
-                            .child(div().truncate().tw_text_sm().child(if name.is_empty() {
-                                email.clone()
-                            } else {
-                                name
-                            }))
                             .child(
                                 div()
-                                    .truncate()
+                                    .size(px(24.))
+                                    .tw_rounded_lg()
+                                    .bg(t.muted)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .tw_text_xs()
-                                    .text_color(t.muted_foreground)
-                                    .child(email.clone()),
+                                    .child(
+                                        name.chars()
+                                            .next()
+                                            .map(|c| c.to_uppercase().to_string())
+                                            .unwrap_or_else(|| "?".into()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div().truncate().tw_text_sm().child(if name.is_empty() {
+                                            email.clone()
+                                        } else {
+                                            name
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .tw_text_xs()
+                                            .text_color(t.muted_foreground)
+                                            .child(email.clone()),
+                                    ),
                             ),
                     )
-                    .into_any_element(),
-                div().tw_text_xs().child(role).into_any_element(),
-                div()
-                    .child(
+                    .cell(div().tw_text_xs().child(role))
+                    .cell(div().child(
                         Badge::new(if active { "Active" } else { "Inactive" }).variant(if active {
                             BadgeVariant::Success
                         } else {
                             BadgeVariant::Outline
                         }),
-                    )
-                    .into_any_element(),
-                common::muted(created, cx),
-                div()
-                    .tw_text_xs()
-                    .text_color(with_alpha(t.muted_foreground, 0.6))
-                    .child(id.chars().take(8).collect::<String>())
-                    .into_any_element(),
-            ]);
+                    ))
+                    .cell(common::muted(created, cx))
+                    .cell(
+                        div()
+                            .tw_text_xs()
+                            .text_color(with_alpha(t.muted_foreground, 0.6))
+                            .child(id.chars().take(8).collect::<String>()),
+                    ),
+            );
         }
         let invite_row = div()
             .flex()
             .items_center()
             .gap_2()
-            .px_6()
-            .py_3()
+            .flex_wrap()
+            .flex_none()
             .child(
                 div()
                     .w(px(240.))
@@ -1145,6 +929,7 @@ impl TeamScreen {
             )
             .child(
                 Button::new("team-invite")
+                    .outline()
                     .size(ButtonSize::Sm)
                     .icon(IconName::Mail)
                     .label("Invite user")
@@ -1154,8 +939,7 @@ impl TeamScreen {
         let token_panel = self.invite_token.clone().map(|token| {
             let copy_token = token.clone();
             div()
-                .mx_6()
-                .mt_3()
+                .flex_none()
                 .p_4()
                 .flex()
                 .flex_col()
@@ -1222,119 +1006,105 @@ impl TeamScreen {
                         })),
                 )
         });
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
+        self.list_page()
             .child(invite_row)
             .children(token_panel)
-            .child(common::list_table(
-                &[
-                    Col::new("User"),
-                    Col::w("Role", 160.),
-                    Col::w("Status", 100.),
-                    Col::w("Created", 110.),
-                    Col::w("ID", 90.),
+            .child(self.list(
+                [
+                    Column::new("name", "User").fr(1.5).sortable(),
+                    Column::new("role", "Role").fr(1.).sortable(),
+                    Column::new("active", "Status").px(120.).sortable(),
+                    Column::new("created", "Created").px(125.).sortable(),
+                    Column::new("id", "ID").px(110.),
                 ],
                 rows,
-                workspace_empty(
-                    IconName::Users,
-                    "No team members yet",
-                    "Invite a teammate to join this workspace.",
-                    cx,
-                )
-                .into_any_element(),
+                "users",
+                "No team members yet",
+                "Invite a teammate to join this workspace.",
                 cx,
             ))
             .into_any_element()
     }
 
     fn render_connections(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
-        for connection in self.loaded.connections.clone() {
-            let id = api::text(&connection, "id");
-            let name = api::text(&connection, "name");
-            let host = format!(
-                "{}:{}",
-                api::text(&connection, "host"),
-                api::text(&connection, "port")
-            );
+        for connection in &self.loaded.connections {
+            let id = api::text(connection, "id");
+            let name = api::text(connection, "name");
+            let kind = api::text(connection, "type");
+            let database = api::text(connection, "database");
+            let creator = api::text(connection, "createdBy");
+            let host = api::text(connection, "host");
+            let port = api::text(connection, "port");
+            let host = match (host.is_empty(), port.is_empty()) {
+                (true, _) => "—".to_string(),
+                (_, true) => host,
+                _ => format!("{host}:{port}"),
+            };
             let delete_id = id.clone();
             let delete_name = name.clone();
-            rows.push(vec![
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name)
-                    .into_any_element(),
-                div()
-                    .tw_text_xs()
-                    .text_color(t.muted_foreground)
-                    .child(api::text(&connection, "type"))
-                    .into_any_element(),
-                common::muted(host, cx),
-                common::muted(api::text(&connection, "database"), cx),
-                common::muted(api::text(&connection, "createdBy"), cx),
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        Button::new(SharedString::from(format!("team-conn-del-{id}")))
-                            .ghost()
-                            .size(ButtonSize::IconSm)
-                            .icon(IconName::Trash)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::DeleteConnection {
-                                    id: delete_id.clone(),
-                                    name: delete_name.clone(),
-                                });
-                                cx.notify();
-                            })),
+            if !common::matches(&search, &[&name, &host, &kind, &database, &creator]) {
+                continue;
+            }
+            rows.push(
+                Row::new(id.clone())
+                    .sort("name", name.clone())
+                    .sort("type", kind.clone())
+                    .sort("host", host.clone())
+                    .sort("database", database.clone())
+                    .cell(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
                     )
-                    .into_any_element(),
-            ]);
+                    .cell(common::muted(kind, cx))
+                    .cell(common::muted(host, cx))
+                    .cell(common::muted(database, cx))
+                    .cell(common::muted(creator, cx))
+                    .cell(
+                        div().flex().justify_end().child(
+                            Button::new(SharedString::from(format!("team-conn-del-{id}")))
+                                .ghost()
+                                .size(ButtonSize::IconSm)
+                                .icon(IconName::Trash)
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm = Some(Confirm::DeleteConnection {
+                                        id: delete_id.clone(),
+                                        name: delete_name.clone(),
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            );
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .child(common::section_title(
-                "Connections shared with this workspace",
-                cx,
-            ))
-            .child(common::list_table(
-                &[
-                    Col::new("Name"),
-                    Col::w("Type", 100.),
-                    Col::w("Host", 200.),
-                    Col::w("Database", 140.),
-                    Col::w("Created by", 130.),
-                    Col::right("", 56.),
+        self.list_page()
+            .child(self.list(
+                [
+                    Column::new("name", "Name").fr(1.2).sortable(),
+                    Column::new("type", "Type").fr(0.8).sortable(),
+                    Column::new("host", "Host").fr(1.1).sortable(),
+                    Column::new("database", "Database").fr(1.).sortable(),
+                    Column::new("createdBy", "Created by").fr(1.),
+                    Column::new("actions", "").px(48.).right(),
                 ],
                 rows,
-                workspace_empty(
-                    IconName::Database,
-                    "No shared connections",
-                    "Share a database connection with this workspace to list it here.",
-                    cx,
-                )
-                .into_any_element(),
+                "connections",
+                "No shared connections",
+                "Share a database connection with this workspace to list it here.",
                 cx,
             ))
             .into_any_element()
     }
 
     fn render_pending(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
         for query in self.loaded.pending.clone() {
             let id = api::text(&query, "id");
@@ -1349,45 +1119,41 @@ impl TeamScreen {
                 .unwrap_or_else(|| api::text(&query, "requestedBy"));
             let created = common::time_ago(&api::text(&query, "createdAt"));
             let pending = status == "PENDING";
-            rows.push(vec![
-                div()
-                    .truncate()
-                    .font_family(rexa_ui::MONO)
-                    .tw_text_xs()
-                    .child(sql.clone())
-                    .into_any_element(),
-                div()
-                    .truncate()
-                    .tw_text_xs()
-                    .child(connection_name)
-                    .into_any_element(),
-                div()
-                    .truncate()
-                    .tw_text_xs()
-                    .child(requested)
-                    .into_any_element(),
-                div()
-                    .child(
-                        Badge::new(if status.is_empty() {
-                            "PENDING".to_string()
-                        } else {
-                            status.clone()
-                        })
-                        .variant(if pending {
-                            BadgeVariant::Warning
-                        } else if status == "APPROVED" {
-                            BadgeVariant::Success
-                        } else {
-                            BadgeVariant::Outline
-                        }),
+            if !common::matches(&search, &[&sql, &connection_name, &requested, &status]) {
+                continue;
+            }
+            rows.push(
+                Row::new(format!("{connection_id}-{id}"))
+                    .sort("connection", connection_name.clone())
+                    .sort("status", status.clone())
+                    .sort("created", api::text(&query, "createdAt"))
+                    .cell(
+                        div()
+                            .truncate()
+                            .font_family(rexa_ui::MONO)
+                            .tw_text_xs()
+                            .child(sql.clone()),
                     )
-                    .into_any_element(),
-                common::muted(created, cx),
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_1()
-                    .when(pending, |d| {
+                    .cell(div().truncate().tw_text_xs().child(connection_name))
+                    .cell(div().truncate().tw_text_xs().child(requested))
+                    .cell(
+                        div().child(
+                            Badge::new(if status.is_empty() {
+                                "PENDING".to_string()
+                            } else {
+                                status.clone()
+                            })
+                            .variant(if pending {
+                                BadgeVariant::Warning
+                            } else if status == "APPROVED" {
+                                BadgeVariant::Success
+                            } else {
+                                BadgeVariant::Outline
+                            }),
+                        ),
+                    )
+                    .cell(common::muted(created, cx))
+                    .cell(div().flex().justify_end().gap_1().when(pending, |d| {
                         let (approve_conn, approve_id) = (connection_id.clone(), id.clone());
                         let (reject_conn, reject_id, reject_label) =
                             (connection_id.clone(), id.clone(), sql.clone());
@@ -1417,41 +1183,30 @@ impl TeamScreen {
                                     cx.notify();
                                 })),
                         )
-                    })
-                    .into_any_element(),
-            ]);
+                    })),
+            );
         }
-        let _ = t;
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .child(common::list_table(
-                &[
-                    Col::new("Query"),
-                    Col::w("Connection", 160.),
-                    Col::w("Requested by", 150.),
-                    Col::w("Status", 110.),
-                    Col::w("Created", 110.),
-                    Col::right("", 180.),
+        self.list_page()
+            .child(self.list(
+                [
+                    Column::new("query", "Query").fr(1.5),
+                    Column::new("connection", "Connection").px(146.).sortable(),
+                    Column::new("requested", "Requested by").px(140.),
+                    Column::new("status", "Status").px(116.).sortable(),
+                    Column::new("created", "Created").px(116.).sortable(),
+                    Column::new("actions", "").px(162.).right(),
                 ],
                 rows,
-                workspace_empty(
-                    IconName::ClipboardCheck,
-                    "All caught up",
-                    "There are no queries waiting for approval.",
-                    cx,
-                )
-                .into_any_element(),
+                "queries",
+                "All caught up",
+                "There are no queries waiting for approval.",
                 cx,
             ))
             .into_any_element()
     }
 
     fn render_invites(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
         for invite in self.loaded.invites.clone() {
             let email = api::text(&invite, "email");
@@ -1463,76 +1218,63 @@ impl TeamScreen {
                 .unwrap_or_else(|| "—".into());
             let expires = common::time_ago(&api::text(&invite, "expiresAt"));
             let id = api::text(&invite, "id");
-            rows.push(vec![
-                div()
-                    .truncate()
-                    .tw_text_sm()
-                    .child(email)
-                    .into_any_element(),
-                div()
-                    .child(
-                        Badge::new(if status.is_empty() {
-                            "PENDING".to_string()
-                        } else {
-                            status.clone()
-                        })
-                        .variant(match status.as_str() {
-                            "ACCEPTED" => BadgeVariant::Success,
-                            "EXPIRED" => BadgeVariant::Destructive,
-                            _ => BadgeVariant::Warning,
-                        }),
+            if !common::matches(&search, &[&email, &status, &created_by, &id]) {
+                continue;
+            }
+            rows.push(
+                Row::new(id.clone())
+                    .sort("email", email.clone())
+                    .sort("status", status.clone())
+                    .sort("createdBy", created_by.clone())
+                    .sort("expires", api::text(&invite, "expiresAt"))
+                    .cell(div().truncate().tw_text_sm().child(email))
+                    .cell(
+                        div().child(
+                            Badge::new(if status.is_empty() {
+                                "PENDING".to_string()
+                            } else {
+                                status.clone()
+                            })
+                            .variant(match status.as_str() {
+                                "ACCEPTED" => BadgeVariant::Success,
+                                "EXPIRED" => BadgeVariant::Destructive,
+                                _ => BadgeVariant::Warning,
+                            }),
+                        ),
                     )
-                    .into_any_element(),
-                common::muted(created_by, cx),
-                common::muted(expires, cx),
-                common::muted(format!("#{id}"), cx),
-            ]);
+                    .cell(common::muted(created_by, cx))
+                    .cell(common::muted(expires, cx))
+                    .cell(common::muted(format!("#{id}"), cx)),
+            );
         }
-        let _ = t;
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .child(common::list_table(
-                &[
-                    Col::new("Email"),
-                    Col::w("Status", 120.),
-                    Col::new("Invited by"),
-                    Col::w("Expires", 120.),
-                    Col::w("ID", 90.),
+        self.list_page()
+            .child(self.list(
+                [
+                    Column::new("email", "Email").fr(1.4).sortable(),
+                    Column::new("status", "Status").px(126.).sortable(),
+                    Column::new("createdBy", "Invited by").fr(1.).sortable(),
+                    Column::new("expires", "Expires").px(125.).sortable(),
+                    Column::new("id", "ID").px(112.),
                 ],
                 rows,
-                workspace_empty(
-                    IconName::Mail,
-                    "No invitations sent",
-                    "Invite a teammate to give them access to this workspace.",
-                    cx,
-                )
-                .child(
-                    Button::new("team-invite-users")
-                        .size(ButtonSize::Sm)
-                        .outline()
-                        .label("Go to Users")
-                        .on_click(cx.listener(|this, _, _, cx| this.switch(Tab::Users, cx))),
-                )
-                .into_any_element(),
+                "invites",
+                "No invitations sent",
+                "Invite a teammate to give them access to this workspace.",
                 cx,
             ))
             .into_any_element()
     }
 
     fn render_audit(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
-        for log in self.loaded.audit.clone() {
+        for (index, log) in self.loaded.audit.iter().enumerate() {
             let ts = log.get("ts").and_then(Value::as_i64).unwrap_or_default();
             let when = chrono::DateTime::from_timestamp_millis(ts)
                 .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
                 .unwrap_or_default();
-            let method = api::text(&log, "method");
-            let url = api::text(&log, "url");
+            let method = api::text(log, "method");
+            let url = api::text(log, "url");
             let status = log
                 .get("status")
                 .and_then(Value::as_i64)
@@ -1541,64 +1283,60 @@ impl TeamScreen {
                 .get("user")
                 .map(|u| api::text(u, "name"))
                 .unwrap_or_default();
-            rows.push(vec![
-                common::muted(when, cx),
-                div()
-                    .font_family(rexa_ui::MONO)
-                    .tw_text_xs()
-                    .child(method)
-                    .into_any_element(),
-                div()
-                    .truncate()
-                    .font_family(rexa_ui::MONO)
-                    .tw_text_xs()
-                    .child(url)
-                    .into_any_element(),
-                div()
-                    .child(Badge::new(status.to_string()).variant(if status < 300 {
-                        BadgeVariant::Success
-                    } else if status < 500 {
-                        BadgeVariant::Warning
-                    } else {
-                        BadgeVariant::Destructive
-                    }))
-                    .into_any_element(),
-                common::muted(user, cx),
-            ]);
+            if !common::matches(&search, &[&method, &url, &user, &when, &status.to_string()]) {
+                continue;
+            }
+            rows.push(
+                Row::new(index.to_string())
+                    .sort("time", ts)
+                    .sort("method", method.clone())
+                    .sort("url", url.clone())
+                    .sort("status", status)
+                    .sort("user", user.clone())
+                    .cell(common::muted(when, cx))
+                    .cell(div().font_family(rexa_ui::MONO).tw_text_xs().child(method))
+                    .cell(
+                        div()
+                            .truncate()
+                            .font_family(rexa_ui::MONO)
+                            .tw_text_xs()
+                            .child(url),
+                    )
+                    .cell(
+                        div().child(Badge::new(status.to_string()).variant(if status < 300 {
+                            BadgeVariant::Success
+                        } else if status < 500 {
+                            BadgeVariant::Warning
+                        } else {
+                            BadgeVariant::Destructive
+                        })),
+                    )
+                    .cell(common::muted(user, cx)),
+            );
         }
-        let _ = t;
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .child(common::list_table(
-                &[
-                    Col::w("Timestamp", 180.),
-                    Col::w("Method", 90.),
-                    Col::new("URL"),
-                    Col::w("Status", 90.),
-                    Col::new("User"),
+        self.list_page()
+            .child(self.list(
+                [
+                    Column::new("time", "Timestamp").px(189.).sortable(),
+                    Column::new("method", "Method").px(112.).sortable(),
+                    Column::new("url", "URL").fr(1.6).sortable(),
+                    Column::new("status", "Status").px(112.).sortable(),
+                    Column::new("user", "User").fr(1.).sortable(),
                 ],
                 rows,
-                workspace_empty(
-                    IconName::ScrollText,
-                    "No audit logs yet",
-                    "Administrative actions in this workspace are recorded here.",
-                    cx,
-                )
-                .into_any_element(),
+                "events",
+                "No audit logs yet",
+                "Administrative actions in this workspace are recorded here.",
                 cx,
             ))
             .into_any_element()
     }
 
     fn render_query_logs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens().clone();
+        let search = self.search.read(cx).value();
         let mut rows = Vec::new();
-        for log in self.loaded.query_logs.clone() {
-            let sql = api::text(&log, "query");
+        for (index, log) in self.loaded.query_logs.iter().enumerate() {
+            let sql = api::text(log, "query");
             let connection = log
                 .get("connection")
                 .map(|c| api::text(c, "name"))
@@ -1611,48 +1349,49 @@ impl TeamScreen {
                 .get("user")
                 .map(|u| api::text(u, "name"))
                 .unwrap_or_default();
-            let at = common::time_ago(&api::text(&log, "executedAt"));
-            rows.push(vec![
-                div()
-                    .truncate()
-                    .font_family(rexa_ui::MONO)
-                    .tw_text_xs()
-                    .child(sql)
-                    .into_any_element(),
-                common::muted(connection, cx),
-                div()
-                    .tw_text_xs()
-                    .child(format!("{duration}ms"))
-                    .into_any_element(),
-                common::muted(user, cx),
-                common::muted(at, cx),
-            ]);
+            let at = common::time_ago(&api::text(log, "executedAt"));
+            if !common::matches(&search, &[&sql, &connection, &user, &at]) {
+                continue;
+            }
+            rows.push(
+                Row::new(index.to_string())
+                    .sort("connection", connection.clone())
+                    .sort("duration", duration)
+                    .sort("user", user.clone())
+                    .sort("date", api::text(log, "executedAt"))
+                    .cell(
+                        div()
+                            .truncate()
+                            .font_family(rexa_ui::MONO)
+                            .tw_text_xs()
+                            .child(sql),
+                    )
+                    .cell(common::muted(connection, cx))
+                    .cell(div().tw_text_xs().child(format!("{duration}ms")))
+                    .cell(common::muted(user, cx))
+                    .cell(common::muted(at, cx)),
+            );
         }
-        let _ = t;
-        div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .child(common::list_table(
-                &[
-                    Col::new("Query"),
-                    Col::w("Connection", 160.),
-                    Col::w("Duration", 100.),
-                    Col::new("User"),
-                    Col::w("Date", 110.),
-                ],
-                rows,
-                workspace_empty(
-                    IconName::FileText,
+        self.list_page()
+            .child(
+                self.list(
+                    [
+                        Column::new("query", "Query").fr(1.8),
+                        Column::new("connection", "Connection").fr(1.).sortable(),
+                        Column::new("duration", "Duration")
+                            .px(126.)
+                            .right()
+                            .sortable(),
+                        Column::new("user", "User").fr(1.).sortable(),
+                        Column::new("date", "Date").px(120.).sortable(),
+                    ],
+                    rows,
+                    "queries",
                     "No query logs yet",
                     "Queries run through this workspace are recorded here.",
                     cx,
-                )
-                .into_any_element(),
-                cx,
-            ))
+                ),
+            )
             .into_any_element()
     }
 
@@ -1773,31 +1512,22 @@ impl Render for TeamScreen {
             .bg(t.studio_bg)
             .text_color(t.foreground);
         if self.auth.as_ref().is_none_or(|a| !a.is_configured()) {
-            return panel
-                .when(
-                    matches!(rexa_core::navigator(cx).read(cx).route, Route::Team),
-                    |panel| {
-                        panel.child(
-                            div().flex().p_2().child(
-                                Button::new("team-back")
-                                    .ghost()
-                                    .size(ButtonSize::Sm)
-                                    .icon(IconName::ArrowLeft)
-                                    .label("Connections")
-                                    .on_click(|_, _, cx| navigate(Route::Connections, cx)),
-                            ),
-                        )
-                    },
-                )
-                .child(join_workspace(cx));
+            return panel.child(join_workspace(cx));
         }
+        let heading = self.heading(cx);
         let confirm = self.render_confirm(cx);
         let body = self.render_body(cx);
-        panel
-            .child(self.render_header(cx))
-            .child(self.render_tabs(cx))
-            .children(confirm)
-            .child(body)
+        panel.items_center().child(
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .when(self.tab == Tab::Dashboard, |d| d.max_w(px(1080.)))
+                .child(heading.px_6().pt_6().pb_5())
+                .children(confirm)
+                .child(body),
+        )
     }
 }
 
