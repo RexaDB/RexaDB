@@ -88,7 +88,11 @@ pub const FIELD_BASED_PROVIDERS: &[&str] = &[
 ];
 
 pub fn is_field_based(provider: &str) -> bool {
-    FIELD_BASED_PROVIDERS.contains(&provider)
+    FIELD_BASED_PROVIDERS.contains(&provider) || rexa_drivers::detect::compatible_kind(provider).is_some()
+}
+
+pub fn field_family(provider: &str) -> &str {
+    rexa_drivers::detect::compatible_kind(provider).map(|kind| kind.as_str()).unwrap_or(provider)
 }
 
 struct Defaults {
@@ -108,6 +112,26 @@ fn defaults(p: &str) -> Defaults {
         "cockroachdb" => d("postgresql", "26257", "root", "verify-full"),
         "yugabytedb" => d("postgresql", "5433", "yugabyte", "require"),
         "redshift" => d("postgresql", "5439", "awsuser", "require"),
+        "citus" => d("postgresql", "5432", "postgres", "prefer"),
+        "greenplum" => d("postgresql", "5432", "gpadmin", "prefer"),
+        "alloydb" => d("postgresql", "5432", "postgres", "require"),
+        "aurora-postgres" => d("postgresql", "5432", "postgres", "require"),
+        "edb" => d("postgresql", "5444", "enterprisedb", "prefer"),
+        "materialize" => d("postgresql", "6875", "materialize", "require"),
+        "risingwave" => d("postgresql", "4566", "root", "disable"),
+        "questdb" => d("postgresql", "8812", "admin", "disable"),
+        "cratedb" => d("postgresql", "5432", "crate", "disable"),
+        "aurora-mysql" => d("mysql", "3306", "admin", "require"),
+        "tidb" => d("mysql", "4000", "root", "disable"),
+        "singlestore" => d("mysql", "3306", "root", "disable"),
+        "oceanbase" => d("mysql", "2881", "root", "disable"),
+        "starrocks" => d("mysql", "9030", "root", "disable"),
+        "doris" => d("mysql", "9030", "root", "disable"),
+        "vitess" => d("mysql", "15306", "", "disable"),
+        "valkey" => d("redis", "6379", "", "disable"),
+        "keydb" => d("redis", "6379", "", "disable"),
+        "dragonfly" => d("redis", "6379", "", "disable"),
+        "ferretdb" => d("mongodb", "27017", "", "disable"),
         "mysql" => d("mysql", "3306", "root", "disable"),
         "mariadb" => d("mariadb", "3306", "root", "disable"),
         "mssql" => d("mssql", "1433", "sa", "disable"),
@@ -120,7 +144,7 @@ fn defaults(p: &str) -> Defaults {
 }
 
 fn is_pg_family(p: &str) -> bool {
-    matches!(p, "timescale" | "supabase" | "neon" | "planetscale" | "cockroachdb" | "yugabytedb" | "redshift")
+    field_family(p) == "postgres" || matches!(p, "timescale" | "supabase" | "neon" | "planetscale" | "cockroachdb" | "yugabytedb" | "redshift")
 }
 
 pub fn empty_field_values(provider: &str) -> FieldValues {
@@ -157,7 +181,12 @@ pub fn build_from_fields(provider: &str, f: &FieldValues) -> String {
     let database = f.database.trim();
     let username = f.username.trim();
     let ssl = if f.ssl_mode.is_empty() { d.ssl_mode.to_string() } else { f.ssl_mode.to_lowercase().trim().to_string() };
-    let a = auth(username, &f.password);
+    let provider = field_family(provider);
+    let a = if provider == "redis" && username.is_empty() && !f.password.is_empty() {
+        format!(":{}@", encode_component(&f.password))
+    } else {
+        auth(username, &f.password)
+    };
     let path = if database.is_empty() { String::new() } else { format!("/{}", encode_component(database)) };
 
     if provider == "planetscale" && f.protocol == "mysql" {
@@ -222,6 +251,7 @@ pub fn parse_fields(provider: &str, cs: &str) -> FieldValues {
         };
     }
     let dv = empty_field_values(provider);
+    let provider = field_family(provider);
     let trimmed = cs.trim();
     if trimmed.is_empty() {
         return dv;
@@ -270,10 +300,16 @@ pub fn parse_fields(provider: &str, cs: &str) -> FieldValues {
                 let e = query_get(&u, "encrypt").or_else(|| query_get(&u, "ssl")).unwrap_or_default().to_lowercase();
                 req(!e.is_empty() && !matches!(e.as_str(), "false" | "0" | "no" | "off"))
             }
-            "mysql" | "mariadb" => {
-                let r = query_get(&u, "sslmode").or_else(|| query_get(&u, "ssl")).unwrap_or_default().to_lowercase();
-                req(!r.is_empty() && !matches!(r.as_str(), "disable" | "false" | "0" | "off"))
-            }
+            // Match the native MySQL driver's URL flags when importing a URI.
+            "mysql" | "mariadb" => req(u.query_pairs().any(|(key, value)| {
+                let value = value.to_ascii_lowercase();
+                match key.as_ref() {
+                    "ssl" | "sslmode" => !matches!(value.as_str(), "" | "disable" | "disabled" | "false" | "0" | "off"),
+                    "ssl-mode" => value != "disabled",
+                    "sslaccept" => true,
+                    _ => false,
+                }
+            })),
             _ => dv.ssl_mode.clone(),
         }
     };
@@ -816,6 +852,61 @@ pub fn is_neon_cli(cs: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_preset_import_keeps_tls() {
+        for flag in ["ssl-mode=REQUIRED", "sslaccept=strict", "ssl=false&sslmode=require"] {
+            let f = parse_fields("tidb", &format!("mysql://user@host:4000/db?{flag}"));
+            assert_eq!(build_from_fields("tidb", &f), "mysql://user@host:4000/db?sslmode=require");
+        }
+    }
+
+    #[test]
+    fn native_presets_round_trip() {
+        use rexa_drivers::{detect::detect_provider, Kind};
+        for (id, family, port) in [
+            ("citus", "postgres", "5432"),
+            ("greenplum", "postgres", "5432"),
+            ("alloydb", "postgres", "5432"),
+            ("aurora-postgres", "postgres", "5432"),
+            ("edb", "postgres", "5444"),
+            ("materialize", "postgres", "6875"),
+            ("risingwave", "postgres", "4566"),
+            ("questdb", "postgres", "8812"),
+            ("cratedb", "postgres", "5432"),
+            ("aurora-mysql", "mysql", "3306"),
+            ("tidb", "mysql", "4000"),
+            ("singlestore", "mysql", "3306"),
+            ("oceanbase", "mysql", "2881"),
+            ("starrocks", "mysql", "9030"),
+            ("doris", "mysql", "9030"),
+            ("vitess", "mysql", "15306"),
+            ("valkey", "redis", "6379"),
+            ("keydb", "redis", "6379"),
+            ("dragonfly", "redis", "6379"),
+            ("ferretdb", "mongodb", "27017"),
+        ] {
+            assert!(is_field_based(id));
+            let mut f = empty_field_values(id);
+            assert_eq!(f.port, port);
+            f.ssl_mode = "require".into();
+            f.password = "p@ss:/".into();
+            if family != "redis" {
+                f.username = "user".into();
+            }
+            f.database = if family == "redis" { "3" } else { "demo" }.into();
+            let uri = build_from_fields(id, &f);
+            assert_eq!(Kind::detect(id, &uri).unwrap().as_str(), family);
+            assert_eq!(Kind::detect("", &uri), Kind::detect(id, &uri));
+            assert_eq!(detect_provider(&uri, Some(id)).unwrap().id(), id);
+            assert_eq!(crate::providers::card(id).unwrap().id, id);
+            let parsed = parse_fields(id, &uri);
+            assert_eq!(parsed.password, f.password);
+            assert_eq!(parsed.ssl_mode, "require");
+            assert_eq!(parsed.database, f.database);
+            assert_eq!(build_from_fields(id, &parsed), uri);
+        }
+    }
 
     #[test]
     fn field_round_trips() {

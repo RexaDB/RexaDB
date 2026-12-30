@@ -541,8 +541,7 @@ impl ConnectionForm {
             if n.trim().is_empty() { fields::connection_name_from_details(&candidate, Some(&kind)) } else { n.trim().to_string() }
         };
         let task = rexa_core::runtime::spawn(async move {
-            let driver = rexa_drivers::connect_detect(&kind, &candidate).await?;
-            driver.execute("SELECT 1", 1).await.map(|_| ())
+            rexa_drivers::test_connection(&kind, &candidate).await
         });
         cx.spawn(async move |this, cx| {
             let res = task.await;
@@ -1582,7 +1581,8 @@ impl ConnectionForm {
 
     fn render_generic(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.provider.clone();
-        let (redis, mongo, ps, oracle) = (p == "redis", p == "mongodb", p == "planetscale", p == "oracle");
+        let family = fields::field_family(&p);
+        let (redis, mongo, ps, oracle) = (family == "redis", family == "mongodb", p == "planetscale", p == "oracle");
         let w = cx.entity().downgrade();
         let g = &self.generic;
         let mut col = div().flex().flex_col().gap_4();

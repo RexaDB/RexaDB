@@ -169,6 +169,8 @@ fn restore_url_password(cs: &str, username: Option<&str>, password: &str) -> Str
         Some(ui) if !ui.is_empty() => ui.to_string(),
         _ => match username {
             Some(u) if !u.is_empty() => encode(u),
+            // Redis AUTH accepts a password without a username.
+            _ if scheme.eq_ignore_ascii_case("redis") || scheme.eq_ignore_ascii_case("rediss") => String::new(),
             _ => return cs.to_string(),
         },
     };
@@ -190,6 +192,16 @@ fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redis_password_only_round_trip() {
+        for scheme in ["redis", "rediss"] {
+            let original = format!("{scheme}://:p%40ss@host:6379/3");
+            let stripped = crate::strip_connection_secrets(&original);
+            assert!(!stripped.contains("p%40ss"));
+            assert_eq!(restore_url_password(&stripped, None, "p@ss"), original);
+        }
+    }
 
     #[test]
     fn restores_password_into_url() {
