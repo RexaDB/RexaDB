@@ -5,7 +5,7 @@
 use crate::accounts::AccountKind;
 use crate::fields;
 use crate::home::{ConnectionsScreen, Screen};
-use crate::providers::PROVIDER_CARDS;
+use crate::providers::matching_cards;
 use crate::widgets::{self, provider_logo};
 use gpui::{div, img, prelude::*, px, svg, AnyElement, Context, FontWeight, ObjectFit, SharedString, Window};
 use rexa_ui::theme::{with_alpha, Tokens};
@@ -110,7 +110,10 @@ impl ConnectionsScreen {
         }
 
         let mut grid = div().grid().grid_cols(4).gap_3();
-        for (i, card) in PROVIDER_CARDS.iter().enumerate() {
+        let query = widgets::value(&self.select_input, cx);
+        let cards = matching_cards(&query);
+        let searching = !query.trim().is_empty() && !query.contains("://");
+        for (i, card) in cards.iter().enumerate() {
             let focused = i == self.provider_focus;
             let id = card.id;
             // group flex flex-col items-center justify-center rounded-lg border border-studio-border/60
@@ -130,7 +133,7 @@ impl ConnectionsScreen {
                     .p(px(14.))
                     .cursor_pointer()
                     .hover(|s| s.border_color(t.studio_border).bg(with_alpha(t.studio_row_hover, 0.8)))
-                    .when(focused && false, |d| d)
+                    .when(focused && searching, |d| d.border_color(t.foreground))
                     .on_click(cx.listener(move |this, _, window, cx| this.select_provider(id, window, cx)))
                     .child(
                         div()
@@ -179,8 +182,8 @@ impl ConnectionsScreen {
                                 .child(div().mt_1().tw_text_sm().text_color(t.muted_foreground).child("Select a provider or paste connection string")),
                         )
                         .child(widgets::FieldInput::new(&self.select_input).h(44.).mono())
-                        .child(divider)
-                        .child(accounts)
+                        .when(!searching, |d| d.child(divider).child(accounts))
+                        .when(cards.is_empty(), |d| d.child(div().text_color(t.muted_foreground).child("No matching database. Try another name or search for JDBC.")))
                         .child(grid)
                         .child(
                             div().flex().justify_center().child(
@@ -338,10 +341,16 @@ const JDBC_CATEGORIES: &[(&str, &str)] = &[
     ("legacy", "Legacy"),
 ];
 
-/// `JdbcLogo`: `/providers/jdbc/<Name_With_Underscores>.svg`, else coloured initials.
+/// Prefer the bundled template's logo, then the legacy filename or initials.
 pub fn jdbc_logo(name: &str, size: f32) -> AnyElement {
     let safe: String = name.split_whitespace().collect::<Vec<_>>().join("_").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
-    let path = format!("providers/jdbc/{safe}.svg");
+    let path = fields::jdbc_templates()
+        .iter()
+        .find(|template| template.name == name)
+        .and_then(|template| template.logo.as_deref())
+        .filter(|path| path.starts_with("/providers/"))
+        .map(|path| path.trim_start_matches('/').to_owned())
+        .unwrap_or_else(|| format!("providers/jdbc/{safe}.svg"));
     use gpui::AssetSource;
     if rexa_ui::assets::Assets.load(&path).ok().flatten().is_some() {
         return img(path).size(px(size)).tw_rounded_lg().object_fit(ObjectFit::Contain).into_any_element();

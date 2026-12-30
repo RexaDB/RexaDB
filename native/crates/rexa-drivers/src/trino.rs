@@ -13,6 +13,7 @@ use std::time::Instant;
 
 pub struct TrinoDriver {
     base: String,
+    protocol: &'static str,
     user: String,
     password: Option<String>,
     catalog: Option<String>,
@@ -33,8 +34,8 @@ pub(crate) fn parse(cs: &str) -> (String, Option<String>, Option<String>, String
     let port = u.port().unwrap_or(8080);
     let path = if u.path() != "/" { u.path().trim_end_matches('/') } else { "" };
     let base = match u.scheme() {
-        "trino+https" => format!("https://{host}:{port}{path}"),
-        "trino+http" | "trino" => format!("http://{host}:{port}{path}"),
+        "presto+https" | "trino+https" => format!("https://{host}:{port}{path}"),
+        "presto" | "presto+http" | "trino+http" | "trino" => format!("http://{host}:{port}{path}"),
         _ => {
             let mut b = u.clone();
             b.set_query(None);
@@ -48,8 +49,20 @@ pub(crate) fn parse(cs: &str) -> (String, Option<String>, Option<String>, String
 
 impl TrinoDriver {
     pub async fn connect(cs: &str) -> Result<Self> {
+        let uri = url::Url::parse(cs.trim())?;
+        let protocol = match uri.scheme() {
+            "presto" | "presto+http" | "presto+https" => "Presto",
+            "trino" | "trino+http" | "trino+https" | "http" | "https" => "Trino",
+            _ => bail!("Expected a Trino or Presto coordinator URL"),
+        };
+        if uri.host_str().is_none() {
+            bail!("Missing coordinator host");
+        }
         let (base, catalog, schema, user, password) = parse(cs);
-        Ok(TrinoDriver { base, user, password, catalog, schema })
+        if password.is_some() && !base.starts_with("https://") {
+            bail!("Use HTTPS for coordinator password authentication");
+        }
+        Ok(TrinoDriver { protocol, base, user, password, catalog, schema })
     }
 
     fn browse_catalog(&self) -> String {
@@ -57,12 +70,12 @@ impl TrinoDriver {
     }
 
     fn req(&self, r: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let mut r = r.header("X-Trino-User", &self.user);
+        let mut r = r.header(format!("X-{}-User", self.protocol), &self.user);
         if let Some(c) = &self.catalog {
-            r = r.header("X-Trino-Catalog", c);
+            r = r.header(format!("X-{}-Catalog", self.protocol), c);
         }
         if let Some(s) = &self.schema {
-            r = r.header("X-Trino-Schema", s);
+            r = r.header(format!("X-{}-Schema", self.protocol), s);
         }
         if let Some(p) = &self.password {
             r = r.basic_auth(&self.user, Some(p));
@@ -73,7 +86,7 @@ impl TrinoDriver {
     async fn one(&self, sql: &str, row_limit: usize) -> Result<QueryResult> {
         let started = Instant::now();
         let first = self.req(client().post(format!("{}/v1/statement", self.base))).header("content-type", "text/plain").body(sql.to_string());
-        let mut payload = json(first, &format!("Trino ({})", self.base)).await?;
+        let mut payload = json(first, &format!("{} ({})", self.protocol, self.base)).await?;
         let mut columns: Vec<J> = Vec::new();
         let mut r = QueryResult::default();
         loop {
@@ -96,7 +109,11 @@ impl TrinoDriver {
                 r.affected = payload.get("updateCount").and_then(J::as_u64);
             }
             let Some(next) = payload.get("nextUri").and_then(J::as_str).map(str::to_string) else { break };
-            payload = json(self.req(client().get(next)), "Trino").await?;
+            let next = url::Url::parse(&self.base)?.join(&next)?;
+            if next.origin() != url::Url::parse(&self.base)?.origin() {
+                bail!("Coordinator returned a different origin for the next page");
+            }
+            payload = json(self.req(client().get(next)), self.protocol).await?;
         }
         r.columns = columns.iter().map(|c| c.get("name").and_then(J::as_str).unwrap_or("").to_string()).collect();
         r.column_types = columns

@@ -71,6 +71,17 @@ fn is_mysql(raw: &str) -> bool {
     false
 }
 
+/// Native presets use standard wire URLs while retaining their saved provider ID.
+pub fn compatible_kind(id: &str) -> Option<Kind> {
+    match id {
+        "citus" | "greenplum" | "alloydb" | "aurora-postgres" | "edb" | "materialize" | "risingwave" | "questdb" | "cratedb" => Some(Kind::Postgres),
+        "aurora-mysql" | "tidb" | "singlestore" | "oceanbase" | "starrocks" | "doris" | "vitess" => Some(Kind::MySql),
+        "valkey" | "keydb" | "dragonfly" => Some(Kind::Redis),
+        "ferretdb" => Some(Kind::MongoDb),
+        _ => None,
+    }
+}
+
 /// `detectConnectionDbType(connectionString, savedType)`. Returns `None`
 /// only for an unknown saved type (the original would then fail with
 /// "Unsupported engine").
@@ -84,10 +95,14 @@ pub fn detect_connection_db_type(connection_string: &str, saved_type: Option<&st
     }
     if let Some(saved) = saved_type {
         let n = saved.trim().to_ascii_lowercase();
+        if let Some(kind) = compatible_kind(&n) {
+            return Some(kind);
+        }
         return match n.as_str() {
+            "presto" => Some(Kind::Trino),
             "postgresql" | "postgres" => Some(Kind::Postgres),
             "sqlserver" | "mssql" => Some(Kind::MsSql),
-            "mariadb" | "mysql" | "tidb" => Some(Kind::MySql),
+            "mariadb" | "mysql" => Some(Kind::MySql),
             "turso" | "rqlite" | "d1" | "cloudflare-d1" | "starbase" | "starbasedb" | "valtown" | "sqlite" | "libsql" => {
                 Some(Kind::Sqlite)
             }
@@ -109,7 +124,8 @@ pub fn detect_connection_db_type(connection_string: &str, saved_type: Option<&st
     if raw.starts_with("federated://") {
         return Some(Kind::Federated);
     }
-    if is_likely_trino_http_url(connection_string)
+    if raw.starts_with("presto://") || raw.starts_with("presto+http://") || raw.starts_with("presto+https://")
+        || is_likely_trino_http_url(connection_string)
         || raw.starts_with("trino://")
         || raw.starts_with("trino+http://")
         || raw.starts_with("trino+https://")
@@ -151,6 +167,28 @@ pub fn detect_connection_db_type(connection_string: &str, saved_type: Option<&st
 /// form selection and labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Provider {
+    Citus,
+    Greenplum,
+    Alloydb,
+    AuroraPostgres,
+    Edb,
+    Materialize,
+    Risingwave,
+    Questdb,
+    Cratedb,
+    AuroraMysql,
+    Trino,
+    Presto,
+    Tidb,
+    Singlestore,
+    Oceanbase,
+    Starrocks,
+    Doris,
+    Vitess,
+    Valkey,
+    Keydb,
+    Dragonfly,
+    Ferretdb,
     Postgresql,
     Timescale,
     Supabase,
@@ -180,7 +218,29 @@ pub enum Provider {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 26] = [
+    pub const ALL: [Provider; 48] = [
+        Provider::Citus,
+        Provider::Greenplum,
+        Provider::Alloydb,
+        Provider::AuroraPostgres,
+        Provider::Edb,
+        Provider::Materialize,
+        Provider::Risingwave,
+        Provider::Questdb,
+        Provider::Cratedb,
+        Provider::AuroraMysql,
+        Provider::Trino,
+        Provider::Presto,
+        Provider::Tidb,
+        Provider::Singlestore,
+        Provider::Oceanbase,
+        Provider::Starrocks,
+        Provider::Doris,
+        Provider::Vitess,
+        Provider::Valkey,
+        Provider::Keydb,
+        Provider::Dragonfly,
+        Provider::Ferretdb,
         Provider::Postgresql,
         Provider::Timescale,
         Provider::Supabase,
@@ -211,6 +271,28 @@ impl Provider {
 
     pub fn id(self) -> &'static str {
         match self {
+            Provider::Citus => "citus",
+            Provider::Greenplum => "greenplum",
+            Provider::Alloydb => "alloydb",
+            Provider::AuroraPostgres => "aurora-postgres",
+            Provider::Edb => "edb",
+            Provider::Materialize => "materialize",
+            Provider::Risingwave => "risingwave",
+            Provider::Questdb => "questdb",
+            Provider::Cratedb => "cratedb",
+            Provider::AuroraMysql => "aurora-mysql",
+            Provider::Trino => "trino",
+            Provider::Presto => "presto",
+            Provider::Tidb => "tidb",
+            Provider::Singlestore => "singlestore",
+            Provider::Oceanbase => "oceanbase",
+            Provider::Starrocks => "starrocks",
+            Provider::Doris => "doris",
+            Provider::Vitess => "vitess",
+            Provider::Valkey => "valkey",
+            Provider::Keydb => "keydb",
+            Provider::Dragonfly => "dragonfly",
+            Provider::Ferretdb => "ferretdb",
             Provider::Postgresql => "postgresql",
             Provider::Timescale => "timescale",
             Provider::Supabase => "supabase",
@@ -260,6 +342,12 @@ pub fn detect_provider(connection_string: &str, saved_type: Option<&str>) -> Opt
     }
     let starts = |ps: &[&str]| ps.iter().any(|p| n.starts_with(p));
     let has = |ps: &[&str]| ps.iter().any(|p| n.contains(p));
+    if starts(&["presto://", "presto+http://", "presto+https://"]) {
+        return Some(Provider::Presto);
+    }
+    if starts(&["trino://", "trino+http://", "trino+https://"]) || is_likely_trino_http_url(connection_string) {
+        return Some(Provider::Trino);
+    }
     if n.starts_with("federated://") {
         return Some(Provider::Federated);
     }

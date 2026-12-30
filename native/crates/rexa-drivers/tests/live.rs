@@ -279,7 +279,7 @@ async fn jdbc_bridge_postgres() {
 async fn redis_private_server() {
     let port = 46379u16;
     let Ok(mut child) = std::process::Command::new("redis-server")
-        .args(["--port", &port.to_string(), "--save", "", "--appendonly", "no", "--requirepass", "pw"])
+        .args(["--bind", "127.0.0.1", "--port", &port.to_string(), "--save", "", "--appendonly", "no", "--requirepass", "pw"])
         .stdout(std::process::Stdio::null())
         .spawn()
     else {
@@ -287,7 +287,11 @@ async fn redis_private_server() {
         return;
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(child.try_wait().unwrap().is_none(), "private Redis failed to start");
     let cs = format!("redis://:pw@127.0.0.1:{port}/2");
+    for provider in ["valkey", "keydb", "dragonfly"] {
+        rexa_drivers::test_connection(provider, &cs).await.unwrap();
+    }
     let d = connect_detect("", &cs).await.unwrap();
     assert_eq!(d.kind(), Kind::Redis);
     d.ping().await.unwrap();

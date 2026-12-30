@@ -116,7 +116,7 @@ pub struct ConnectionsScreen {
 
 impl ConnectionsScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let select_input = cx.new(|cx| InputState::new(window, cx).placeholder("postgresql://user:password@host:5432/database"));
+        let select_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search databases or paste a connection URL"));
         let sub = cx.subscribe_in(&select_input, window, Self::on_select_input);
         let jdbc_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search databases..."));
         let jdbc_sub = cx.observe(&jdbc_search, |_, _, cx| cx.notify());
@@ -854,18 +854,24 @@ impl ConnectionsScreen {
                 if !root_focused {
                     return;
                 }
-                let n = providers::PROVIDER_CARDS.len();
+                let cards = providers::matching_cards(&widgets::value(&self.select_input, cx));
+                let n = cards.len();
+                if n == 0 {
+                    widgets::focus(&self.select_input, window, cx);
+                    return;
+                }
+                self.provider_focus %= n;
                 match key {
                     "/" => widgets::focus(&self.select_input, window, cx),
                     "right" | "down" => self.provider_focus = (self.provider_focus + 1) % n,
                     "left" | "up" => self.provider_focus = (self.provider_focus + n - 1) % n,
                     "enter" => {
-                        let id = providers::PROVIDER_CARDS[self.provider_focus].id;
+                        let id = cards[self.provider_focus].id;
                         self.select_provider(id, window, cx);
                     }
                     d if d.len() == 1 && ("1"..="9").contains(&d) => {
                         let i = d.parse::<usize>().unwrap() - 1;
-                        let id = providers::PROVIDER_CARDS[i].id;
+                        let Some(id) = cards.get(i).map(|c| c.id) else { return };
                         self.select_provider(id, window, cx);
                     }
                     _ => return,
@@ -899,10 +905,22 @@ impl ConnectionsScreen {
     }
 
     fn on_select_input(&mut self, state: &Entity<InputState>, ev: &gpui_component::input::InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(ev, gpui_component::input::InputEvent::Change) || self.screen != Screen::NewSelect {
+        if self.screen != Screen::NewSelect {
             return;
         }
-        let next = state.read(cx).value().to_string();
+        let query = state.read(cx).value().to_string();
+        if matches!(ev, gpui_component::input::InputEvent::PressEnter { .. }) && !query.contains("://") {
+            if let Some(card) = providers::matching_cards(&query).get(self.provider_focus) {
+                self.select_provider(card.id, window, cx);
+            }
+            return;
+        }
+        if !matches!(ev, gpui_component::input::InputEvent::Change) {
+            return;
+        }
+        self.provider_focus = 0;
+        cx.notify();
+        let next = query;
         if let Some(detected) = providers::detect(&next, None) {
             if next.contains("://") && next.len() > 16 {
                 let form = cx.new(|cx| ConnectionForm::new_for(&detected, &next, window, cx));

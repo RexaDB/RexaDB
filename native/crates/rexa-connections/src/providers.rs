@@ -37,12 +37,38 @@ pub const PROVIDER_CARDS: &[ProviderCard] = &[
     ProviderCard { id: "duckdb", label: "DuckDB", logo: "providers/duckdb-logo.svg" , placeholder: "duckdb:///path/to/database.duckdb", hint: "Embedded analytics database" },
     ProviderCard { id: "federated", label: "Federated", logo: "providers/federated.svg" , placeholder: "federated://...", hint: "Join saved SQL connections" },
     ProviderCard { id: "spacetimedb", label: "SpacetimeDB", logo: "providers/spacetimedb.svg" , placeholder: "spacetimedb://localhost:3000/my-database?token=xxx", hint: "Real-time relational DB" },
+    ProviderCard { id: "tidb", label: "TiDB", logo: "providers/jdbc/TiDB.svg", placeholder: "mysql://user:password@host:4000/database", hint: "MySQL protocol" },
+    ProviderCard { id: "singlestore", label: "SingleStore", logo: "providers/jdbc/SingleStore.svg", placeholder: "mysql://user:password@host:3306/database", hint: "MySQL protocol" },
+    ProviderCard { id: "oceanbase", label: "OceanBase", logo: "providers/oceanbase.png", placeholder: "mysql://user:password@host:2881/database", hint: "MySQL mode" },
+    ProviderCard { id: "starrocks", label: "StarRocks", logo: "providers/starrocks.png", placeholder: "mysql://user:password@host:9030/database", hint: "MySQL protocol" },
+    ProviderCard { id: "doris", label: "Apache Doris", logo: "providers/doris.png", placeholder: "mysql://user:password@host:9030/database", hint: "MySQL protocol" },
+    ProviderCard { id: "vitess", label: "Vitess", logo: "providers/vitess.svg", placeholder: "mysql://user:password@host:15306/database", hint: "MySQL protocol" },
+    ProviderCard { id: "valkey", label: "Valkey", logo: "providers/valkey.svg", placeholder: "redis://user:password@host:6379/0", hint: "Redis protocol" },
+    ProviderCard { id: "keydb", label: "KeyDB", logo: "providers/keydb.svg", placeholder: "redis://user:password@host:6379/0", hint: "Redis protocol" },
+    ProviderCard { id: "dragonfly", label: "Dragonfly", logo: "providers/dragonfly.svg", placeholder: "redis://user:password@host:6379/0", hint: "Redis protocol" },
+    ProviderCard { id: "ferretdb", label: "FerretDB", logo: "providers/ferretdb.png", placeholder: "mongodb://user:password@host:27017/database", hint: "MongoDB protocol" },
+    ProviderCard { id: "citus", label: "Citus", logo: "providers/citus.png", placeholder: "postgresql://user:password@host:5432/database?sslmode=prefer", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "greenplum", label: "Greenplum", logo: "providers/greenplum.png", placeholder: "postgresql://user:password@host:5432/database?sslmode=prefer", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "alloydb", label: "AlloyDB", logo: "providers/alloydb.svg", placeholder: "postgresql://user:password@host:5432/database?sslmode=require", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "aurora-postgres", label: "Aurora PostgreSQL", logo: "providers/aurora.png", placeholder: "postgresql://user:password@host:5432/database?sslmode=require", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "edb", label: "EDB Postgres Advanced Server", logo: "providers/jdbc/EDB_EnterpriseDB.svg", placeholder: "postgresql://user:password@host:5444/database?sslmode=prefer", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "materialize", label: "Materialize", logo: "providers/materialize.png", placeholder: "postgresql://user:password@host:6875/database?sslmode=require", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "risingwave", label: "RisingWave", logo: "providers/risingwave.png", placeholder: "postgresql://user:password@host:4566/database?sslmode=disable", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "questdb", label: "QuestDB", logo: "providers/questdb.png", placeholder: "postgresql://user:password@host:8812/database?sslmode=disable", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "cratedb", label: "CrateDB", logo: "providers/jdbc/CrateDB.svg", placeholder: "postgresql://user:password@host:5432/database?sslmode=disable", hint: "PostgreSQL protocol" },
+    ProviderCard { id: "aurora-mysql", label: "Aurora MySQL", logo: "providers/aurora.png", placeholder: "mysql://user:password@host:3306/database?sslmode=require", hint: "MySQL protocol" },
+    ProviderCard { id: "trino", label: "Trino", logo: "providers/jdbc/Trino.svg", placeholder: "trino+https://user@host:8443?catalog=hive&schema=default", hint: "Distributed SQL via HTTP" },
+    ProviderCard { id: "presto", label: "PrestoDB", logo: "providers/jdbc/Presto.svg", placeholder: "presto+https://user@host:8443?catalog=hive&schema=default", hint: "Distributed SQL via HTTP" },
     ProviderCard { id: "jdbc", label: "Other Databases…", logo: "providers/jdbc.svg" , placeholder: "jdbc:postgresql://host:5432/database", hint: "Any JDBC-accessible database" },
 ];
 
 /// `LOGO_MAP` from provider-logo.tsx, used when no provider card matches.
 pub fn logo_for(provider: &str) -> &'static str {
-    match provider.to_ascii_lowercase().as_str() {
+    let id = provider.to_ascii_lowercase();
+    if let Some(c) = card(&id) {
+        return c.logo;
+    }
+    match id.as_str() {
         "mysql" => "providers/mysql.png",
         "mariadb" => "providers/mariadb.png",
         "mongo" | "mongodb" => "providers/MongoDB.png",
@@ -66,6 +92,21 @@ pub fn logo_for(provider: &str) -> &'static str {
     }
 }
 
+pub fn matching_cards(query: &str) -> Vec<&'static ProviderCard> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || q.contains("://") {
+        return PROVIDER_CARDS.iter().collect();
+    }
+    let mut cards: Vec<_> = PROVIDER_CARDS.iter().filter(|c| {
+        c.id.contains(&q) || c.label.to_ascii_lowercase().contains(&q) || c.hint.to_ascii_lowercase().contains(&q)
+    }).collect();
+    cards.sort_by_key(|c| {
+        let label = c.label.to_ascii_lowercase();
+        (c.id != q && label != q, !label.starts_with(&q))
+    });
+    cards
+}
+
 pub fn card(provider: &str) -> Option<&'static ProviderCard> {
     PROVIDER_CARDS.iter().find(|c| c.id == provider)
 }
@@ -85,7 +126,11 @@ pub fn detect(conn: &str, saved_type: Option<&str>) -> Option<String> {
     let sw = |p: &str| n.starts_with(p);
     let has = |p: &str| n.contains(p);
     let explicit = has("://");
-    let id = if sw("federated://") {
+    let id = if sw("presto://") || sw("presto+http://") || sw("presto+https://") {
+        "presto"
+    } else if sw("trino://") || sw("trino+http://") || sw("trino+https://") {
+        "trino"
+    } else if sw("federated://") {
         "federated"
     } else if sw("mongodb://") || sw("mongodb+srv://") {
         "mongodb"
@@ -292,6 +337,15 @@ mod tests {
             database: None, username: None, password: None, auth_token: None, credential_ref: None,
             credential_secret: None, tags: vec![], icon: None, last_active: None,
         }
+    }
+
+    #[test]
+    fn search_matches_presets_without_filtering_urls() {
+        assert_eq!(matching_cards("  PRESTOdb ")[0].id, "presto");
+        assert_eq!(matching_cards("redis")[0].id, "redis");
+        assert!(matching_cards("redis").iter().any(|c| c.id == "valkey"));
+        assert!(matching_cards("unknown-xyz").is_empty());
+        assert_eq!(matching_cards("postgres://localhost").len(), PROVIDER_CARDS.len());
     }
 
     #[test]

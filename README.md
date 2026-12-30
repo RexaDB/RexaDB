@@ -31,6 +31,27 @@ Supports **100+ databases through JDBC** — PostgreSQL, MySQL, SQLite, MongoDB,
 
 PostgreSQL • MySQL • SQLite • MongoDB • Redis • MariaDB • ClickHouse • SQL Server • Supabase • Neon • Turso • PlanetScale • Timescale • +100 more via JDBC
 
+### Native compatibility presets
+
+Search by name or protocol in **Add Connection** and press Enter to open the first result. These presets use the built-in drivers without Java. A plain URL identifies the protocol, so select the preset before pasting it.
+
+| Native driver | Presets and default ports |
+| --- | --- |
+| PostgreSQL (`postgresql://`) | Citus, Greenplum, AlloyDB, Aurora PostgreSQL and CrateDB (5432), EDB Postgres Advanced Server (5444), Materialize (6875), RisingWave (4566), QuestDB (8812) |
+| MySQL (`mysql://`) | Aurora MySQL (3306), TiDB (4000), SingleStore (3306), OceanBase in MySQL mode (2881), StarRocks (9030), Apache Doris (9030), Vitess (15306) |
+| Redis (`redis://` or `rediss://`) | Valkey, KeyDB, Dragonfly (6379) |
+| MongoDB (`mongodb://`) | FerretDB (27017) |
+
+Use the port and TLS settings supplied by your server. For password-only Redis authentication, leave the username blank. Server support for catalog queries, schema editing and administrative commands varies. Test Connection checks connectivity with the driver's ping.
+
+### Trino and PrestoDB
+
+Choose the matching coordinator URL so RexaDB sends the correct protocol headers. Both use port 8080 unless specified. Use HTTPS for password authentication. The coordinator must return pagination URLs on the same origin.
+
+- Trino — `trino+https://user@host:8443?catalog=hive&schema=default`
+- PrestoDB — `presto+https://user@host:8443?catalog=hive&schema=default`
+- For local HTTP servers without passwords, use `trino://` or `presto://`.
+
 ## Downloads
 
 Download RexaDB free (no credit card required):
@@ -130,3 +151,7 @@ RexaDB is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0
 ## Copyright
 
 © 2026 RexaDB. All rights reserved.
+
+### Testing native compatibility
+
+From `native/`, run `python3 tools/test-native-presets.py` with Rust dependencies cached and PostgreSQL, MariaDB and Redis server tools on PATH. Set `REXA_TEST_TMPDIR` to a directory with at least 1 GiB free if `/tmp` is low on space. The script starts disposable loopback servers and runs driver tests against PostgreSQL, MariaDB, Redis and file-backed SQLite. It also tests Trino and PrestoDB with a local HTTP fixture. The SQL preset checks cover routing, catalog discovery, grid edits and reconnects on the shared protocol servers. They do not certify vendor-specific behavior or exercise the desktop UI.
