@@ -1,7 +1,7 @@
 //! Streaming, tool-using model clients — the native replacement for the Pi SDK
 //! session the sidecar built in lib/ai/pi-agent.ts (`parsePiModelSpec`):
 //! Anthropic Messages, OpenAI-compatible Chat Completions (openai, openrouter,
-//! kilo, ollama, custom base URLs) and Google Gemini.
+//! trustedrouter, kilo, ollama, custom base URLs) and Google Gemini.
 //!
 //! The conversation is kept in Anthropic's block format (`text`, `tool_use`,
 //! `tool_result`, plus provider-opaque blocks such as `thinking` that are only
@@ -291,6 +291,7 @@ fn openai_endpoint(cfg: &ProviderConfig) -> Result<String> {
     let default_base = match cfg.provider.as_str() {
         "openai" => "https://api.openai.com/v1",
         "openrouter" => "https://openrouter.ai/api/v1",
+        "trustedrouter" => "https://api.trustedrouter.com/v1",
         "kilo" => "https://api.kilo.ai/api/gateway",
         "ollama" => "http://localhost:11434/v1",
         _ => "",
@@ -343,7 +344,7 @@ async fn openai_turn(cfg: &ProviderConfig, system: &str, messages: &[Msg], tools
     if !tools.is_empty() {
         body["tools"] = tools.iter().map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}})).collect();
     }
-    let mut req = reqwest::Client::new().post(endpoint).json(&body);
+    let mut req = crate::claude::openai_post(&endpoint).json(&body);
     if !cfg.api_key.trim().is_empty() {
         req = req.bearer_auth(cfg.api_key.trim());
     }
@@ -575,6 +576,7 @@ mod tests {
         assert_eq!(m[2]["tool_calls"][0]["function"]["name"], "list_tables");
         assert_eq!(m[3]["role"], "tool");
         assert_eq!(m[3]["tool_call_id"], "t1");
+        assert_eq!(openai_endpoint(&cfg("trustedrouter")).unwrap(), "https://api.trustedrouter.com/v1/chat/completions");
     }
 
     #[test]
